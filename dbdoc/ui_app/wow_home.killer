@@ -1,0 +1,576 @@
+# Home dashboard: hero, KPIs across all targets, one card per target with activity sparklines and
+# quick actions, a recent activity feed and an on-demand "health check all".
+
+WOW_HOME = {"box": null, "stats": null, "per": {}, "logs": null, "health": {}, "loaded_at": 0, "seq": 0, "checking": false, "err": null}
+
+fn wow_home_init() {
+    app_view("home", "Home", 10, fn(box) { wow_home_build(box) }, fn() { wow_home_show() })
+    app_on("overview", fn(ov) { wow_home_refresh(true) })
+    app_on("target", fn(t) { wow_home_mark_sel() })
+    app_command("wow.home.check", "Health check all targets", "Home", fn() {
+        app_show_view("home")
+        wow_home_check_all()
+    }, null)
+    app_command("wow.home.refresh", "Refresh the home dashboard", "Home", fn() {
+        app_show_view("home")
+        wow_home_refresh(true)
+    }, null)
+}
+
+fn wow_home_greeting() {
+    h = new Date().getHours()
+    if h < 5 { return "Working late" }
+    if h < 12 { return "Good morning" }
+    if h < 18 { return "Good afternoon" }
+    return "Good evening"
+}
+
+fn wow_home_build(box) {
+    WOW_HOME["box"] = box
+    box.classList.add("scroll")
+    box.classList.add("wow-home")
+    mac = index_of(str(navigator.platform), "Mac") >= 0
+    hero = el("section", {"class": "wow-hero"}, [
+        el("div", {"class": "wow-hero-glow"}),
+        el("div", {"class": "wow-hero-l"}, [
+            el("div", {"class": "wow-hero-k", "text": "dbdoc · home"}),
+            el("h1", {"id": "wowHeroTitle", "text": wow_home_greeting()}),
+            el("p", {"class": "wow-hero-s", "id": "wowHeroSub", "text": "Loading your targets…"})
+        ]),
+        el("div", {"class": "wow-hero-r"}, [
+            el("button", {"class": "primary wow-glow", "id": "wowHealthBtn", "title": "Test the connection of every non-production target, one after another",
+                "onclick": fn(e) { wow_home_check_all() }}, [el("span", {"class": "wow-bi", "text": "♥"}), "Health check all"]),
+            el("button", {"class": "wow-ghost", "title": "Reload activity", "onclick": fn(e) { wow_home_refresh(true) }}, [el("span", {"class": "wow-bi", "text": "↻"}), "Refresh"]),
+            el("button", {"class": "wow-ghost", "title": "Command palette", "onclick": fn(e) { e.stopPropagation(); wow_palette_open() }}, [el("kbd", {"text": mac ? "⌘K" : "Ctrl K"})])
+        ]),
+        el("div", {"class": "wow-prog", "id": "wowHealthProg"}, [el("i", {"id": "wowHealthBar"})])
+    ])
+    kpis = el("section", {"class": "wow-kpis", "id": "wowKpis"})
+    cards = el("div", {"class": "wow-cards", "id": "wowCards"})
+    feed = el("div", {"class": "wow-feed", "id": "wowFeed"})
+    feedHead = [el("h2", {"text": "Recent activity"}), el("span", {"class": "wow-grow"})]
+    if wow_has_view("logs") { push(feedHead, el("button", {"class": "wow-link", "text": "All logs →", "onclick": fn(e) { app_show_view("logs") }})) }
+    grid = el("div", {"class": "wow-home-grid"}, [
+        el("section", {"class": "wow-home-main"}, [
+            el("div", {"class": "wow-sh"}, [el("h2", {"text": "Targets"}), el("span", {"class": "wow-count", "id": "wowTgtCount"}), el("span", {"class": "wow-grow"}),
+                el("span", {"class": "wow-legend-i"}, [el("i", {"class": "wow-dot ok"}), "reachable", el("i", {"class": "wow-dot bad"}), "failed", el("i", {"class": "wow-dot"}), "not checked"])]),
+            cards
+        ]),
+        el("aside", {"class": "wow-home-side"}, [el("div", {"class": "wow-sh"}, feedHead), feed])
+    ])
+    append(box, [hero, kpis, grid])
+    wow_home_render()
+}
+
+fn wow_home_show() {
+    el_t = by_id("wowHeroTitle")
+    if el_t != null { el_t.textContent = wow_home_greeting() }
+    if time_ms() - WOW_HOME["loaded_at"] > 20000 { wow_home_refresh(false) } else { wow_home_render() }
+}
+
+async fn wow_home_refresh(force) {
+    if WOW_HOME["box"] == null { return null }
+    if !force && time_ms() - WOW_HOME["loaded_at"] < 20000 { return wow_home_render() }
+    seq = WOW_HOME["seq"] + 1
+    WOW_HOME["seq"] = seq
+    WOW_HOME["loaded_at"] = time_ms()
+    WOW_HOME["err"] = null
+    wow_home_render()
+    if len(app_state["targets"]) == 0 && app_state["overview"] == null { return null }
+    try {
+        WOW_HOME["stats"] = await app_api("GET", "/api/stats" + app_qs({"buckets": 24}), null)
+    } catch (e) {
+        WOW_HOME["err"] = str(e)
+    }
+    if seq != WOW_HOME["seq"] { return null }
+    wow_home_render_kpis()
+    wow_home_render_cards()
+    try {
+        lg = await app_api("GET", "/api/logs" + app_qs({"limit": 40}), null)
+        WOW_HOME["logs"] = lg["events"]
+    } catch (e2) {
+        WOW_HOME["logs"] = []
+    }
+    if seq != WOW_HOME["seq"] { return null }
+    wow_home_render_feed()
+    n = 0
+    for t in app_state["targets"] {
+        if n < 30 {
+            n = n + 1
+            nm = t["name"]
+            try {
+                s = await app_api("GET", "/api/stats" + app_qs({"target": nm, "buckets": 24}), null)
+                WOW_HOME["per"][nm] = s["series"]
+            } catch (e3) {
+                WOW_HOME["per"][nm] = []
+            }
+            if seq != WOW_HOME["seq"] { return null }
+            wow_home_spark_update(nm)
+        }
+    }
+}
+
+fn wow_home_render() {
+    if WOW_HOME["box"] == null { return null }
+    ov = app_state["overview"]
+    sub = by_id("wowHeroSub")
+    if sub != null {
+        if ov == null {
+            sub.textContent = "Loading your targets…"
+        } else {
+            n = len(app_state["targets"])
+            sub.textContent = wow_plural(n, "target") + " in " + str(ov["config"]) + (ov["version"] != null ? "  ·  dbdoc " + str(ov["version"]) : "")
+        }
+    }
+    wow_home_render_kpis()
+    wow_home_render_cards()
+    wow_home_render_feed()
+}
+
+fn wow_home_target_stat(name) {
+    st = WOW_HOME["stats"]
+    if st == null { return null }
+    for x in st["targets"] { if x["target"] == name { return x } }
+    return null
+}
+
+fn wow_kpi(icon, label, value, sub, cls, f) {
+    kids = [el("div", {"class": "wow-kpi-i", "text": icon}),
+            el("div", {"class": "wow-kpi-b"}, [el("div", {"class": "wow-kpi-l", "text": label}), el("div", {"class": "wow-kpi-v", "text": value}), el("div", {"class": "wow-kpi-s", "text": sub, "title": sub})])]
+    attrs = {"class": "wow-kpi " + cls}
+    if f != null {
+        attrs["onclick"] = fn(e) { f() }
+        attrs["class"] = attrs["class"] + " click"
+    }
+    return el("div", attrs, kids)
+}
+
+fn wow_home_render_kpis() {
+    box = by_id("wowKpis")
+    if box == null { return null }
+    clear_children(box)
+    tg = app_state["targets"]
+    if app_state["overview"] == null {
+        for i in range(5) { append(box, [el("div", {"class": "wow-kpi wow-kpi-sk"}, [wow_skeleton(3)])]) }
+        return null
+    }
+    prod = 0
+    types = {}
+    for t in tg {
+        if t["prod"] { prod = prod + 1 }
+        types[t["type"]] = true
+    }
+    st = WOW_HOME["stats"]
+    total = "…"
+    errs = "…"
+    qsub = "reading the activity log"
+    esub = ""
+    slow = "…"
+    ssub = ""
+    slowf = null
+    ecls = ""
+    if st != null {
+        total = app_fmt_num(st["total"])
+        errs = app_fmt_num(st["errors"])
+        qn = st["actions"]["query"]
+        qsub = (qn == null ? "0" : app_fmt_num(qn)) + " queries · p95 " + wow_fmt_ms(st["latency"]["p95"])
+        rate = st["total"] > 0 ? round(st["errors"] * 1000 / st["total"]) / 10 : 0
+        esub = str(rate) + "% of all calls"
+        if st["errors"] > 0 { ecls = "bad" }
+        if len(st["slowest"]) > 0 {
+            s0 = st["slowest"][0]
+            slow = wow_fmt_ms(s0["ms"])
+            ssub = str(s0["target"]) + ": " + wow_trunc(wow_one_line(s0["text"]), 60)
+            sq = wow_home_sql_of(s0)
+            stg = s0["target"]
+            if sq != null { slowf = fn() { wow_open_sql(sq, stg, false) } }
+        } else {
+            slow = "–"
+            ssub = "no queries in the last 24 h"
+        }
+    }
+    append(box, [
+        wow_kpi("◉", "Targets", str(len(tg)), wow_plural(len(keys(types)), "database type"), "", null),
+        wow_kpi("⚑", "Production", str(prod), prod > 0 ? "guarded: explicit confirmation" : "no production targets", prod > 0 ? "warn" : "", null),
+        wow_kpi("⚡", "Calls · 24 h", total, qsub, "", null),
+        wow_kpi("⚠", "Errors · 24 h", errs, esub, ecls, null),
+        wow_kpi("◷", "Slowest query", slow, ssub, "", slowf)
+    ])
+    if st != null {
+        vals = []
+        for s in st["series"] { push(vals, s["count"]) }
+        k3 = box.children[2]
+        if k3 != null { k3.appendChild(wow_spark(vals, null, 240, 34, "wowKpiSp")) }
+    }
+}
+
+# A compact sparkline: area + line, error buckets as red dots.
+fn wow_spark(vals, errs, w, h, gid) {
+    s = svg("svg", {"class": "wow-spark", "viewBox": "0 0 " + str(w) + " " + str(h), "preserveAspectRatio": "none", "width": "100%", "height": str(h)})
+    n = len(vals)
+    if n == 0 { return s }
+    mx = 1
+    for v in vals { if v != null && v > mx { mx = v } }
+    pts = []
+    for i in range(n) {
+        v = vals[i] == null ? 0 : vals[i]
+        x = n == 1 ? w / 2 : i * w / (n - 1)
+        y = h - 3 - (v / mx) * (h - 7)
+        push(pts, [x, y])
+    }
+    d = ""
+    for i in range(n) { d = d + (i == 0 ? "M" : "L") + str(round(pts[i][0] * 10) / 10) + " " + str(round(pts[i][1] * 10) / 10) }
+    area = d + "L" + str(w) + " " + str(h) + "L0 " + str(h) + "Z"
+    defs = svg("defs", {}, [svg("linearGradient", {"id": gid, "x1": "0", "y1": "0", "x2": "0", "y2": "1"}, [
+        svg("stop", {"offset": "0%", "class": "wow-spark-s0"}), svg("stop", {"offset": "100%", "class": "wow-spark-s1"})])])
+    append(s, [defs, svg("path", {"d": area, "fill": "url(#" + gid + ")", "class": "wow-spark-a"}), svg("path", {"d": d, "class": "wow-spark-l", "vector-effect": "non-scaling-stroke"})])
+    if errs != null {
+        for i in range(n) {
+            if errs[i] != null && errs[i] > 0 { append(s, [svg("circle", {"cx": pts[i][0], "cy": pts[i][1], "r": 2.6, "class": "wow-spark-e"})]) }
+        }
+    }
+    return s
+}
+
+fn wow_home_render_cards() {
+    box = by_id("wowCards")
+    if box == null { return null }
+    clear_children(box)
+    cnt = by_id("wowTgtCount")
+    tg = app_state["targets"]
+    if cnt != null { cnt.textContent = str(len(tg)) }
+    if app_state["overview"] == null {
+        for i in range(3) { append(box, [el("div", {"class": "wow-card wow-card-sk"}, [wow_skeleton(5)])]) }
+        return null
+    }
+    if len(tg) == 0 {
+        acts = []
+        for c in app_commands {
+            if index_of(lower(c["id"]), "discover") >= 0 && len(acts) == 0 {
+                f = c["run"]
+                push(acts, el("button", {"class": "primary", "text": "Discover databases", "onclick": fn(e) { f() }}))
+            }
+        }
+        append(box, [wow_empty("◎", "No targets yet", "Add a target to your dbdoc config (or run discover) and it shows up here with its activity.", acts)])
+        return null
+    }
+    sel = wow_target_name()
+    idx = 0
+    for t in tg {
+        idx = idx + 1
+        append(box, [wow_home_card(t, sel, idx)])
+    }
+}
+
+fn wow_home_card(t, sel, idx) {
+    nm = t["name"]
+    st = wow_home_target_stat(nm)
+    ty = t["type"]
+    badges = []
+    if t["prod"] { push(badges, el("span", {"class": "badge prod", "text": "prod"})) }
+    push(badges, el("span", {"class": "wow-chip " + (t["access"] == "write" ? "w" : "r"), "text": t["access"] == "write" ? "read/write" : "read-only"}))
+    tun = null
+    if t["tunnel"] {
+        up = app_tunnel_up(nm)
+        tun = el("span", {"class": "wow-tun", "title": up ? "tunnel is up" : "tunnel is down (opens on first use)"}, [el("i", {"class": "wow-dot" + (up ? " ok pulse" : "")}), up ? "tunnel up" : "tunnel down"])
+    }
+    meta = [el("span", {"class": "wow-card-w", "text": str(t["where"]), "title": str(t["where"])})]
+    if tun != null { push(meta, tun) }
+    q = st == null ? null : st["count"]
+    er = st == null ? null : st["errors"]
+    p95 = st == null ? null : st["p95"]
+    stats = el("div", {"class": "wow-card-s"}, [
+        el("div", {}, [el("b", {"text": WOW_HOME["stats"] == null ? "…" : wow_fmt(q == null ? 0 : q)}), el("span", {"text": "calls 24 h"})]),
+        el("div", {"class": er != null && er > 0 ? "bad" : ""}, [el("b", {"text": WOW_HOME["stats"] == null ? "…" : wow_fmt(er == null ? 0 : er)}), el("span", {"text": "errors"})]),
+        el("div", {}, [el("b", {"text": p95 == null ? "–" : wow_fmt_ms(p95)}), el("span", {"text": "p95"})]),
+        el("div", {}, [el("b", {"text": st == null || st["last"] == 0 ? "–" : wow_ago(st["last"])}), el("span", {"text": "last used"})])
+    ])
+    spark = el("div", {"class": "wow-card-sp", "id": "wowSp_" + nm})
+    hc = el("div", {"class": "wow-card-hc", "id": "wowHc_" + nm})
+    acts = el("div", {"class": "wow-card-a"}, [
+        wow_btn("▶ Query", "wow-act", "Open the query editor on " + nm, fn(e) { wow_home_action("query", nm) }),
+        wow_btn("◔ Monitor", "wow-act", "Watch live metrics", fn(e) { wow_home_action("monitor", nm) }),
+        wow_btn("⬡ ER diagram", "wow-act", "Draw the schema", fn(e) { wow_home_action("er", nm) }),
+        wow_btn("⛨ PII scan", "wow-act", "Find personal data", fn(e) { wow_home_action("pii", nm) }),
+        wow_btn("✚ Root cause", "wow-act", "Diagnose slowness", fn(e) { wow_home_action("rca", nm) })
+    ])
+    card = el("article", {"class": "wow-card" + (sel == nm ? " sel" : "") + (t["prod"] ? " prod" : ""), "data-target": nm, "style": "--i:" + str(idx)}, [
+        el("div", {"class": "wow-card-h", "title": "Select " + nm, "onclick": fn(e) { app_emit("select_target", nm) }}, [
+            el("span", {"class": "wow-tb", "style": "background:" + wow_type_color(ty), "text": wow_type_abbr(ty)}),
+            el("div", {"class": "wow-card-n"}, [el("b", {"text": nm}), el("span", {"text": str(t["label"]) + (t["database"] != null ? " · " + str(t["database"]) : "")})]),
+            el("div", {"class": "wow-card-b"}, badges)
+        ]),
+        el("div", {"class": "wow-card-m"}, meta),
+        stats, spark, hc, acts
+    ])
+    wow_home_fill_spark(spark, nm)
+    wow_home_fill_health(hc, nm)
+    return card
+}
+
+fn wow_home_fill_spark(box, nm) {
+    clear_children(box)
+    ser = WOW_HOME["per"][nm]
+    if ser == null {
+        append(box, [el("div", {"class": "wow-sk wow-sk-sp"})])
+        return null
+    }
+    vals = []
+    errs = []
+    tot = 0
+    for s in ser {
+        push(vals, s["count"])
+        push(errs, s["errors"])
+        tot = tot + s["count"]
+    }
+    if tot == 0 {
+        append(box, [el("div", {"class": "wow-card-quiet", "text": "No activity in the last 24 hours"})])
+        return null
+    }
+    append(box, [wow_spark(vals, errs, 300, 38, "wowSpG_" + replace(nm, " ", "_"))])
+}
+
+fn wow_home_spark_update(nm) {
+    b = by_id("wowSp_" + nm)
+    if b != null { wow_home_fill_spark(b, nm) }
+}
+
+fn wow_home_fill_health(box, nm) {
+    clear_children(box)
+    h = WOW_HOME["health"][nm]
+    box.className = "wow-card-hc"
+    if h == null { return null }
+    box.classList.add(h["state"])
+    if h["state"] == "run" {
+        append(box, [el("span", {"class": "wow-spin"}), "Checking connection…"])
+    } else if h["state"] == "ok" {
+        append(box, [el("i", {"class": "wow-dot ok"}), el("b", {"text": "Reachable"}), el("span", {"text": " · " + wow_fmt_ms(h["ms"]) + " · " + wow_trunc(wow_one_line(h["text"]), 80), "title": str(h["text"])})])
+    } else if h["state"] == "skip" {
+        append(box, [el("i", {"class": "wow-dot"}), el("span", {"text": "Skipped: production targets are never auto-checked"})])
+    } else {
+        append(box, [el("i", {"class": "wow-dot bad"}), el("b", {"text": "Failed"}), el("span", {"text": " · " + wow_trunc(wow_one_line(h["text"]), 120), "title": str(h["text"])})])
+    }
+}
+
+fn wow_home_mark_sel() {
+    sel = wow_target_name()
+    box = by_id("wowCards")
+    if box == null { return null }
+    for c in box.querySelectorAll(".wow-card") {
+        if c.getAttribute("data-target") == sel { c.classList.add("sel") } else { c.classList.remove("sel") }
+    }
+}
+
+# The SQL text of a log event (strips the "analyze: " / "csv: " prefixes), or null.
+fn wow_home_sql_of(ev) {
+    tx = ev["text"]
+    if tx == null || tx == "" { return null }
+    a = ev["action"]
+    if a == "explain" && starts_with(tx, "analyze: ") { return slice(tx, 9, len(tx)) }
+    if a == "export" {
+        i = index_of(tx, ": ")
+        if i > 0 { return slice(tx, i + 2, len(tx)) }
+    }
+    if a == "query" || a == "explain" || a == "write" || a == "write preview" || a == "write blocked" || a == "blast" || a == "indexlab" { return tx }
+    return null
+}
+
+fn wow_home_render_feed() {
+    box = by_id("wowFeed")
+    if box == null { return null }
+    clear_children(box)
+    evs = WOW_HOME["logs"]
+    if evs == null {
+        append(box, [wow_skeleton(7)])
+        return null
+    }
+    if len(evs) == 0 {
+        append(box, [wow_empty("☄", "Nothing happened yet", "Queries, exports and checks you run show up here.", null)])
+        return null
+    }
+    rows = []
+    for ev in slice(evs, 0, 40) {
+        sql = wow_home_sql_of(ev)
+        tg = ev["target"]
+        txt = ev["text"]
+        if ev["ok"] != true && ev["error"] != null { txt = ev["error"] }
+        if txt == null || txt == "" { txt = ev["action"] }
+        attrs = {"class": "wow-ev" + (ev["ok"] ? "" : " bad") + (sql != null ? " click" : ""), "title": str(ev["text"])}
+        if sql != null {
+            attrs["onclick"] = fn(e) { wow_open_sql(sql, tg, false) }
+            attrs["title"] = "Open in the editor:\n" + sql
+        }
+        push(rows, el("div", attrs, [
+            el("i", {"class": "wow-dot " + (ev["ok"] ? "ok" : "bad")}),
+            el("div", {"class": "wow-ev-b"}, [
+                el("div", {"class": "wow-ev-t"}, [el("span", {"class": "wow-ev-a", "text": ev["action"]}), el("b", {"text": tg == null || tg == "" ? "–" : tg}),
+                    el("span", {"class": "wow-grow"}), el("span", {"class": "wow-ev-ms", "text": ev["ms"] == null ? "" : wow_fmt_ms(ev["ms"])})]),
+                el("div", {"class": "wow-ev-x", "text": wow_trunc(wow_one_line(txt), 140)}),
+                el("div", {"class": "wow-ev-w", "text": wow_ago(ev["ts"]) + (ev["rows"] != null ? " · " + wow_plural(ev["rows"], "row") : "")})
+            ])
+        ]))
+    }
+    append(box, rows)
+}
+
+# ---- actions -----------------------------------------------------------------------------------
+fn wow_home_action(kind, nm) {
+    if kind == "query" {
+        app_emit("select_target", nm)
+        if wow_has_view("query") { app_show_view("query") }
+    } else if kind == "monitor" {
+        app_emit("select_target", nm)
+        if wow_has_view("monitor") { app_show_view("monitor") } else { app_toast("warn", "The monitor view is not available in this build") }
+    } else if kind == "er" {
+        wow_er_open(nm)
+    } else if kind == "pii" {
+        wow_home_tool(nm, ["pii"], "pii")
+    } else if kind == "rca" {
+        wow_home_tool(nm, ["diagnose", "rootcause", "root_cause", "root-cause", "rca"], "diagnose")
+    }
+}
+
+fn wow_home_find_tool(words) {
+    for c in app_commands {
+        id = lower(str(c["id"]))
+        lb = lower(str(c["label"]))
+        if starts_with(id, "tool.") {
+            for w in words {
+                if index_of(id, w) >= 0 { return c }
+            }
+        }
+    }
+    for c in app_commands {
+        lb = lower(str(c["label"]))
+        if starts_with(lower(str(c["id"])), "tool.") && (index_of(lb, "root cause") >= 0 && index_of(words, "diagnose") >= 0) { return c }
+    }
+    return null
+}
+
+fn wow_home_tool(nm, words, api) {
+    c = wow_home_find_tool(words)
+    if c != null {
+        app_emit("select_target", nm)
+        f = c["run"]
+        f()
+        return null
+    }
+    if api == "pii" { wow_home_pii(nm) } else { wow_home_diagnose(nm) }
+}
+
+async fn wow_home_pii(nm) {
+    b = app_drawer("PII scan · " + nm, {"wide": true})
+    append(b, [el("div", {"class": "muted", "text": "Sampling rows of every table and looking for personal data…"}), wow_skeleton(6)])
+    r = null
+    try {
+        r = await app_api("POST", "/api/pii", {"target": nm})
+    } catch (e) {
+        clear_children(b)
+        append(b, [el("div", {"class": "msg err", "text": str(e)})])
+        return null
+    }
+    clear_children(b)
+    f = r["findings"]
+    append(b, [el("div", {"class": "wow-chips"}, [
+        el("span", {"class": "wow-chip", "text": str(r["tables_scanned"]) + " / " + str(r["tables_total"]) + " tables"}),
+        el("span", {"class": "wow-chip", "text": app_fmt_num(r["rows_sampled"]) + " rows sampled"}),
+        el("span", {"class": "wow-chip " + (len(f) > 0 ? "bad" : "ok"), "text": wow_plural(len(f), "finding")}),
+        el("span", {"class": "wow-chip", "text": wow_fmt_ms(r["ms"])})])])
+    if len(f) == 0 {
+        append(b, [wow_empty("✓", "No personal data found", "dbdoc sampled each table and found nothing that looks like names, emails, phone numbers or card numbers.", null)])
+    } else {
+        trs = []
+        for x in f {
+            conf = x["confidence"] == null ? 0 : x["confidence"]
+            samples = x["sample_masked"] == null ? "" : join(map(x["sample_masked"], fn(v) { return str(v) }), ", ")
+            push(trs, el("tr", {}, [el("td", {"text": str(x["table"])}), el("td", {"text": str(x["column"])}),
+                el("td", {}, [el("span", {"class": "wow-chip bad", "text": str(x["kind"])})]),
+                el("td", {}, [el("div", {"class": "wow-meter"}, [el("i", {"style": "width:" + str(round(conf * 100)) + "%"})]), el("span", {"class": "muted", "text": " " + str(round(conf * 100)) + "%"})]),
+                el("td", {"class": "detail", "text": str(x["evidence"])}), el("td", {"text": samples})]))
+        }
+        append(b, [el("div", {"class": "box"}, [el("table", {"class": "grid"}, [
+            el("thead", {}, [el("tr", {}, map(["Table", "Column", "Kind", "Confidence", "Evidence", "Samples (masked)"], fn(h) { return el("th", {"text": h}) }))]),
+            el("tbody", {}, trs)])])])
+    }
+    for n in r["notes"] { append(b, [el("div", {"class": "msg warn", "text": str(n)})]) }
+}
+
+async fn wow_home_diagnose(nm) {
+    b = app_drawer("Root cause · " + nm, {"wide": true})
+    append(b, [el("div", {"class": "muted", "text": "Reading server facts and recent activity…"}), wow_skeleton(6)])
+    r = null
+    try {
+        r = await app_api("POST", "/api/diagnose", {"target": nm})
+    } catch (e) {
+        clear_children(b)
+        append(b, [el("div", {"class": "msg err", "text": str(e)})])
+        return null
+    }
+    clear_children(b)
+    f = r["findings"]
+    if f == null { f = [] }
+    if len(f) == 0 {
+        append(b, [wow_empty("✓", "Nothing looks wrong", "No hotspot stood out in the facts dbdoc could read.", null)])
+    }
+    for x in f {
+        sev = str(x["severity"])
+        cls = "info"
+        if sev == "critical" || sev == "high" || sev == "error" { cls = "fail" } else if sev == "warn" || sev == "warning" || sev == "medium" { cls = "warn" } else if sev == "ok" { cls = "ok" }
+        kids = [el("div", {"class": "t"}, [el("b", {"text": str(x["area"]) + ": "}), str(x["text"])])]
+        if x["evidence"] != null && x["evidence"] != "" { push(kids, el("div", {"class": "pd", "text": type(x["evidence"]) == "string" ? x["evidence"] : json_stringify(x["evidence"])})) }
+        append(b, [el("div", {"class": "check " + cls}, [el("div", {"class": "k", "text": sev}), el("div", {"style": "flex:1"}, kids)])])
+    }
+    for n in r["notes"] { append(b, [el("div", {"class": "msg warn", "text": str(n)})]) }
+}
+
+# ---- health check all ----------------------------------------------------------------------------
+async fn wow_home_check_all() {
+    if WOW_HOME["checking"] { return null }
+    tg = app_state["targets"]
+    if len(tg) == 0 { return app_toast("warn", "No targets to check") }
+    WOW_HOME["checking"] = true
+    btn = by_id("wowHealthBtn")
+    app_busy(btn, true, "Checking…")
+    prog = by_id("wowHealthProg")
+    bar = by_id("wowHealthBar")
+    if prog != null { prog.classList.add("on") }
+    todo = []
+    for t in tg {
+        if t["prod"] {
+            WOW_HOME["health"][t["name"]] = {"state": "skip"}
+            wow_home_hc_update(t["name"])
+        } else {
+            push(todo, t["name"])
+        }
+    }
+    okn = 0
+    bad = 0
+    i = 0
+    for nm in todo {
+        WOW_HOME["health"][nm] = {"state": "run"}
+        wow_home_hc_update(nm)
+        try {
+            r = await app_api("POST", "/api/connect", {"target": nm})
+            WOW_HOME["health"][nm] = {"state": "ok", "text": r["message"], "ms": r["ms"]}
+            okn = okn + 1
+        } catch (e) {
+            WOW_HOME["health"][nm] = {"state": "bad", "text": str(e)}
+            bad = bad + 1
+        }
+        wow_home_hc_update(nm)
+        i = i + 1
+        if bar != null { bar.style.width = str(round(i * 100 / max(1, len(todo)))) + "%" }
+    }
+    app_busy(btn, false, null)
+    WOW_HOME["checking"] = false
+    set_timeout(fn() {
+        if prog != null { prog.classList.remove("on") }
+        if bar != null { bar.style.width = "0%" }
+    }, 1200)
+    app_toast(bad > 0 ? "err" : "ok", "Health check: " + str(okn) + " reachable, " + str(bad) + " failed" + (len(todo) < len(tg) ? ", " + str(len(tg) - len(todo)) + " production skipped" : ""))
+}
+
+fn wow_home_hc_update(nm) {
+    b = by_id("wowHc_" + nm)
+    if b != null { wow_home_fill_health(b, nm) }
+}

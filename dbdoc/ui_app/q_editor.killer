@@ -1,0 +1,499 @@
+# Query area: per-target query tabs, SQL formatter and autocomplete.
+
+# ---- query tabs (per target, kept in this browser) ----
+fn q_tabs_key(name) { return "dbdoc.tabs." + name }
+
+fn q_load_tabs(name) {
+    t = null
+    try { t = local_get(q_tabs_key(name), null) } catch (e) { t = null }
+    if t == null || type(t) != "dict" || type(t["list"]) != "array" || len(t["list"]) == 0 {
+        draft = localStorage.getItem("dbdoc.draft." + name)
+        t = {"list": [{"sql": draft == null ? "" : draft}], "cur": 0}
+    }
+    cur = t["cur"]
+    if type(cur) != "number" || cur < 0 || cur >= len(t["list"]) { t["cur"] = 0 }
+    t["results"] = {}
+    q_st["tabs"] = t
+    s = t["list"][t["cur"]]["sql"]
+    by_id("sql").value = s == null ? "" : s
+    q_st["result"] = null
+    q_st["sort_col"] = -1
+    q_render_qtabs()
+}
+
+fn q_store_tabs() {
+    tg = q_st["target"]
+    t = q_st["tabs"]
+    if tg == null || t == null { return null }
+    v = by_id("sql").value
+    t["list"][t["cur"]]["sql"] = v
+    local_set(q_tabs_key(tg["name"]), {"list": map(t["list"], fn(x) { return {"sql": x["sql"]} }), "cur": t["cur"]})
+    localStorage.setItem("dbdoc.draft." + tg["name"], v)
+}
+
+fn q_tab_title(sql, i) {
+    for raw in split(str(sql == null ? "" : sql), APP_NL) {
+        x = trim(raw)
+        if x != "" && !starts_with(x, "--") && !starts_with(x, "//") { return len(x) > 30 ? slice(x, 0, 30) + "..." : x }
+    }
+    return "Query " + str(i + 1)
+}
+
+fn q_qtab(t, i, x) {
+    text = i == t["cur"] ? by_id("sql").value : x["sql"]
+    close = null
+    if len(t["list"]) > 1 {
+        close = el("b", {"text": "x", "title": "close tab", "onclick": fn(e) {
+            e.stopPropagation()
+            q_close_tab(i)
+        }})
+    }
+    return el("div", {"class": "qtab" + (i == t["cur"] ? " on" : ""), "title": text ? text : "empty", "onclick": fn(e) { q_switch_tab(i) }}, [
+        el("span", {"text": q_tab_title(text, i)}), close
+    ])
+}
+
+fn q_render_qtabs() {
+    t = q_st["tabs"]
+    box = by_id("qtabs")
+    if box == null { return null }
+    if t == null {
+        clear_children(box)
+        return null
+    }
+    kids = []
+    i = 0
+    for x in t["list"] {
+        push(kids, q_qtab(t, i, x))
+        i += 1
+    }
+    push(kids, el("button", {"class": "add", "text": "+", "title": "new query tab", "onclick": fn(e) { q_new_tab("") }}))
+    q_fill(box, kids)
+}
+
+fn q_keep_tab_result() {
+    t = q_st["tabs"]
+    t["list"][t["cur"]]["sql"] = by_id("sql").value
+    t["results"][t["cur"]] = {"result": q_st["result"], "sort_col": q_st["sort_col"], "sort_asc": q_st["sort_asc"]}
+}
+
+fn q_show_tab() {
+    t = q_st["tabs"]
+    r = t["results"][t["cur"]]
+    s = t["list"][t["cur"]]["sql"]
+    by_id("sql").value = s == null ? "" : s
+    q_st["result"] = r == null ? null : r["result"]
+    q_st["sort_col"] = r == null ? -1 : r["sort_col"]
+    q_st["sort_asc"] = r == null ? true : r["sort_asc"]
+    q_st["edits"] = {}
+    q_store_tabs()
+    q_render_qtabs()
+    app_status("", "")
+    if q_st["result"] != null { q_render_results() } else { q_clear_results() }
+    by_id("sql").focus()
+}
+
+fn q_switch_tab(i) {
+    t = q_st["tabs"]
+    if t == null || i == t["cur"] { return null }
+    q_keep_tab_result()
+    t["cur"] = i
+    q_show_tab()
+}
+
+fn q_new_tab(sql) {
+    t = q_st["tabs"]
+    if t == null {
+        app_toast("warn", "Choose a target first")
+        return null
+    }
+    q_keep_tab_result()
+    push(t["list"], {"sql": sql == null ? "" : sql})
+    t["cur"] = len(t["list"]) - 1
+    q_show_tab()
+}
+
+# Per-tab results are kept in a dict keyed by index; closing a tab shifts the later ones down.
+fn q_close_tab(i) {
+    t = q_st["tabs"]
+    if t == null || len(t["list"]) < 2 { return null }
+    q_keep_tab_result()
+    n = len(t["list"])
+    js_call(t["list"], "splice", i, 1)
+    res = {}
+    for k in keys(t["results"]) {
+        ki = int(k)
+        if ki < i { res[ki] = t["results"][k] }
+        else if ki > i { res[ki - 1] = t["results"][k] }
+    }
+    t["results"] = res
+    if i < t["cur"] || t["cur"] >= n - 1 { t["cur"] = t["cur"] - 1 }
+    if t["cur"] < 0 { t["cur"] = 0 }
+    q_show_tab()
+}
+
+# ---- SQL formatter ----
+Q_SQL_KW = ["select", "from", "where", "and", "or", "not", "in", "is", "null", "as", "on", "join", "left", "right", "inner", "outer", "full", "cross", "group", "by", "order", "having", "limit", "offset", "union", "all", "distinct", "case", "when", "then", "else", "end", "with", "asc", "desc", "between", "like", "ilike", "exists", "over", "partition", "show", "describe", "explain", "values", "true", "false", "lateral", "using", "natural", "fetch", "first", "next", "rows", "only", "interval", "filter", "window", "except", "intersect", "nulls", "last", "recursive", "any", "some", "cast", "top"]
+Q_SQL_FN = ["count", "sum", "avg", "min", "max", "coalesce", "nullif", "greatest", "least", "lower", "upper", "length", "substring", "trim", "round", "abs", "now", "current_date", "current_timestamp", "date_trunc", "extract", "to_char", "row_number", "rank", "dense_rank", "lag", "lead", "string_agg", "array_agg", "json_agg", "concat", "replace", "split_part", "cast"]
+Q_CLAUSES = ["select", "from", "where", "group", "order", "having", "limit", "offset", "union", "except", "intersect", "with", "values", "window", "fetch"]
+Q_JOIN_START = ["left", "right", "inner", "full", "cross", "natural"]
+Q_WS = " \n\t\r"
+
+fn q_word_ch(c) {
+    if c == null || c == "" { return false }
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c == "_" || c == "$" || c.charCodeAt(0) > 127
+}
+
+fn q_ws(c) { return c != "" && Q_WS.indexOf(c) >= 0 }
+
+# Tokens {"k": ws|c|s|w|p, "v": text}. Uses native JS string methods so indexes are UTF-16 like the old page.
+fn q_sql_tokens(s) {
+    out = []
+    n = s.length
+    i = 0
+    while i < n {
+        c = s.charAt(i)
+        two = s.substr(i, 2)
+        j = i + 1
+        k = "p"
+        if q_ws(c) {
+            while j < n && q_ws(s.charAt(j)) { j += 1 }
+            k = "ws"
+        } else if two == "--" {
+            while j < n && s.charAt(j) != APP_NL { j += 1 }
+            k = "c"
+        } else if two == "/*" {
+            e = s.indexOf("*/", i + 2)
+            j = e < 0 ? n : e + 2
+            k = "c"
+        } else if c == "'" || c == "\"" || c == "`" {
+            while j < n {
+                if s.charAt(j) == c {
+                    if s.charAt(j + 1) == c {
+                        j += 2
+                        continue
+                    }
+                    j += 1
+                    break
+                }
+                j += 1
+            }
+            k = "s"
+        } else if q_word_ch(c) {
+            while j < n && q_word_ch(s.charAt(j)) { j += 1 }
+            k = "w"
+        } else if "<>!=|:".indexOf(c) >= 0 && s.charAt(i + 1) != "" && "=>|:".indexOf(s.charAt(i + 1)) >= 0 {
+            j = i + 2
+        }
+        push(out, {"k": k, "v": s.slice(i, j)})
+        i = j
+    }
+    return out
+}
+
+fn q_fmt_nl(f, extra) {
+    f["out"] = f["out"].trimEnd()
+    if f["out"] != "" { f["out"] = f["out"] + APP_NL + repeat("  ", len(f["stack"]) - 1 + extra) }
+    f["prev"] = null
+}
+
+fn q_format_sql(s) {
+    toks = filter(q_sql_tokens(s), fn(t) { return t["k"] != "ws" })
+    f = {"out": "", "prev": null, "stack": [{"clause": "", "sub": false}]}
+    between = false
+    i = 0
+    while i < len(toks) {
+        t = toks[i]
+        lw = t["k"] == "w" ? lower(t["v"]) : ""
+        v = t["k"] == "w" && contains(Q_SQL_KW, lw) ? upper(t["v"]) : t["v"]
+        stack = f["stack"]
+        top = stack[len(stack) - 1]
+        prev = f["prev"]
+        plw = prev == null ? "" : prev["lw"]
+        if v == ")" && len(stack) > 1 {
+            popped = pop(stack)
+            if popped["sub"] { q_fmt_nl(f, 0) }
+        } else if contains(Q_CLAUSES, lw) && plw != "union" {
+            q_fmt_nl(f, 0)
+            top["clause"] = lw
+        } else if contains(Q_JOIN_START, lw) || (lw == "join" && !(prev != null && (contains(Q_JOIN_START, plw) || plw == "outer"))) {
+            q_fmt_nl(f, 0)
+            top["clause"] = "from"
+        } else if lw == "between" {
+            between = true
+        } else if (lw == "and" || lw == "or") && top["clause"] != "select" {
+            if between && lw == "and" { between = false } else { q_fmt_nl(f, 1) }
+        }
+        prev = f["prev"]
+        sp = prev != null && f["out"] != ""
+        if v == "," || v == ")" || v == "." || v == "::" || v == ";" { sp = false }
+        if prev != null && (prev["v"] == "(" || prev["v"] == "." || prev["v"] == "::") { sp = false }
+        if v == "(" && prev != null && prev["k"] == "w" && !contains(Q_SQL_KW, prev["lw"]) { sp = false }
+        f["out"] = f["out"] + (sp ? " " : "") + v
+        f["prev"] = {"k": t["k"], "v": v, "lw": lw}
+        top = stack[len(stack) - 1]
+        if v == "(" {
+            nx = i + 1 < len(toks) ? toks[i + 1] : null
+            push(stack, {"clause": "", "sub": nx != null && contains(["select", "with"], lower(nx["v"]))})
+        } else if v == "," && contains(["select", "with"], top["clause"]) {
+            q_fmt_nl(f, top["clause"] == "select" ? 1 : 0)
+        } else if v == ";" {
+            f["out"] = f["out"] + APP_NL
+            f["prev"] = null
+            f["stack"] = [{"clause": "", "sub": false}]
+        } else if t["k"] == "c" && starts_with(v, "--") {
+            q_fmt_nl(f, 0)
+        }
+        i += 1
+    }
+    return trim(f["out"]) + APP_NL
+}
+
+fn q_format_editor() {
+    ta = by_id("sql")
+    a = ta.selectionStart
+    b = ta.selectionEnd
+    if b > a { ta.setRangeText(q_format_sql(ta.value.slice(a, b)).trimEnd(), a, b, "select") }
+    else { ta.value = q_format_sql(ta.value) }
+    q_store_tabs()
+    q_render_qtabs()
+}
+
+# ---- autocomplete ----
+q_ac = {"items": [], "sel": 0, "from": 0, "to": 0, "open": false, "pending": {}}
+
+fn q_tok_name(t) {
+    if t == null { return null }
+    if t["k"] == "w" { return t["v"] }
+    if t["k"] == "s" { return t["v"].slice(1, -1) }
+    return null
+}
+
+fn q_query_aliases(text) {
+    toks = filter(q_sql_tokens(text), fn(t) { return t["k"] != "ws" && t["k"] != "c" })
+    m = {}
+    n = len(toks)
+    i = 0
+    while i < n {
+        lw = lower(toks[i]["v"])
+        if lw == "from" || lw == "join" || toks[i]["v"] == "," {
+            j = i + 1
+            schema = ""
+            name = j < n ? q_tok_name(toks[j]) : null
+            if name != null {
+                if j + 2 < n && toks[j + 1]["v"] == "." {
+                    schema = name
+                    name = toks[j + 2]["k"] == "s" ? toks[j + 2]["v"].slice(1, -1) : toks[j + 2]["v"]
+                    j += 2
+                }
+                t = q_find_table_s(schema == "" ? null : schema, name)
+                if t != null {
+                    m[lower(t["name"])] = t
+                    a = j + 1 < n ? toks[j + 1] : null
+                    if a != null && lower(a["v"]) == "as" { a = j + 2 < n ? toks[j + 2] : null }
+                    if a != null && a["k"] == "w" && !contains(Q_SQL_KW, lower(a["v"])) { m[lower(a["v"])] = t }
+                }
+            }
+        }
+        i += 1
+    }
+    return m
+}
+
+async fn q_ensure_cols(t) {
+    key = q_tkey(t["schema"], t["name"])
+    if q_st["colcache"][key] != null || q_ac["pending"][key] { return null }
+    q_ac["pending"][key] = true
+    try {
+        r = await app_api("GET", "/api/columns" + app_qs({"target": q_st["target"]["name"], "schema": t["schema"], "table": t["name"]}), null)
+        q_st["colcache"][key] = map(r["columns"] == null ? [] : r["columns"], fn(c) { return c["name"] })
+        if q_ac["open"] { q_ac_update(false) }
+    } catch (e) {
+        q_st["colcache"][key] = []
+    }
+    delete(q_ac["pending"], key)
+}
+
+# Starts loading columns without waiting (an indirect call is not awaited).
+fn q_ensure_cols_bg(t) {
+    f = q_ensure_cols
+    f(t)
+}
+
+Q_CARET_PROPS = ["fontFamily", "fontSize", "lineHeight", "letterSpacing", "paddingTop", "paddingLeft", "paddingRight", "paddingBottom", "borderTopWidth", "borderLeftWidth", "borderRightWidth", "boxSizing", "tabSize"]
+
+fn q_caret_xy(ta, pos) {
+    cs = getComputedStyle(ta)
+    m = document.createElement("div")
+    for p in Q_CARET_PROPS { js_set(m.style, p, js_get(cs, p)) }
+    m.style.position = "absolute"
+    m.style.visibility = "hidden"
+    m.style.whiteSpace = "pre-wrap"
+    m.style.overflowWrap = "break-word"
+    m.style.width = str(ta.offsetWidth) + "px"
+    m.style.borderStyle = "solid"
+    m.style.top = "0"
+    m.style.left = "0"
+    m.textContent = ta.value.slice(0, pos)
+    sp = el("span", {"text": "."})
+    m.appendChild(sp)
+    document.body.appendChild(m)
+    r = {"x": sp.offsetLeft - ta.scrollLeft, "y": sp.offsetTop + sp.offsetHeight - ta.scrollTop}
+    m.remove()
+    return r
+}
+
+fn q_ac_add_cols(add, t, kind) {
+    cols = q_st["colcache"][q_tkey(t["schema"], t["name"])]
+    if cols != null {
+        for c in cols { add(c, kind == null ? "column" : kind) }
+    } else {
+        q_ensure_cols_bg(t)
+    }
+}
+
+fn q_ac_update(force) {
+    ta = by_id("sql")
+    s = ta.value
+    e = ta.selectionStart
+    tg = q_st["target"]
+    if tg == null || (tg["lang"] != "sql" && tg["lang"] != "partiql") || ta.selectionEnd != e { return q_ac_close() }
+    b = e
+    while b > 0 && q_word_ch(s.charAt(b - 1)) { b -= 1 }
+    word = lower(s.slice(b, e))
+    dotted = b > 0 && s.charAt(b - 1) == "."
+    if !force && !dotted && len(word) < 2 { return q_ac_close() }
+    cand = []
+    add = fn(text, kind) { push(cand, {"text": str(text), "kind": str(kind)}) }
+    if dotted {
+        q = b - 1
+        while q > 0 && q_word_ch(s.charAt(q - 1)) { q -= 1 }
+        qual = lower(s.slice(q, b - 1))
+        t = q_query_aliases(s)[qual]
+        if t == null { t = q_find_table_s(null, qual) }
+        if t != null { q_ac_add_cols(add, t, null) }
+        for x in q_st["tables"] {
+            if lower(str(x["schema"] == null ? "" : x["schema"])) == qual { add(x["name"], x["kind"]) }
+        }
+    } else {
+        used = q_query_aliases(s)
+        for k in keys(used) { q_ac_add_cols(add, used[k], used[k]["name"]) }
+        for x in slice(q_st["tables"], 0, 5000) { add(x["name"], x["schema"] ? x["schema"] : x["kind"]) }
+        for k in Q_SQL_KW { add(upper(k), "keyword") }
+        for f in Q_SQL_FN { add(f, "function") }
+    }
+    seen = {}
+    starts = []
+    has = []
+    for c in cand {
+        l = lower(c["text"])
+        if seen[l] || l == word { continue }
+        if word == "" || starts_with(l, word) {
+            push(starts, c)
+            seen[l] = true
+        } else if len(word) >= 3 && contains(l, word) {
+            push(has, c)
+            seen[l] = true
+        }
+    }
+    q_ac["items"] = slice(concat(starts, has), 0, 60)
+    if len(q_ac["items"]) == 0 { return q_ac_close() }
+    q_ac["from"] = b
+    q_ac["to"] = e
+    q_ac["sel"] = 0
+    q_ac["open"] = true
+    box = by_id("ac")
+    xy = q_caret_xy(ta, b)
+    box.style.left = str(min(ta.offsetLeft + xy["x"], ta.offsetLeft + ta.offsetWidth - 250)) + "px"
+    box.style.top = str(ta.offsetTop + min(xy["y"], ta.offsetHeight) + 2) + "px"
+    box.style.display = "block"
+    q_ac_render()
+}
+
+fn q_ac_item(it, n) {
+    d = el("div", {"class": n == q_ac["sel"] ? "on" : ""}, [el("span", {"text": it["text"]}), el("span", {"class": "k", "text": it["kind"]})])
+    d.addEventListener("mousedown", fn(ev) {
+        ev.preventDefault()
+        q_ac["sel"] = n
+        q_ac_accept()
+    })
+    return d
+}
+
+fn q_ac_render() {
+    box = by_id("ac")
+    kids = []
+    n = 0
+    for it in q_ac["items"] {
+        push(kids, q_ac_item(it, n))
+        n += 1
+    }
+    q_fill(box, kids)
+    on = box.children[q_ac["sel"]]
+    if on != null { on.scrollIntoView({"block": "nearest"}) }
+}
+
+fn q_ac_accept() {
+    items = q_ac["items"]
+    if q_ac["sel"] >= len(items) { return q_ac_close() }
+    it = items[q_ac["sel"]]
+    ta = by_id("sql")
+    text = it["text"]
+    if !regex_match(text, "^[A-Za-z_][A-Za-z0-9_$]*$") && it["kind"] != "keyword" { text = "\"" + replace(text, "\"", "\"\"") + "\"" }
+    ta.setRangeText(text + (it["kind"] == "function" ? "(" : ""), q_ac["from"], q_ac["to"], "end")
+    q_ac_close()
+    ta.focus()
+}
+
+fn q_ac_close() {
+    q_ac["open"] = false
+    box = by_id("ac")
+    if box != null { box.style.display = "none" }
+    return null
+}
+
+# Keys in the editor: autocomplete navigation, Ctrl+Space, Ctrl+Shift+F, Ctrl+Enter, Tab indent.
+fn q_editor_keydown(e) {
+    if q_ac["open"] {
+        n = len(q_ac["items"])
+        if e.key == "ArrowDown" || e.key == "ArrowUp" {
+            e.preventDefault()
+            q_ac["sel"] = (q_ac["sel"] + (e.key == "ArrowDown" ? 1 : n - 1)) % n
+            q_ac_render()
+            return null
+        }
+        if (e.key == "Enter" && !e.ctrlKey && !e.metaKey) || e.key == "Tab" {
+            e.preventDefault()
+            q_ac_accept()
+            return null
+        }
+        if e.key == "Escape" {
+            e.preventDefault()
+            e.stopPropagation()
+            q_ac_close()
+            return null
+        }
+    }
+    if e.ctrlKey && e.key == " " {
+        e.preventDefault()
+        q_ac_update(true)
+        return null
+    }
+    if (e.ctrlKey || e.metaKey) && e.shiftKey && (e.key == "F" || e.key == "f") {
+        e.preventDefault()
+        q_format_editor()
+        return null
+    }
+    if (e.ctrlKey || e.metaKey) && e.key == "Enter" {
+        e.preventDefault()
+        q_ac_close()
+        q_run()
+        return null
+    }
+    if e.key == "Tab" {
+        e.preventDefault()
+        t = e.target
+        st = t.selectionStart
+        t.setRangeText("  ", st, t.selectionEnd, "end")
+    }
+}

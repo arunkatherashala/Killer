@@ -1,0 +1,166 @@
+# Query area: the query view layout, the "More" menu, mode chips and the wiring.
+
+fn q_btn(id, text, title, f) {
+    return el("button", {"id": id, "text": text, "title": title, "onclick": fn(e) { f() }})
+}
+
+fn q_check(id, text, title, on_change) {
+    box = el("input", {"type": "checkbox", "id": id})
+    if on_change != null { box.addEventListener("change", fn(e) { on_change() }) }
+    return el("label", {"class": "muted", "title": title}, [box, " " + text])
+}
+
+fn q_options(id, title, opts) {
+    s = el("select", {"id": id, "title": title})
+    for o in opts { append(s, [el("option", {"value": o[0], "text": o[1]})]) }
+    return s
+}
+
+fn q_more_close() {
+    m = by_id("qMore")
+    if m != null { m.classList.remove("open") }
+}
+
+fn q_more_item(id, text, title, f) {
+    return el("button", {"id": id, "text": text, "title": title, "onclick": fn(e) {
+        q_more_close()
+        f()
+    }})
+}
+
+# Shows a chip in the bar while mask PII / across targets is on, so the mode stays visible.
+fn q_sync_chips() {
+    box = by_id("qChips")
+    if box == null { return null }
+    kids = []
+    if by_id("maskPii").checked { push(kids, q_chip("PII masked", "maskPii")) }
+    if by_id("fedMode").checked { push(kids, q_chip("across targets", "fedMode")) }
+    q_fill(box, kids)
+}
+
+fn q_chip(text, id) {
+    return el("span", {"class": "chip", "title": "Click to turn off"}, [text, el("b", {"text": "x", "onclick": fn(e) {
+        by_id(id).checked = false
+        q_sync_chips()
+    }})])
+}
+
+fn q_more_menu() {
+    list = el("div", {"class": "menu-list", "id": "qMoreList"}, [
+        q_more_item("btnIdx", "Index lab", "Which index would make this query faster, and by how much (SQLite/DuckDB: really measured, then rolled back)", fn() { q_open_index_lab() }),
+        q_more_item("btnPii", "PII scan", "PII radar: sample every table of this target and find SSNs, cards, emails, phones... (only masked values are shown)", fn() { q_open_pii() }),
+        q_more_item("btnReplay", "Replay", "Replay the read queries recorded in the activity log on this target and compare timings", fn() { q_open_replay() }),
+        el("div", {"class": "menu-sep"}),
+        q_check("maskPii", "mask PII", "Mask SSNs, cards, emails, phones... in the results before they reach the page", fn() { q_sync_chips() }),
+        q_check("fedMode", "across targets", "Federated: one SQL across targets. Write @target.table (or @target.schema.table) after FROM/JOIN", fn() { q_sync_chips() })
+    ])
+    list.addEventListener("click", fn(e) { e.stopPropagation() })
+    return el("div", {"class": "menu qmore", "id": "qMore"}, [
+        el("button", {"id": "btnMore", "text": "More ▾", "title": "Index lab, PII scan, replay, masking and cross-target queries", "onclick": fn(e) {
+            e.stopPropagation()
+            by_id("qMore").classList.toggle("open")
+        }}),
+        list
+    ])
+}
+
+fn q_build_dom() {
+    box = by_id("view_query")
+    welcome = el("div", {"id": "welcome", "class": "empty", "text": "Choose a target on the left. dbdoc opens the tunnel, gets the login from AWS and checks TLS for you."})
+    wm_box = el("input", {"type": "checkbox", "id": "writeMode"})
+    wm_box.addEventListener("change", fn(e) { q_set_write_mode(by_id("writeMode").checked) })
+    thead = el("div", {"class": "thead"}, [
+        el("h2", {"id": "tName"}), el("span", {"class": "badge", "id": "tType"}), el("span", {"class": "where", "id": "tWhere"}),
+        el("span", {"class": "grow", "style": "flex:1"}),
+        el("label", {"class": "wm", "id": "wmWrap", "style": "display:none", "title": "Allow INSERT/UPDATE/DELETE/DDL. Run becomes Preview: SQL runs in a transaction and rolls back, then you Commit."}, [wm_box, " Write mode"]),
+        q_btn("btnConnect", "Test connection", "Check that dbdoc can reach this target", fn() { q_test_connection() })
+    ])
+    prodbar = el("div", {"class": "prodbar", "id": "prodbar", "style": "display:none"}, [
+        el("span", {"id": "prodText", "text": "PRODUCTION - read-only queries only"}),
+        el("label", {}, [el("input", {"type": "checkbox", "id": "prodOk"}), " I know this is production"])
+    ])
+    ta = el("textarea", {"id": "sql", "spellcheck": "false", "placeholder": "select * from my_table limit 100"})
+    ta.addEventListener("keydown", fn(e) { q_editor_keydown(e) })
+    ta.addEventListener("input", fn(e) {
+        if !(e.inputType && starts_with(e.inputType, "delete") && !q_ac["open"]) { q_ac_update(false) }
+        if q_st["tabs"] != null { q_render_qtabs() }
+    })
+    ta.addEventListener("blur", fn(e) { set_timeout(fn() { q_ac_close() }, 150) })
+    ta.addEventListener("click", fn(e) { q_ac_close() })
+    ed = el("div", {"class": "ed"}, [ta, el("div", {"class": "ac", "id": "ac"})])
+    max_rows = el("input", {"type": "number", "id": "maxRows", "min": "1", "max": "100000", "title": "max rows"})
+    mr = app_state["max_rows"]
+    if mr != null { max_rows.value = str(mr) }
+    flt = el("input", {"id": "filter", "class": "qfilter", "placeholder": "filter results"})
+    flt.addEventListener("input", fn(e) { q_render_results() })
+    bar = el("div", {"class": "bar"}, [
+        el("button", {"class": "primary", "id": "btnRun", "text": "Run", "title": "Runs the selected text, or everything when nothing is selected (Ctrl+Enter)", "onclick": fn(e) { q_run() }}),
+        el("button", {"id": "btnExplain", "text": "Explain", "title": "Show the query plan (EXPLAIN)", "onclick": fn(e) { q_explain() }}),
+        q_check("exAnalyze", "analyze", "EXPLAIN ANALYZE really runs the query (still read-only) to show real times and row counts", null),
+        q_btn("btnFormat", "Format", "Format the SQL (Ctrl+Shift+F)", fn() { q_format_editor() }),
+        q_btn("btnAi", "Ask AI", "Ask the AI assistant: it sees only this target's schema, and every table and column it uses is checked", fn() { q_open_ai() }),
+        q_more_menu(),
+        el("span", {"id": "qChips", "class": "qchips"}),
+        el("span", {"class": "muted", "style": "margin-left:8px", "text": "max rows"}), max_rows,
+        el("span", {"class": "grow"}),
+        flt,
+        el("span", {"class": "tabs", "id": "rView"}, [
+            el("button", {"id": "rvGrid", "class": "on", "text": "Grid", "title": "Rows and columns", "onclick": fn(e) { q_set_rview("grid", false) }}),
+            el("button", {"id": "rvDocs", "text": "Documents", "title": "Each row as a JSON document, like Compass", "onclick": fn(e) { q_set_rview("docs", false) }})
+        ]),
+        q_options("copyAs", "Copy the rows shown (after filter and sort)", [["tsv", "TSV"], ["json", "JSON"], ["sql", "INSERTs"], ["md", "Markdown"]]),
+        q_btn("btnCopy", "Copy", "Copy the rows shown", fn() { q_copy_rows() }),
+        q_options("fmt", "Export format", [["kore", "KORE"], ["csv", "CSV"], ["json", "JSON"], ["xlsx", "Excel"], ["parquet", "Parquet"], ["sql", "SQL INSERTs"]]),
+        q_btn("btnExport", "Save to Downloads", "Run the query again without the display cap and save it to Downloads", fn() { q_export() }),
+        el("span", {"id": "resultActions"})
+    ])
+    work = el("div", {"id": "work", "class": "qwork", "style": "display:none"}, [
+        thead, prodbar, el("div", {"class": "qtabs", "id": "qtabs"}), ed, bar,
+        el("div", {"id": "status"}),
+        el("div", {"class": "results", "id": "results"}, [q_empty_hint()])
+    ])
+    append(box, [welcome, work])
+}
+
+# Builds the query view once, even when a target is picked before the view was shown.
+fn q_ensure_built() {
+    if q_st["built"] { return null }
+    q_st["built"] = true
+    for v in app_views {
+        if v["id"] == "query" { v["built"] = true }
+    }
+    q_build_dom()
+}
+
+fn q_view_show() {
+    if q_st["target"] != null {
+        ta = by_id("sql")
+        if ta != null { ta.focus() }
+    }
+}
+
+fn q_on_open_sql(d) {
+    if d == null { return null }
+    tg = d["target"]
+    if tg != null && (q_st["target"] == null || q_st["target"]["name"] != tg) { q_select_target(tg) }
+    app_show_view("query")
+    if q_st["target"] == null {
+        app_toast("warn", "Choose a target first")
+        return null
+    }
+    q_new_tab(d["sql"])
+    if d["run"] { q_run() }
+}
+
+fn q_global_keys(e) {
+    if (e.ctrlKey || e.metaKey) && (e.key == "s" || e.key == "S") && app_state["view"] == "query" {
+        e.preventDefault()
+        q_save_snippet()
+    }
+}
+
+fn q_wire_global() {
+    document.addEventListener("click", fn(e) { q_more_close() })
+    document.addEventListener("keydown", fn(e) { q_global_keys(e) })
+    window.addEventListener("beforeunload", fn(e) { q_store_tabs() })
+}

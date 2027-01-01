@@ -53,8 +53,8 @@ fn shell_render_tools() {
     box = by_id("toolsList")
     clear_children(box)
     for t in app_tools {
-        f = t["run"]
-        append(box, [el("button", {"text": t["label"], "title": t["title"], "onclick": fn(e) { shell_close_tools(); f() }})])
+        # use the loop variable inside the closure: other loop locals are shared by every closure in JS
+        append(box, [el("button", {"text": t["label"], "title": t["title"], "onclick": fn(e) { shell_close_tools(); f = t["run"]; f() }})])
     }
 }
 

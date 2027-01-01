@@ -1,5 +1,122 @@
-# Ops area (owner: ops port). Stub until ported.
+# Ops area: monitor (live health, alerts, root cause, activity), logs, schema diff, tunnels,
+# discover and doctor. ops_init registers views, tools and commands and hooks events; it does no
+# network work (the views load their data when they are shown).
+
+import "ops_util.killer"
+import "ops_monitor.killer"
+import "ops_logs.killer"
+import "ops_schema.killer"
+import "ops_tools.killer"
+
+ops_timers = {"act": null, "log": null, "resize": null}
+
+fn ops_style() {
+    add_style(css({
+        ".tunbtn": {"display": "flex", "align-items": "center", "gap": "6px"},
+        ".tunbtn .badge": {"min-width": "18px", "text-align": "center"},
+        "tr.detailrow td": {"background": "var(--bg)"},
+        "#view_monitor h3": {"margin": "8px 0 4px", "font-size": "12px", "text-transform": "uppercase", "letter-spacing": ".6px", "color": "var(--muted)"}
+    }), "ops")
+}
+
+# Activity auto-refresh and the log live tail run only while their view is shown.
+fn ops_sync_timers() {
+    t = ops_timers
+    if t["act"] != null { clear_timer(t["act"]) }
+    if t["log"] != null { clear_timer(t["log"]) }
+    t["act"] = null
+    t["log"] = null
+    v = app_state["view"]
+    if v == "monitor" && ops_checked("aAuto") { t["act"] = set_interval(fn() { ops_load_activity() }, 15000) }
+    if v == "logs" && ops_checked("lLive") { t["log"] = set_interval(fn() { ops_search_logs() }, 5000) }
+}
+
+fn ops_fill_selects() {
+    ops_fill_targets("mTarget", false)
+    ops_fill_targets("aTarget", true)
+    ops_fill_targets("lTarget", true)
+    ops_fill_targets("sLeft", false)
+    ops_fill_targets("sRight", false)
+    s = by_id("mTarget")
+    if s != null && ops_mon["target"] != null { s.value = ops_mon["target"] }
+}
+
+fn ops_on_target(t) {
+    if t == null { return null }
+    name = t["name"]
+    v = app_state["view"]
+    if v == "monitor" { ops_mon_set_target(name) }
+    if v == "logs" {
+        s = by_id("lTarget")
+        if s != null { s.value = name }
+        ops_search_logs()
+    }
+}
+
+fn ops_header() {
+    hr = by_id("hdrRight")
+    if hr == null { return null }
+    btn = el("button", {"id": "btnTunnels", "class": "tunbtn", "title": "Tunnels", "onclick": fn(e) { ops_open_tunnels() }},
+             ["Tunnels", el("span", {"id": "tunCount", "class": "badge", "text": "0"})])
+    menu = by_id("toolsMenu")
+    if menu != null { hr.insertBefore(btn, menu) } else { append(hr, [btn]) }
+}
+
+fn ops_commands() {
+    app_command("ops.mon.start", "Start the live health monitor", "Monitor", fn() {
+        app_show_view("monitor")
+        ops_mon_start()
+    }, null)
+    app_command("ops.mon.stop", "Stop the live health monitor", "Monitor", fn() { ops_mon_stop() }, null)
+    app_command("ops.diagnose", "Root cause: diagnose the monitored target", "Monitor", fn() {
+        app_show_view("monitor")
+        ops_diagnose()
+    }, null)
+    app_command("ops.activity.refresh", "Refresh activity graphs", "Monitor", fn() {
+        app_show_view("monitor")
+        ops_load_activity()
+    }, null)
+    app_command("ops.logs.search", "Search logs", "Logs", fn() {
+        app_show_view("logs")
+        i = by_id("lText")
+        if i != null { i.focus() }
+    }, null)
+    app_command("ops.logs.export", "Export logs to Downloads", "Logs", fn() {
+        app_show_view("logs")
+        ops_export_logs()
+    }, null)
+    app_command("ops.schema.compare", "Compare schemas", "Schema", fn() {
+        app_show_view("schema")
+        ops_schema_diff()
+    }, null)
+    app_command("ops.schema.snapshot", "Save a schema snapshot (left target)", "Schema", fn() {
+        app_show_view("schema")
+        ops_schema_save()
+    }, null)
+}
 
 fn ops_init() {
+    ops_style()
+    app_view("monitor", "Monitor", 30, fn(box) { ops_build_monitor(box) }, fn() { ops_show_monitor() })
+    app_view("logs", "Logs", 40, fn(box) { ops_build_logs(box) }, fn() { ops_show_logs() })
+    app_view("schema", "Schema", 50, fn(box) { ops_build_schema(box) }, fn() { ops_show_schema() })
+    app_tool("tunnels", "Tunnels", "See and stop the tunnels dbdoc keeps open", fn() { ops_open_tunnels() })
+    app_tool("discover", "Discover", "Find databases in your AWS accounts and kube clusters", fn() { ops_discover() })
+    app_tool("doctor", "Doctor", "Check config, tools, AWS logins and cluster access", fn() { ops_doctor() })
+    ops_commands()
+    ops_header()
+    app_on("overview", fn(o) {
+        ops_fill_selects()
+        if o != null { ops_tun_badge(o["tunnels"]) }
+    })
+    app_on("target", fn(t) { ops_on_target(t) })
+    app_on("view", fn(v) { ops_sync_timers() })
+    window.addEventListener("resize", fn(e) {
+        if ops_timers["resize"] != null { clear_timer(ops_timers["resize"]) }
+        ops_timers["resize"] = set_timeout(fn() { if app_state["view"] == "monitor" { ops_render_activity() } }, 200)
+    })
+    document.addEventListener("visibilitychange", fn(e) {
+        if !document.hidden && app_state["view"] == "monitor" && ops_mon["running"] { ops_mon_tick() }
+    })
     return null
 }

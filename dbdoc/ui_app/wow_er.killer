@@ -1,0 +1,970 @@
+# ER diagram: the whole schema of a target as an interactive SVG. Table cards with PK/FK
+# markers, curved FK edges with crow's-foot ends, a deterministic layered layout, pan/zoom/drag,
+# a minimap, neighbor highlighting, search, export and positions kept per target.
+
+WOW_ER = {"box": null, "target": null, "tables": [], "detail": {}, "nodes": [], "edges": [], "byk": {},
+          "vp": {"tx": 40, "ty": 40, "k": 1}, "seq": 0, "dirty": true, "filter": "", "sel": null, "pending_focus": null,
+          "drag": null, "loading": false, "truncated": 0, "total": 0}
+
+WOW_ER_MAX = 80
+WOW_ER_COLS = 14
+WOW_ER_HEAD = 34
+WOW_ER_ROW = 21
+
+fn wow_er_init() {
+    app_view("er", "ER diagram", 35, fn(box) { wow_er_build(box) }, fn() { wow_er_show() })
+    app_on("target", fn(t) {
+        WOW_ER["dirty"] = true
+        if app_state["view"] == "er" { wow_er_load() }
+        wow_er_fill_targets()
+    })
+    app_on("overview", fn(ov) { wow_er_fill_targets() })
+    app_command("wow.er.open", "Open the ER diagram of the current target", "ER diagram", fn() { app_show_view("er") }, null)
+    app_command("wow.er.fit", "ER diagram: fit to screen", "ER diagram", fn() { app_show_view("er"); wow_er_fit(true) }, "F")
+    app_command("wow.er.relayout", "ER diagram: reset the layout", "ER diagram", fn() { app_show_view("er"); wow_er_reset_layout() }, null)
+    app_command("wow.er.svg", "ER diagram: export SVG", "ER diagram", fn() { app_show_view("er"); wow_er_export("svg") }, null)
+    app_command("wow.er.png", "ER diagram: export PNG", "ER diagram", fn() { app_show_view("er"); wow_er_export("png") }, null)
+}
+
+fn wow_er_open(nm) {
+    if nm != null && nm != wow_target_name() { app_emit("select_target", nm) }
+    app_show_view("er")
+}
+
+fn wow_er_focus_table(nm, schema, name) {
+    WOW_ER["pending_focus"] = wow_er_key(schema, name)
+    wow_er_open(nm)
+    if !WOW_ER["loading"] && WOW_ER["target"] == nm { wow_er_focus(WOW_ER["pending_focus"]) }
+}
+
+fn wow_er_key(schema, name) {
+    if schema == null || schema == "" { return str(name) }
+    return str(schema) + "." + str(name)
+}
+
+fn wow_er_build(box) {
+    WOW_ER["box"] = box
+    box.classList.add("wow-er")
+    sel = el("select", {"id": "wowErTarget", "title": "Target", "onchange": fn(e) {
+        v = e.target.value
+        if v != "" { app_emit("select_target", v) }
+    }})
+    filt = el("input", {"id": "wowErFilter", "type": "search", "placeholder": "Filter tables…", "title": "Only draw tables whose name contains this text (up to 80)"})
+    find = el("input", {"id": "wowErFind", "type": "search", "placeholder": "Find a table ↵", "list": "wowErNames"})
+    tb = el("div", {"class": "wow-er-bar"}, [
+        el("span", {"class": "wow-er-title"}, [el("span", {"class": "wow-bi", "text": "⬡"}), "ER diagram"]),
+        sel, filt, find, el("datalist", {"id": "wowErNames"}),
+        el("span", {"class": "wow-grow"}),
+        el("span", {"class": "wow-er-info", "id": "wowErInfo"}),
+        el("div", {"class": "wow-seg"}, [
+            wow_btn("−", "", "Zoom out", fn(e) { wow_er_zoom_by(1 / 1.25, null) }),
+            el("button", {"id": "wowErZoom", "class": "wow-er-z", "text": "100%", "title": "Reset zoom to 100%", "onclick": fn(e) { wow_er_zoom_by(1 / WOW_ER["vp"]["k"], null) }}),
+            wow_btn("+", "", "Zoom in", fn(e) { wow_er_zoom_by(1.25, null) })
+        ]),
+        wow_btn("⤢ Fit", "", "Fit the diagram to the screen (F)", fn(e) { wow_er_fit(true) }),
+        wow_btn("↺ Layout", "", "Forget dragged positions and lay the tables out again", fn(e) { wow_er_reset_layout() }),
+        wow_btn("⇩ SVG", "", "Download as SVG", fn(e) { wow_er_export("svg") }),
+        wow_btn("⇩ PNG", "", "Download as PNG", fn(e) { wow_er_export("png") })
+    ])
+    stage = el("div", {"class": "wow-er-stage", "id": "wowErStage", "tabindex": "0"})
+    append(box, [tb, stage])
+    timer = {"t": null}
+    filt.addEventListener("input", fn(e) {
+        if timer["t"] != null { clearTimeout(timer["t"]) }
+        timer["t"] = set_timeout(fn() {
+            WOW_ER["filter"] = trim(filt.value)
+            wow_er_draw_filtered()
+        }, 300)
+    })
+    find.addEventListener("keydown", fn(e) {
+        if e.key == "Enter" { wow_er_find(find.value) }
+    })
+    find.addEventListener("change", fn(e) { wow_er_find(find.value) })
+    stage.addEventListener("keydown", fn(e) {
+        if e.target.tagName == "INPUT" { return null }
+        if e.key == "f" || e.key == "F" { wow_er_fit(true) }
+        if e.key == "+" || e.key == "=" { wow_er_zoom_by(1.25, null) }
+        if e.key == "-" { wow_er_zoom_by(1 / 1.25, null) }
+        if e.key == "Escape" { wow_er_select(null) }
+    })
+    wow_er_fill_targets()
+}
+
+fn wow_er_fill_targets() {
+    s = by_id("wowErTarget")
+    if s == null { return null }
+    clear_children(s)
+    cur = wow_target_name()
+    append(s, [el("option", {"value": "", "text": "Choose a target…"})])
+    for t in app_state["targets"] {
+        o = el("option", {"value": t["name"], "text": t["name"] + " · " + str(t["type"])})
+        if t["name"] == cur { o.selected = true }
+        append(s, [o])
+    }
+}
+
+fn wow_er_show() {
+    wow_er_fill_targets()
+    if WOW_ER["dirty"] || WOW_ER["target"] != wow_target_name() {
+        wow_er_load()
+    } else {
+        if WOW_ER["pending_focus"] != null { wow_er_focus(WOW_ER["pending_focus"]) }
+    }
+}
+
+fn wow_er_stage_msg(node) {
+    st = by_id("wowErStage")
+    if st == null { return null }
+    clear_children(st)
+    append(st, [node])
+}
+
+fn wow_er_sql_target(t) {
+    ty = t["type"]
+    return ty == "postgres" || ty == "mysql" || ty == "sqlite" || ty == "duckdb" || ty == "sqlserver" || ty == "clickhouse" || ty == "athena"
+}
+
+async fn wow_er_load() {
+    t = app_state["target"]
+    WOW_ER["dirty"] = false
+    seq = WOW_ER["seq"] + 1
+    WOW_ER["seq"] = seq
+    if t == null {
+        WOW_ER["target"] = null
+        btns = []
+        for x in app_state["targets"] {
+            nm = x["name"]
+            push(btns, el("button", {"class": "wow-pick", "onclick": fn(e) { app_emit("select_target", nm) }}, [
+                el("span", {"class": "wow-tb", "style": "background:" + wow_type_color(x["type"]), "text": wow_type_abbr(x["type"])}), nm]))
+        }
+        wow_er_stage_msg(wow_empty("⬡", "Pick a target to draw its schema", "Tables become cards, foreign keys become edges. Drag, zoom and double-click a table to query it.", btns))
+        wow_er_info("")
+        return null
+    }
+    nm = t["name"]
+    WOW_ER["target"] = nm
+    if !wow_er_sql_target(t) {
+        wow_er_stage_msg(wow_empty("◌", "No relational schema for " + nm, str(t["type"]) + " targets have no foreign keys to draw. Pick a SQL target.", null))
+        wow_er_info("")
+        return null
+    }
+    WOW_ER["loading"] = true
+    WOW_ER["detail"] = {}
+    wow_er_stage_msg(el("div", {"class": "wow-er-loading"}, [
+        el("div", {"class": "wow-er-ghosts"}, map(range(6), fn(i) { return el("div", {"class": "wow-er-ghost", "style": "--i:" + str(i)}, [wow_skeleton(4)]) })),
+        el("div", {"class": "wow-er-lmsg", "id": "wowErLmsg", "text": "Reading the table list of " + nm + "…"}),
+        el("div", {"class": "wow-prog on"}, [el("i", {"id": "wowErBar"})])]))
+    tabs = []
+    try {
+        r = await app_api("GET", "/api/tables" + app_qs({"target": nm}), null)
+        tabs = r["tables"]
+    } catch (e) {
+        WOW_ER["loading"] = false
+        if seq == WOW_ER["seq"] { wow_er_stage_msg(wow_empty("⚠", "Could not read the tables of " + nm, str(e), null)) }
+        return null
+    }
+    if seq != WOW_ER["seq"] { return null }
+    WOW_ER["tables"] = tabs
+    dl = by_id("wowErNames")
+    if dl != null {
+        clear_children(dl)
+        append(dl, map(slice(tabs, 0, 500), fn(x) { return el("option", {"value": x["name"]}) }))
+    }
+    await wow_er_draw_filtered()
+}
+
+fn wow_er_pick_tables() {
+    f = lower(WOW_ER["filter"])
+    out = []
+    n = 0
+    for t in WOW_ER["tables"] {
+        k = wow_er_key(t["schema"], t["name"])
+        if f == "" || index_of(lower(k), f) >= 0 {
+            n = n + 1
+            if len(out) < WOW_ER_MAX { push(out, t) }
+        }
+    }
+    WOW_ER["total"] = n
+    WOW_ER["truncated"] = n - len(out)
+    return out
+}
+
+async fn wow_er_worker(job) {
+    q = job["queue"]
+    while len(q) > 0 {
+        t = pop(q)
+        k = wow_er_key(t["schema"], t["name"])
+        if WOW_ER["detail"][k] == null {
+            try {
+                d = await app_api("GET", "/api/table" + app_qs({"target": job["target"], "schema": t["schema"], "table": t["name"]}), null)
+                WOW_ER["detail"][k] = d
+            } catch (e) {
+                WOW_ER["detail"][k] = {"columns": [], "foreign_keys": [], "error": str(e)}
+            }
+        }
+        job["done"] = job["done"] + 1
+        if job["seq"] == WOW_ER["seq"] {
+            m = by_id("wowErLmsg")
+            if m != null { m.textContent = "Reading table " + str(job["done"]) + " of " + str(job["total"]) + " · " + t["name"] }
+            b = by_id("wowErBar")
+            if b != null { b.style.width = str(round(job["done"] * 100 / max(1, job["total"]))) + "%" }
+        }
+    }
+}
+
+async fn wow_er_draw_filtered() {
+    nm = WOW_ER["target"]
+    if nm == null { return null }
+    seq = WOW_ER["seq"]
+    pick = wow_er_pick_tables()
+    if len(pick) == 0 {
+        WOW_ER["loading"] = false
+        msg = len(WOW_ER["tables"]) == 0 ? "This database has no tables yet." : "No table name contains “" + WOW_ER["filter"] + "”."
+        wow_er_stage_msg(wow_empty("⬡", "Nothing to draw", msg, null))
+        wow_er_info("")
+        return null
+    }
+    need = []
+    for t in pick {
+        if WOW_ER["detail"][wow_er_key(t["schema"], t["name"])] == null { push(need, t) }
+    }
+    if len(need) > 0 {
+        WOW_ER["loading"] = true
+        rev = []
+        for i in range(len(need)) { push(rev, need[len(need) - 1 - i]) }
+        job = {"queue": rev, "done": 0, "total": len(need), "target": nm, "seq": seq}
+        ps = []
+        runner = wow_er_worker
+        for i in range(min(4, len(need))) { push(ps, runner(job)) }
+        await Promise.all(ps)
+        if seq != WOW_ER["seq"] || nm != WOW_ER["target"] { return null }
+    }
+    WOW_ER["loading"] = false
+    wow_er_model(pick)
+    wow_er_layout()
+    wow_er_render()
+    if WOW_ER["pending_focus"] != null {
+        wow_er_focus(WOW_ER["pending_focus"])
+    } else {
+        wow_er_fit(false)
+    }
+}
+
+fn wow_er_info(text) {
+    i = by_id("wowErInfo")
+    if i != null { i.textContent = text }
+}
+
+# ---- model -------------------------------------------------------------------------------------
+fn wow_er_split_cols(s) {
+    if s == null { return [] }
+    if type(s) == "array" { return map(s, fn(x) { return trim(str(x)) }) }
+    return map(split(str(s), ","), fn(x) { return trim(x) })
+}
+
+fn wow_er_model(pick) {
+    nodes = []
+    byk = {}
+    byname = {}
+    for t in pick {
+        k = wow_er_key(t["schema"], t["name"])
+        d = WOW_ER["detail"][k]
+        fkcols = {}
+        for fk in d["foreign_keys"] { for c in wow_er_split_cols(fk["columns"]) { fkcols[c] = true } }
+        cols = []
+        for c in d["columns"] {
+            push(cols, {"name": str(c["name"]), "type": c["type"] == null ? "" : str(c["type"]), "pk": c["pk"] == true, "fk": fkcols[str(c["name"])] == true, "nullable": c["nullable"]})
+        }
+        rows = null
+        if d["stats"] != null {
+            rows = d["stats"]["rows_exact"]
+            if rows == null { rows = d["stats"]["rows"] }
+            if rows == null { rows = d["stats"]["rows_estimate"] }
+        }
+        n = {"key": k, "name": t["name"], "schema": t["schema"], "kind": t["kind"], "query": t["query"], "cols": cols, "rows": rows,
+             "err": d["error"], "x": 0, "y": 0, "w": 200, "h": 60, "rank": 0, "out": [], "in": []}
+        wmax = len(str(t["name"])) * 8.4 + 70
+        for c in slice(cols, 0, WOW_ER_COLS) {
+            cw = len(c["name"]) * 7.2 + min(len(c["type"]), 16) * 6.4 + 70
+            if cw > wmax { wmax = cw }
+        }
+        n["w"] = round(wow_clamp(wmax, 180, 330))
+        shown = min(len(cols), WOW_ER_COLS)
+        n["h"] = WOW_ER_HEAD + shown * WOW_ER_ROW + (len(cols) > WOW_ER_COLS ? WOW_ER_ROW : 0) + 8
+        if len(cols) == 0 { n["h"] = WOW_ER_HEAD + WOW_ER_ROW + 8 }
+        push(nodes, n)
+        byk[k] = n
+        if byname[lower(t["name"])] == null { byname[lower(t["name"])] = n }
+    }
+    edges = []
+    for n in nodes {
+        d = WOW_ER["detail"][n["key"]]
+        for fk in d["foreign_keys"] {
+            pk = wow_er_key(fk["ref_schema"], fk["ref_table"])
+            p = byk[pk]
+            if p == null { p = byname[lower(str(fk["ref_table"]))] }
+            if p != null {
+                e = {"from": n["key"], "to": p["key"], "cols": wow_er_split_cols(fk["columns"]), "refcols": wow_er_split_cols(fk["ref_columns"]), "name": fk["name"], "i": len(edges)}
+                push(edges, e)
+                if p["key"] != n["key"] {
+                    push(n["out"], p["key"])
+                    push(p["in"], n["key"])
+                }
+            }
+        }
+    }
+    WOW_ER["nodes"] = nodes
+    WOW_ER["edges"] = edges
+    WOW_ER["byk"] = byk
+    wow_er_info(wow_plural(len(nodes), "table") + " · " + wow_plural(len(edges), "relation") + (WOW_ER["truncated"] > 0 ? " · " + str(WOW_ER["truncated"]) + " more (use the filter)" : ""))
+}
+
+# ---- layout --------------------------------------------------------------------------------------
+# Layered and deterministic: referenced (parent) tables on the left; a table's rank is one more than
+# the highest rank it references. Within a rank, tables are ordered by the mean position of their
+# neighbors (a few barycenter sweeps). Tables without any relation go into a grid below.
+fn wow_er_rank(k, memo, stack) {
+    if memo[k] != null { return memo[k] }
+    if stack[k] == true { return 0 }
+    stack[k] = true
+    n = WOW_ER["byk"][k]
+    r = 0
+    for p in n["out"] {
+        pr = wow_er_rank(p, memo, stack) + 1
+        if pr > r { r = pr }
+    }
+    stack[k] = false
+    memo[k] = r
+    return r
+}
+
+fn wow_er_layout() {
+    nodes = WOW_ER["nodes"]
+    saved = local_get("dbdoc.wow.er." + WOW_ER["target"], {})
+    if type(saved) != "dict" { saved = {} }
+    memo = {}
+    linked = []
+    lonely = []
+    for n in sorted(nodes, fn(x) { return lower(x["key"]) }) {
+        if len(n["out"]) + len(n["in"]) > 0 { push(linked, n) } else { push(lonely, n) }
+    }
+    ranks = []
+    for n in linked {
+        r = wow_er_rank(n["key"], memo, {})
+        n["rank"] = r
+        while len(ranks) <= r { push(ranks, []) }
+        push(ranks[r], n)
+    }
+    # barycenter ordering
+    pos = {}
+    for layer in ranks { for i in range(len(layer)) { pos[layer[i]["key"]] = i } }
+    for sweep in range(4) {
+        for ri in range(len(ranks)) {
+            layer = ranks[ri]
+            for n in layer {
+                s = 0
+                c = 0
+                for k in n["out"] { if pos[k] != null { s = s + pos[k]; c = c + 1 } }
+                for k in n["in"] { if pos[k] != null { s = s + pos[k]; c = c + 1 } }
+                n["bc"] = c == 0 ? pos[n["key"]] : s / c
+            }
+            ranks[ri] = sorted(layer, fn(x) { return x["bc"] * 10000 + pos[x["key"]] })
+            for i in range(len(ranks[ri])) { pos[ranks[ri][i]["key"]] = i }
+        }
+    }
+    gapx = 110
+    gapy = 34
+    maxh = 900
+    x = 0
+    heights = []
+    colsx = []
+    # split very tall ranks into several columns
+    cols = []
+    for layer in ranks {
+        cur = []
+        h = 0
+        for n in layer {
+            if len(cur) > 0 && h + n["h"] > maxh * 1.4 {
+                push(cols, cur)
+                cur = []
+                h = 0
+            }
+            push(cur, n)
+            h = h + n["h"] + gapy
+        }
+        if len(cur) > 0 { push(cols, cur) }
+    }
+    tallest = 0
+    for col in cols {
+        h = 0
+        for n in col { h = h + n["h"] + gapy }
+        push(heights, h - gapy)
+        if h - gapy > tallest { tallest = h - gapy }
+    }
+    for ci in range(len(cols)) {
+        col = cols[ci]
+        w = 0
+        for n in col { if n["w"] > w { w = n["w"] } }
+        y = round((tallest - heights[ci]) / 2)
+        for n in col {
+            n["x"] = x + round((w - n["w"]) / 2)
+            n["y"] = y
+            y = y + n["h"] + gapy
+        }
+        x = x + w + gapx
+    }
+    # tables without relations: a grid under (or beside) the linked part
+    if len(lonely) > 0 {
+        top = len(linked) > 0 ? tallest + 80 : 0
+        width = max(x - gapx, 900)
+        gx = 0
+        gy = top
+        rowh = 0
+        for n in lonely {
+            if gx > 0 && gx + n["w"] > width {
+                gx = 0
+                gy = gy + rowh + gapy
+                rowh = 0
+            }
+            n["x"] = gx
+            n["y"] = gy
+            gx = gx + n["w"] + 40
+            if n["h"] > rowh { rowh = n["h"] }
+        }
+    }
+    for n in nodes {
+        p = saved[n["key"]]
+        if type(p) == "array" && len(p) == 2 {
+            n["x"] = p[0]
+            n["y"] = p[1]
+        }
+    }
+}
+
+fn wow_er_save_pos() {
+    if WOW_ER["target"] == null { return null }
+    out = {}
+    for n in WOW_ER["nodes"] { out[n["key"]] = [round(n["x"]), round(n["y"])] }
+    local_set("dbdoc.wow.er." + WOW_ER["target"], out)
+}
+
+fn wow_er_reset_layout() {
+    if WOW_ER["target"] == null { return null }
+    localStorage.removeItem("dbdoc.wow.er." + WOW_ER["target"])
+    if len(WOW_ER["nodes"]) == 0 { return null }
+    wow_er_layout()
+    wow_er_render()
+    wow_er_fit(true)
+    app_toast("ok", "Layout reset")
+}
+
+# ---- rendering --------------------------------------------------------------------------------
+fn wow_er_col_y(n, col) {
+    if col != null {
+        for i in range(min(len(n["cols"]), WOW_ER_COLS)) {
+            if n["cols"][i]["name"] == col { return n["y"] + WOW_ER_HEAD + i * WOW_ER_ROW + WOW_ER_ROW / 2 }
+        }
+    }
+    return n["y"] + WOW_ER_HEAD / 2
+}
+
+fn wow_er_r1(v) { return str(round(v * 10) / 10) }
+
+fn wow_er_edge_d(e) {
+    c = WOW_ER["byk"][e["from"]]
+    p = WOW_ER["byk"][e["to"]]
+    y1 = wow_er_col_y(c, len(e["cols"]) > 0 ? e["cols"][0] : null)
+    y2 = wow_er_col_y(p, len(e["refcols"]) > 0 ? e["refcols"][0] : null)
+    if c["key"] == p["key"] {
+        x = c["x"] + c["w"]
+        d = "M" + wow_er_r1(x) + " " + wow_er_r1(y1) + " C" + wow_er_r1(x + 70) + " " + wow_er_r1(y1 - 10) + " " + wow_er_r1(x + 70) + " " + wow_er_r1(y2 - 30) + " " + wow_er_r1(x) + " " + wow_er_r1(y2)
+        return {"d": d, "many": wow_er_crow(x, y1, 1), "one": wow_er_bars(x, y2, 1)}
+    }
+    # child side faces the parent
+    cx1 = c["x"] + c["w"] / 2
+    px1 = p["x"] + p["w"] / 2
+    sx = 0
+    dx1 = 0
+    ex = 0
+    dx2 = 0
+    if px1 <= cx1 {
+        sx = c["x"]
+        dx1 = -1
+    } else {
+        sx = c["x"] + c["w"]
+        dx1 = 1
+    }
+    if cx1 >= px1 {
+        ex = p["x"] + p["w"]
+        dx2 = 1
+    } else {
+        ex = p["x"]
+        dx2 = -1
+    }
+    # overlapping columns: leave both on the same side
+    if abs(cx1 - px1) < (c["w"] + p["w"]) / 2 {
+        sx = c["x"] + c["w"]
+        dx1 = 1
+        ex = p["x"] + p["w"]
+        dx2 = 1
+    }
+    bend = max(50, abs(ex - sx) * 0.45)
+    a = sx + dx1 * 16
+    b = ex + dx2 * 14
+    d = "M" + wow_er_r1(a) + " " + wow_er_r1(y1) + " C" + wow_er_r1(a + dx1 * bend) + " " + wow_er_r1(y1) + " " + wow_er_r1(b + dx2 * bend) + " " + wow_er_r1(y2) + " " + wow_er_r1(b) + " " + wow_er_r1(y2)
+    return {"d": d, "many": wow_er_crow(sx, y1, dx1), "one": wow_er_bars(ex, y2, dx2)}
+}
+
+# Crow's foot ("many") touching the card edge at x, opening towards the card.
+fn wow_er_crow(x, y, dir) {
+    t = x + dir * 16
+    return "M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y - 7) +
+           " M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y) +
+           " M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y + 7) +
+           " M" + wow_er_r1(x + dir * 20) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 20) + " " + wow_er_r1(y + 6)
+}
+
+# "Exactly one": two bars near the card edge.
+fn wow_er_bars(x, y, dir) {
+    return "M" + wow_er_r1(x) + " " + wow_er_r1(y) + " L" + wow_er_r1(x + dir * 14) + " " + wow_er_r1(y) +
+           " M" + wow_er_r1(x + dir * 6) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 6) + " " + wow_er_r1(y + 6) +
+           " M" + wow_er_r1(x + dir * 10) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 10) + " " + wow_er_r1(y + 6)
+}
+
+fn wow_er_render() {
+    st = by_id("wowErStage")
+    if st == null { return null }
+    clear_children(st)
+    root = svg("svg", {"class": "wow-er-svg", "id": "wowErSvg", "width": "100%", "height": "100%"})
+    defs = svg("defs", {}, [
+        svg("pattern", {"id": "wowErDots", "width": 22, "height": 22, "patternUnits": "userSpaceOnUse"}, [svg("circle", {"cx": 1.5, "cy": 1.5, "r": 1.1, "class": "wow-er-dot"})]),
+        svg("filter", {"id": "wowErShadow", "x": "-20%", "y": "-20%", "width": "140%", "height": "150%"}, [
+            svg("feDropShadow", {"dx": 0, "dy": 3, "stdDeviation": 5, "flood-color": "#0f172a", "flood-opacity": "0.13"})])
+    ])
+    bg = svg("rect", {"class": "wow-er-bg", "x": 0, "y": 0, "width": "100%", "height": "100%", "fill": "url(#wowErDots)"})
+    vp = svg("g", {"id": "wowErVp"})
+    eg = svg("g", {"class": "wow-er-edges", "id": "wowErEdges"})
+    ng = svg("g", {"class": "wow-er-nodes"})
+    append(vp, [eg, ng])
+    append(root, [defs, bg, vp])
+    for e in WOW_ER["edges"] {
+        g = svg("g", {"class": "wow-er-edge", "data-i": str(e["i"]), "data-from": e["from"], "data-to": e["to"]})
+        tip = e["from"] + "(" + join(e["cols"], ", ") + ") → " + e["to"] + "(" + join(e["refcols"], ", ") + ")"
+        append(g, [svg("path", {"class": "wow-er-hit", "data-tip": tip}), svg("path", {"class": "wow-er-line", "pathLength": "1"}), svg("path", {"class": "wow-er-many"}), svg("path", {"class": "wow-er-one"})])
+        append(eg, [g])
+    }
+    idx = 0
+    for n in WOW_ER["nodes"] {
+        idx = idx + 1
+        append(ng, [wow_er_node(n, idx)])
+    }
+    mini = el("div", {"class": "wow-er-mini", "id": "wowErMini", "title": "Click to move the view"})
+    hint = el("div", {"class": "wow-er-hint", "text": "Drag to pan · wheel to zoom · drag cards · double-click a table to query it"})
+    append(st, [root, mini, hint])
+    wow_er_draw_edges()
+    wow_er_events(root)
+    wow_tip_host(st)
+    wow_er_apply_vp()
+    wow_er_minimap()
+}
+
+fn wow_er_node(n, idx) {
+    g = svg("g", {"class": "wow-er-node" + (n["kind"] == "view" ? " view" : ""), "data-k": n["key"], "transform": "translate(" + str(n["x"]) + "," + str(n["y"]) + ")", "style": "--i:" + str(min(idx, 30))})
+    w = n["w"]
+    h = n["h"]
+    rows = n["rows"]
+    title = n["name"]
+    kids = [
+        svg("rect", {"class": "wow-er-card", "width": w, "height": h, "rx": 10, "filter": "url(#wowErShadow)"}),
+        svg("path", {"class": "wow-er-head", "d": "M0 10 a10 10 0 0 1 10 -10 h" + str(w - 20) + " a10 10 0 0 1 10 10 v" + str(WOW_ER_HEAD - 10) + " h-" + str(w) + " z"}),
+        svg("text", {"class": "wow-er-tn", "x": 12, "y": 22}, [n["kind"] == "view" ? "◇ " + title : title])
+    ]
+    if rows != null { push(kids, svg("text", {"class": "wow-er-rc", "x": w - 10, "y": 22, "text-anchor": "end"}, [app_fmt_num(rows) + " rows"])) }
+    if n["schema"] != null && n["schema"] != "" && n["schema"] != "main" && n["schema"] != "public" {
+        push(kids, svg("text", {"class": "wow-er-sc", "x": w - 10, "y": rows != null ? 11 : 22, "text-anchor": "end"}, [str(n["schema"])]))
+    }
+    cols = n["cols"]
+    shown = min(len(cols), WOW_ER_COLS)
+    for i in range(shown) {
+        c = cols[i]
+        y = WOW_ER_HEAD + i * WOW_ER_ROW
+        cls = "wow-er-col" + (c["pk"] ? " pk" : "") + (c["fk"] ? " fk" : "")
+        icon = c["pk"] ? "🔑" : (c["fk"] ? "⛓" : "")
+        tip = c["name"] + " " + c["type"] + (c["pk"] ? " · primary key" : "") + (c["fk"] ? " · foreign key" : "") + (c["nullable"] == false ? " · not null" : "")
+        push(kids, svg("g", {"class": cls, "data-c": c["name"], "data-tip": tip}, [
+            svg("rect", {"class": "wow-er-rowbg", "x": 1, "y": y, "width": w - 2, "height": WOW_ER_ROW}),
+            svg("text", {"class": "wow-er-ic", "x": 11, "y": y + 15}, [icon]),
+            svg("text", {"class": "wow-er-cn", "x": 30, "y": y + 15}, [wow_trunc(c["name"], 26)]),
+            svg("text", {"class": "wow-er-ct", "x": w - 10, "y": y + 15, "text-anchor": "end"}, [wow_trunc(lower(c["type"]), 18)])
+        ]))
+    }
+    if len(cols) > WOW_ER_COLS {
+        y = WOW_ER_HEAD + shown * WOW_ER_ROW
+        push(kids, svg("text", {"class": "wow-er-more", "x": 30, "y": y + 15}, ["+ " + str(len(cols) - WOW_ER_COLS) + " more columns"]))
+    }
+    if len(cols) == 0 {
+        push(kids, svg("text", {"class": "wow-er-more", "x": 12, "y": WOW_ER_HEAD + 15}, [n["err"] != null ? "⚠ could not read columns" : "no columns"]))
+    }
+    append(g, kids)
+    return g
+}
+
+fn wow_er_draw_edges() {
+    eg = by_id("wowErEdges")
+    if eg == null { return null }
+    for g in eg.children {
+        e = WOW_ER["edges"][int(g.getAttribute("data-i"))]
+        p = wow_er_edge_d(e)
+        ps = g.children
+        ps[0].setAttribute("d", p["d"])
+        ps[1].setAttribute("d", p["d"])
+        ps[2].setAttribute("d", p["many"])
+        ps[3].setAttribute("d", p["one"])
+    }
+}
+
+fn wow_er_apply_vp() {
+    vp = by_id("wowErVp")
+    if vp == null { return null }
+    v = WOW_ER["vp"]
+    vp.setAttribute("transform", "translate(" + wow_er_r1(v["tx"]) + "," + wow_er_r1(v["ty"]) + ") scale(" + str(round(v["k"] * 1000) / 1000) + ")")
+    z = by_id("wowErZoom")
+    if z != null { z.textContent = str(round(v["k"] * 100)) + "%" }
+    st = by_id("wowErStage")
+    if st != null {
+        # the dot grid follows the pan/zoom
+        pat = by_id("wowErDots")
+        if pat != null { pat.setAttribute("patternTransform", "translate(" + wow_er_r1(v["tx"]) + "," + wow_er_r1(v["ty"]) + ") scale(" + str(round(v["k"] * 1000) / 1000) + ")") }
+    }
+    wow_er_minimap_vp()
+}
+
+fn wow_er_bbox() {
+    nodes = WOW_ER["nodes"]
+    if len(nodes) == 0 { return {"x": 0, "y": 0, "w": 100, "h": 100} }
+    x0 = 1000000000
+    y0 = 1000000000
+    x1 = -1000000000
+    y1 = -1000000000
+    for n in nodes {
+        if n["x"] < x0 { x0 = n["x"] }
+        if n["y"] < y0 { y0 = n["y"] }
+        if n["x"] + n["w"] > x1 { x1 = n["x"] + n["w"] }
+        if n["y"] + n["h"] > y1 { y1 = n["y"] + n["h"] }
+    }
+    # self loops stick out on the right
+    return {"x": x0, "y": y0, "w": x1 - x0 + 80, "h": y1 - y0}
+}
+
+fn wow_er_fit(animate) {
+    st = by_id("wowErStage")
+    if st == null || len(WOW_ER["nodes"]) == 0 { return null }
+    W = st.clientWidth
+    H = st.clientHeight
+    if W < 50 || H < 50 { return null }
+    b = wow_er_bbox()
+    k = wow_clamp(min((W - 60) / b["w"], (H - 60) / b["h"]), 0.15, 1.25)
+    v = WOW_ER["vp"]
+    v["k"] = k
+    v["tx"] = (W - b["w"] * k) / 2 - b["x"] * k
+    v["ty"] = (H - b["h"] * k) / 2 - b["y"] * k
+    wow_er_animate_vp(animate)
+}
+
+fn wow_er_animate_vp(animate) {
+    vp = by_id("wowErVp")
+    if vp != null && animate && WOW["motion"] != "reduce" {
+        vp.classList.add("wow-er-ease")
+        set_timeout(fn() { vp.classList.remove("wow-er-ease") }, 420)
+    }
+    wow_er_apply_vp()
+}
+
+fn wow_er_zoom_by(f, at) {
+    st = by_id("wowErStage")
+    if st == null { return null }
+    v = WOW_ER["vp"]
+    mx = st.clientWidth / 2
+    my = st.clientHeight / 2
+    if at != null {
+        mx = at[0]
+        my = at[1]
+    }
+    k2 = wow_clamp(v["k"] * f, 0.1, 3)
+    r = k2 / v["k"]
+    v["tx"] = mx - (mx - v["tx"]) * r
+    v["ty"] = my - (my - v["ty"]) * r
+    v["k"] = k2
+    wow_er_animate_vp(at == null)
+}
+
+fn wow_er_find(text) {
+    q = lower(trim(text))
+    if q == "" { return null }
+    best = null
+    bs = -1000000
+    for n in WOW_ER["nodes"] {
+        m = wow_fuzzy(q, n["key"])
+        if m != null {
+            s = m["score"] + (lower(n["name"]) == q ? 1000 : 0)
+            if s > bs {
+                bs = s
+                best = n
+            }
+        }
+    }
+    if best == null {
+        app_toast("warn", "No table matches “" + text + "” in this diagram")
+        return null
+    }
+    wow_er_focus(best["key"])
+}
+
+fn wow_er_focus(k) {
+    WOW_ER["pending_focus"] = null
+    n = WOW_ER["byk"][k]
+    st = by_id("wowErStage")
+    if n == null || st == null {
+        if n == null && k != null { app_toast("warn", "Table " + k + " is not in the diagram (check the filter)") }
+        return null
+    }
+    v = WOW_ER["vp"]
+    if v["k"] < 0.7 { v["k"] = 0.9 }
+    v["tx"] = st.clientWidth / 2 - (n["x"] + n["w"] / 2) * v["k"]
+    v["ty"] = st.clientHeight / 2 - (n["y"] + n["h"] / 2) * v["k"]
+    wow_er_animate_vp(true)
+    wow_er_select(k)
+    g = wow_er_gnode(k)
+    if g != null {
+        g.classList.remove("pulse")
+        g.getBBox()
+        g.classList.add("pulse")
+    }
+}
+
+fn wow_er_gnode(k) {
+    st = by_id("wowErStage")
+    if st == null { return null }
+    for g in st.querySelectorAll(".wow-er-node") { if g.getAttribute("data-k") == k { return g } }
+    return null
+}
+
+# ---- highlighting ----------------------------------------------------------------------------
+fn wow_er_highlight(k) {
+    root = by_id("wowErSvg")
+    if root == null { return null }
+    if k == null {
+        root.classList.remove("focus")
+        for x in root.querySelectorAll(".hl") { x.classList.remove("hl") }
+        return null
+    }
+    near = {}
+    near[k] = true
+    root.classList.add("focus")
+    for g in root.querySelectorAll(".wow-er-edge") {
+        a = g.getAttribute("data-from")
+        b = g.getAttribute("data-to")
+        if a == k || b == k {
+            g.classList.add("hl")
+            near[a] = true
+            near[b] = true
+        } else {
+            g.classList.remove("hl")
+        }
+    }
+    for g in root.querySelectorAll(".wow-er-node") {
+        if near[g.getAttribute("data-k")] == true { g.classList.add("hl") } else { g.classList.remove("hl") }
+    }
+}
+
+fn wow_er_select(k) {
+    WOW_ER["sel"] = k
+    root = by_id("wowErSvg")
+    if root != null {
+        for g in root.querySelectorAll(".wow-er-node.sel") { g.classList.remove("sel") }
+        if k != null {
+            g = wow_er_gnode(k)
+            if g != null { g.classList.add("sel") }
+        }
+    }
+    wow_er_highlight(k)
+}
+
+# ---- pointer interactions --------------------------------------------------------------------
+fn wow_er_events(root) {
+    st = by_id("wowErStage")
+    root.addEventListener("pointerdown", fn(e) {
+        if e.button != 0 { return null }
+        st.focus({"preventScroll": true})
+        g = e.target.closest(".wow-er-node")
+        if g != null {
+            k = g.getAttribute("data-k")
+            n = WOW_ER["byk"][k]
+            WOW_ER["drag"] = {"mode": "node", "k": k, "g": g, "sx": e.clientX, "sy": e.clientY, "nx": n["x"], "ny": n["y"], "moved": false}
+            g.parentNode.appendChild(g)
+        } else {
+            v = WOW_ER["vp"]
+            WOW_ER["drag"] = {"mode": "pan", "sx": e.clientX, "sy": e.clientY, "tx": v["tx"], "ty": v["ty"], "moved": false}
+            st.classList.add("panning")
+        }
+        root.setPointerCapture(e.pointerId)
+    })
+    root.addEventListener("pointermove", fn(e) {
+        d = WOW_ER["drag"]
+        if d == null {
+            g = e.target.closest(".wow-er-node")
+            if WOW_ER["sel"] == null {
+                if g != null { wow_er_highlight(g.getAttribute("data-k")) } else { wow_er_highlight(null) }
+            }
+            return null
+        }
+        dx = e.clientX - d["sx"]
+        dy = e.clientY - d["sy"]
+        if abs(dx) + abs(dy) > 3 { d["moved"] = true }
+        if !d["moved"] { return null }
+        if d["mode"] == "pan" {
+            v = WOW_ER["vp"]
+            v["tx"] = d["tx"] + dx
+            v["ty"] = d["ty"] + dy
+            wow_er_apply_vp()
+        } else {
+            k = WOW_ER["vp"]["k"]
+            n = WOW_ER["byk"][d["k"]]
+            n["x"] = round(d["nx"] + dx / k)
+            n["y"] = round(d["ny"] + dy / k)
+            d["g"].setAttribute("transform", "translate(" + str(n["x"]) + "," + str(n["y"]) + ")")
+            d["g"].classList.add("dragging")
+            wow_er_draw_edges()
+        }
+    })
+    up = fn(e) {
+        d = WOW_ER["drag"]
+        WOW_ER["drag"] = null
+        st.classList.remove("panning")
+        if d == null { return null }
+        if d["mode"] == "node" {
+            d["g"].classList.remove("dragging")
+            if d["moved"] {
+                wow_er_save_pos()
+                wow_er_minimap()
+            } else {
+                wow_er_select(WOW_ER["sel"] == d["k"] ? null : d["k"])
+            }
+        } else if !d["moved"] {
+            wow_er_select(null)
+        }
+    }
+    root.addEventListener("pointerup", up)
+    root.addEventListener("pointercancel", up)
+    root.addEventListener("dblclick", fn(e) {
+        g = e.target.closest(".wow-er-node")
+        if g == null { return wow_er_fit(true) }
+        n = WOW_ER["byk"][g.getAttribute("data-k")]
+        if n != null && n["query"] != null {
+            wow_open_sql(n["query"], WOW_ER["target"], true)
+            if wow_has_view("query") { app_show_view("query") }
+        }
+    })
+    root.addEventListener("wheel", fn(e) {
+        e.preventDefault()
+        r = st.getBoundingClientRect()
+        f = e.deltaY < 0 ? 1.12 : 1 / 1.12
+        if e.ctrlKey { f = e.deltaY < 0 ? 1.04 : 1 / 1.04 }
+        wow_er_zoom_by(f, [e.clientX - r.left, e.clientY - r.top])
+    }, {"passive": false})
+}
+
+# ---- minimap ---------------------------------------------------------------------------------
+fn wow_er_minimap() {
+    m = by_id("wowErMini")
+    if m == null { return null }
+    clear_children(m)
+    b = wow_er_bbox()
+    pad = 40
+    vb = str(b["x"] - pad) + " " + str(b["y"] - pad) + " " + str(b["w"] + pad * 2) + " " + str(b["h"] + pad * 2)
+    s = svg("svg", {"viewBox": vb, "preserveAspectRatio": "xMidYMid meet", "width": "100%", "height": "100%"})
+    for e in WOW_ER["edges"] {
+        p = wow_er_edge_d(e)
+        append(s, [svg("path", {"d": p["d"], "class": "wow-mini-e"})])
+    }
+    for n in WOW_ER["nodes"] {
+        append(s, [svg("rect", {"x": n["x"], "y": n["y"], "width": n["w"], "height": n["h"], "rx": 8, "class": "wow-mini-n"})])
+    }
+    append(s, [svg("rect", {"id": "wowErMiniVp", "class": "wow-mini-vp", "rx": 6})])
+    append(m, [s])
+    m.onpointerdown = fn(e) {
+        wow_er_mini_jump(e, s)
+        m.setPointerCapture(e.pointerId)
+        m.onpointermove = fn(e2) { wow_er_mini_jump(e2, s) }
+    }
+    m.onpointerup = fn(e) { m.onpointermove = null }
+    wow_er_minimap_vp()
+}
+
+fn wow_er_mini_jump(e, s) {
+    ctm = s.getScreenCTM()
+    if ctm == null { return null }
+    pt = s.createSVGPoint()
+    pt.x = e.clientX
+    pt.y = e.clientY
+    p = pt.matrixTransform(ctm.inverse())
+    st = by_id("wowErStage")
+    v = WOW_ER["vp"]
+    v["tx"] = st.clientWidth / 2 - p.x * v["k"]
+    v["ty"] = st.clientHeight / 2 - p.y * v["k"]
+    wow_er_apply_vp()
+}
+
+fn wow_er_minimap_vp() {
+    r = by_id("wowErMiniVp")
+    st = by_id("wowErStage")
+    if r == null || st == null { return null }
+    v = WOW_ER["vp"]
+    r.setAttribute("x", str(-v["tx"] / v["k"]))
+    r.setAttribute("y", str(-v["ty"] / v["k"]))
+    r.setAttribute("width", str(st.clientWidth / v["k"]))
+    r.setAttribute("height", str(st.clientHeight / v["k"]))
+}
+
+# ---- export ----------------------------------------------------------------------------------
+fn wow_er_export(fmt) {
+    root = by_id("wowErSvg")
+    if root == null || len(WOW_ER["nodes"]) == 0 { return app_toast("warn", "Nothing to export yet") }
+    b = wow_er_bbox()
+    pad = 30
+    c = root.cloneNode(true)
+    c.removeAttribute("class")
+    vp = c.querySelector("#wowErVp")
+    vp.removeAttribute("transform")
+    bgr = c.querySelector(".wow-er-bg")
+    if bgr != null { bgr.remove() }
+    for x in c.querySelectorAll(".hl,.sel,.focus,.pulse") {
+        x.classList.remove("hl")
+        x.classList.remove("sel")
+        x.classList.remove("pulse")
+    }
+    c.classList.remove("focus")
+    c.setAttribute("width", str(round(b["w"] + pad * 2)))
+    c.setAttribute("height", str(round(b["h"] + pad * 2)))
+    c.setAttribute("viewBox", str(b["x"] - pad) + " " + str(b["y"] - pad) + " " + str(round(b["w"] + pad * 2)) + " " + str(round(b["h"] + pad * 2)))
+    wow_export(c, "er-" + str(WOW_ER["target"]), fmt, wow_er_svg_css())
+}
+
+fn wow_er_svg_css() {
+    return css({
+        ".wow-er-card": {"fill": "var(--panel)", "stroke": "var(--line)", "stroke-width": "1"},
+        ".wow-er-head": {"fill": "var(--accent-soft)"},
+        ".wow-er-tn": {"font-weight": "700", "font-size": "13px", "fill": "var(--text)"},
+        ".wow-er-rc, .wow-er-sc": {"font-size": "10px", "fill": "var(--muted)"},
+        ".wow-er-cn": {"font-size": "12px", "fill": "var(--text)"},
+        ".wow-er-col.pk .wow-er-cn": {"font-weight": "700"},
+        ".wow-er-col.fk .wow-er-cn": {"fill": "var(--accent)"},
+        ".wow-er-ct": {"font-size": "11px", "fill": "var(--muted)", "font-family": "var(--mono)"},
+        ".wow-er-ic": {"font-size": "10px"},
+        ".wow-er-more": {"font-size": "11px", "fill": "var(--muted)", "font-style": "italic"},
+        ".wow-er-rowbg": {"fill": "transparent"},
+        ".wow-er-line": {"fill": "none", "stroke": "var(--muted)", "stroke-width": "1.6", "opacity": "0.75"},
+        ".wow-er-many, .wow-er-one": {"fill": "none", "stroke": "var(--muted)", "stroke-width": "1.6"},
+        ".wow-er-hit": {"fill": "none", "stroke": "transparent", "stroke-width": "12"}
+    })
+}

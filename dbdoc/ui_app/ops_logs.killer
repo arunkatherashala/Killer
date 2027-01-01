@@ -76,9 +76,12 @@ async fn ops_export_logs() {
         body = ops_log_filter()
         body["format"] = ops_value("lFmt")
         r = await app_api("POST", "/api/logs/export", body)
-        set_text(by_id("lInfo"), "Saved " + str(r["rows"]) + " events (" + str(r["format"]) + ", " + ops_fmt_bytes(r["bytes"]) + ") to " + str(r["path"]))
+        msg = "Saved " + str(r["rows"]) + " events (" + str(r["format"]) + ", " + ops_fmt_bytes(r["bytes"]) + ") to " + str(r["path"])
+        set_text(by_id("lInfo"), msg)
+        app_toast("ok", msg)
     } catch (e) {
         set_text(by_id("lInfo"), str(e))
+        app_toast("err", str(e))
     }
     app_busy(btn, false, null)
 }

@@ -1,0 +1,576 @@
+# Visual query plan: on the "plan" event a Graph/Text toggle is added on top of the plan box.
+# The graph is an icicle chart: each node is as wide as its share of the cost (or actual time),
+# colored by its own (exclusive) cost, with warning badges for common hotspots.
+
+WOW_PLAN = {"seq": 0, "tree": null, "sel": null, "metric": "cost"}
+
+fn wow_plan_init() {
+    app_on("plan", fn(d) {
+        if d == null || d["box"] == null || d["plan"] == null { return null }
+        set_timeout(fn() { wow_plan_attach(d) }, 0)
+    })
+}
+
+# ---- normalizing every plan format into {op, detail, rows, actual, cost, time, props, kids} ----
+fn wow_pn(op, detail) {
+    return {"op": op, "detail": detail, "rows": null, "actual": null, "loops": null, "cost": null, "time": null, "props": {}, "kids": [], "warns": []}
+}
+
+fn wow_plan_parse(r) {
+    k = r["kind"]
+    if k == "postgres" && r["plan"] != null { return {"root": wow_plan_pg(r["plan"]), "metric": r["analyzed"] ? "time" : "cost", "src": "PostgreSQL"} }
+    if k == "json" && r["plan"] != null {
+        p = r["plan"]
+        if type(p) == "dict" && p["query_block"] != null { return {"root": wow_plan_my(p["query_block"], "query_block"), "metric": "cost", "src": "MySQL"} }
+        return null
+    }
+    if k == "sqlite" && r["rows"] != null { return {"root": wow_plan_sqlite(r["rows"]), "metric": "leaves", "src": "SQLite"} }
+    if k == "text" && r["text"] != null {
+        t = r["text"]
+        if index_of(t, "┌") >= 0 {
+            root = wow_plan_duck(t)
+            if root != null { return {"root": root, "metric": root["time"] != null ? "time" : "rows", "src": "DuckDB"} }
+        }
+        if index_of(t, "-> ") >= 0 {
+            root = wow_plan_arrow(t)
+            if root != null { return {"root": root, "metric": root["time"] != null ? "time" : "cost", "src": "MySQL"} }
+        }
+    }
+    return null
+}
+
+fn wow_plan_pg(p) {
+    op = str(p["Node Type"])
+    if p["Join Type"] != null && p["Join Type"] != "Inner" && index_of(op, "Join") >= 0 { op = op + " (" + str(p["Join Type"]) + ")" }
+    if p["Strategy"] != null && op == "Aggregate" { op = str(p["Strategy"]) + " Aggregate" }
+    if p["Scan Direction"] == "Backward" { op = op + " ↑" }
+    det = null
+    if p["Relation Name"] != null {
+        det = str(p["Relation Name"])
+        if p["Alias"] != null && p["Alias"] != p["Relation Name"] { det = det + " " + str(p["Alias"]) }
+    }
+    if p["Index Name"] != null { det = (det == null ? "" : det + " · ") + "idx " + str(p["Index Name"]) }
+    if det == null && p["CTE Name"] != null { det = "cte " + str(p["CTE Name"]) }
+    n = wow_pn(op, det)
+    n["rows"] = p["Plan Rows"]
+    n["cost"] = p["Total Cost"]
+    if p["Actual Total Time"] != null {
+        loops = p["Actual Loops"] == null ? 1 : p["Actual Loops"]
+        n["time"] = p["Actual Total Time"] * loops
+        n["actual"] = p["Actual Rows"] == null ? null : p["Actual Rows"] * loops
+        n["loops"] = loops
+    }
+    for k in keys(p) {
+        if k != "Plans" {
+            v = p[k]
+            n["props"][k] = type(v) == "array" ? join(map(v, fn(x) { return str(x) }), ", ") : v
+        }
+    }
+    if p["Plans"] != null { for c in p["Plans"] { push(n["kids"], wow_plan_pg(c)) } }
+    if (p["Sort Space Type"] == "Disk") || (p["Sort Method"] != null && index_of(lower(str(p["Sort Method"])), "external") >= 0) { push(n["warns"], "Sort spilled to disk - raise work_mem or sort fewer rows") }
+    if p["Hash Batches"] != null && p["Hash Batches"] > 1 { push(n["warns"], "Hash used " + str(p["Hash Batches"]) + " batches (spilled to disk)") }
+    if p["Rows Removed by Filter"] != null && n["actual"] != null && p["Rows Removed by Filter"] > 10000 && p["Rows Removed by Filter"] > n["actual"] * 10 {
+        push(n["warns"], app_fmt_num(p["Rows Removed by Filter"]) + " rows read and thrown away by the filter - an index may help")
+    }
+    return n
+}
+
+fn wow_plan_my_access(a) {
+    m = {"ALL": "Full table scan", "index": "Full index scan", "range": "Index range scan", "ref": "Index lookup", "eq_ref": "Unique index lookup",
+         "const": "Constant lookup", "system": "System table", "fulltext": "Fulltext search", "ref_or_null": "Index lookup (or null)", "index_merge": "Index merge"}
+    v = m[str(a)]
+    if v == null { return str(a) }
+    return v
+}
+
+fn wow_plan_mynum(v) {
+    n = wow_num(v)
+    return n
+}
+
+# MySQL FORMAT=JSON: walk the nested blocks generically.
+fn wow_plan_my(b, key) {
+    names = {"query_block": "Query block", "nested_loop": "Nested loop", "ordering_operation": "Sort", "grouping_operation": "Group",
+             "duplicates_removal": "Distinct", "union_result": "Union", "materialized_from_subquery": "Materialize", "windowing": "Window"}
+    if key == "table" {
+        op = wow_plan_my_access(b["access_type"])
+        det = b["table_name"] == null ? null : str(b["table_name"])
+        if b["key"] != null { det = (det == null ? "" : det + " · ") + "idx " + str(b["key"]) }
+        n = wow_pn(op, det)
+        n["rows"] = wow_plan_mynum(b["rows_produced_per_join"])
+        if n["rows"] == null { n["rows"] = wow_plan_mynum(b["rows_examined_per_scan"]) }
+        ci = b["cost_info"]
+        if ci != null {
+            pc = wow_plan_mynum(ci["prefix_cost"])
+            rc = wow_plan_mynum(ci["read_cost"])
+            ec = wow_plan_mynum(ci["eval_cost"])
+            n["cost"] = rc != null ? rc + (ec == null ? 0 : ec) : pc
+        }
+        for k in keys(b) {
+            v = b[k]
+            if type(v) != "dict" || k == "cost_info" { n["props"][k] = type(v) == "dict" || type(v) == "array" ? json_stringify(v) : v }
+        }
+        ex = wow_plan_mynum(b["rows_examined_per_scan"])
+        if b["access_type"] == "ALL" && ex != null && ex > 10000 { push(n["warns"], "Full scan of " + app_fmt_num(ex) + " rows - an index may help") }
+        if b["materialized_from_subquery"] != null { push(n["kids"], wow_plan_my(b["materialized_from_subquery"], "materialized_from_subquery")) }
+        return n
+    }
+    nm = names[key]
+    if nm == null { nm = replace(key, "_", " ") }
+    n = wow_pn(nm, null)
+    if key == "query_block" && b["select_id"] != null { n["detail"] = "select #" + str(b["select_id"]) }
+    ci = b["cost_info"]
+    if ci != null {
+        qc = wow_plan_mynum(ci["query_cost"])
+        if qc == null { qc = wow_plan_mynum(ci["sort_cost"]) }
+        n["cost"] = qc
+    }
+    if b["using_filesort"] == true {
+        n["op"] = n["op"] + " (filesort)"
+        push(n["warns"], "Sorting with a filesort - an index in ORDER BY order avoids it")
+    }
+    if b["using_temporary_table"] == true {
+        n["op"] = n["op"] + " (temp table)"
+        push(n["warns"], "Uses a temporary table")
+    }
+    for k in keys(b) {
+        v = b[k]
+        if type(v) == "dict" && (k == "table" || names[k] != null || ends_with(k, "_operation")) {
+            push(n["kids"], wow_plan_my(v, k))
+        } else if type(v) == "array" && (k == "nested_loop" || k == "query_specifications" || k == "attached_subqueries" || k == "optimized_away_subqueries") {
+            kid = k == "nested_loop" ? wow_pn("Nested loop", null) : wow_pn(replace(k, "_", " "), null)
+            for x in v {
+                if type(x) == "dict" {
+                    if x["table"] != null { push(kid["kids"], wow_plan_my(x["table"], "table")) }
+                    else if x["query_block"] != null { push(kid["kids"], wow_plan_my(x["query_block"], "query_block")) }
+                }
+            }
+            if k == "nested_loop" && n["op"] != "Query block" || len(kid["kids"]) != 1 { push(n["kids"], kid) } else { push(n["kids"], kid["kids"][0]) }
+        } else if type(v) != "dict" && type(v) != "array" {
+            n["props"][k] = v
+        }
+    }
+    return n
+}
+
+# SQLite EXPLAIN QUERY PLAN rows: (id, parent, notused, detail), as dicts or arrays.
+fn wow_plan_sqlite(rows) {
+    root = wow_pn("Query", null)
+    byid = {}
+    for r in rows {
+        id = null
+        parent = null
+        det = null
+        if type(r) == "dict" {
+            id = r["id"]
+            parent = r["parent"]
+            det = r["detail"]
+        } else if type(r) == "array" {
+            id = r[0]
+            parent = r[1]
+            det = r[len(r) - 1]
+        }
+        det = str(det)
+        words = split(det, " ")
+        op = det
+        rest = null
+        if starts_with(det, "SCAN ") {
+            op = index_of(det, " USING COVERING INDEX ") > 0 ? "Covering index scan" : (index_of(det, " USING INDEX ") > 0 ? "Index scan" : "Full table scan")
+            rest = slice(det, 5, len(det))
+        } else if starts_with(det, "SEARCH ") {
+            op = index_of(det, "PRIMARY KEY") > 0 ? "Primary key lookup" : "Index search"
+            rest = slice(det, 7, len(det))
+        } else if starts_with(det, "USE TEMP B-TREE") {
+            op = "Temp B-tree"
+            rest = lower(slice(det, 16, len(det)))
+        } else if starts_with(det, "CO-ROUTINE") || starts_with(det, "MATERIALIZE") {
+            op = words[0] == "CO-ROUTINE" ? "Co-routine" : "Materialize"
+            rest = slice(det, len(words[0]) + 1, len(det))
+        } else if starts_with(det, "CORRELATED SCALAR SUBQUERY") || starts_with(det, "SCALAR SUBQUERY") || starts_with(det, "LIST SUBQUERY") {
+            op = "Subquery"
+            rest = lower(det)
+        } else if starts_with(det, "COMPOUND") || starts_with(det, "UNION") || starts_with(det, "MERGE") {
+            op = det
+        }
+        n = wow_pn(op, rest)
+        n["props"]["detail"] = det
+        n["props"]["id"] = id
+        n["props"]["parent"] = parent
+        if op == "Full table scan" { n["heat"] = 1 }
+        if op == "Temp B-tree" {
+            n["heat"] = 0.6
+            push(n["warns"], "SQLite builds a temporary B-tree (" + str(rest) + ") - an index in that order avoids it")
+        }
+        if op == "Index scan" || op == "Covering index scan" { n["heat"] = 0.35 }
+        if op == "Primary key lookup" || op == "Index search" { n["heat"] = 0.1 }
+        byid[str(id)] = n
+        p = byid[str(parent)]
+        if p == null { push(root["kids"], n) } else { push(p["kids"], n) }
+    }
+    if len(root["kids"]) == 1 && len(rows) > 0 { return root["kids"][0] }
+    return root
+}
+
+# DuckDB box-drawing plan text.
+fn wow_plan_duck(t) {
+    lines = split(t, "\n")
+    grid = map(lines, fn(l) { return split(l, "") })
+    boxes = []
+    for r in range(len(grid)) {
+        row = grid[r]
+        for c in range(len(row)) {
+            if row[c] == "┌" {
+                # find the right corner
+                c1 = c + 1
+                while c1 < len(row) && row[c1] != "┐" { c1 = c1 + 1 }
+                r1 = r + 1
+                while r1 < len(grid) && (c >= len(grid[r1]) || grid[r1][c] != "└") { r1 = r1 + 1 }
+                content = []
+                for rr in range(r + 1, min(r1, len(grid))) {
+                    seg = join(slice(grid[rr], c + 1, min(c1, len(grid[rr]))), "")
+                    push(content, trim(seg))
+                }
+                push(boxes, {"r0": r, "r1": r1, "c0": c, "c1": c1, "lines": content})
+            }
+        }
+    }
+    if len(boxes) == 0 { return null }
+    nodes = []
+    for b in boxes {
+        ls = filter(b["lines"], fn(x) { return x != "" && !regex_match(x, "^[─\\-]+$") })
+        if len(ls) == 0 { ls = ["?"] }
+        n = wow_pn(ls[0], null)
+        det = []
+        for x in slice(ls, 1, len(ls)) {
+            m = regex_match(x, "^~?([0-9][0-9,]*) [Rr]ows")
+            tm = regex_match(x, "^\\(?([0-9.]+)s\\)?$")
+            if m {
+                n["rows"] = float(replace(regex_replace(x, "^~?([0-9][0-9,]*) [Rr]ows.*$", "$1"), ",", ""))
+                if !starts_with(x, "~") && n["actual"] == null { n["actual"] = n["rows"] }
+            } else if tm {
+                n["time"] = float(regex_replace(x, "^\\(?([0-9.]+)s\\)?$", "$1")) * 1000
+            } else {
+                push(det, x)
+            }
+        }
+        if len(det) > 0 { n["detail"] = wow_trunc(join(det, " "), 80) }
+        n["props"]["operator"] = ls[0]
+        n["props"]["details"] = join(det, "\n")
+        if n["rows"] != null { n["props"]["rows"] = n["rows"] }
+        if n["time"] != null { n["props"]["time (ms)"] = n["time"] }
+        if (ls[0] == "SEQ_SCAN" || ls[0] == "SEQ_SCAN ") && n["rows"] != null && n["rows"] > 100000 { push(n["warns"], "Sequential scan producing " + app_fmt_num(n["rows"]) + " rows") }
+        b["node"] = n
+        push(nodes, n)
+    }
+    # parent: in the nearest level above, the right-most box starting at or left of this one
+    roots = []
+    for b in boxes {
+        best = null
+        for a in boxes {
+            if a["r1"] < b["r0"] && a["c0"] <= b["c0"] {
+                if best == null || a["r0"] > best["r0"] || (a["r0"] == best["r0"] && a["c0"] > best["c0"]) { best = a }
+            }
+        }
+        if best == null { push(roots, b["node"]) } else { push(best["node"]["kids"], b["node"]) }
+    }
+    # time in the DuckDB analyze output is per operator: make it inclusive
+    wow_plan_incl_time(roots)
+    if len(roots) == 1 { return roots[0] }
+    r = wow_pn("Plan", null)
+    r["kids"] = roots
+    return r
+}
+
+fn wow_plan_incl_time(ns) {
+    for n in ns {
+        wow_plan_incl_time(n["kids"])
+        if n["time"] != null {
+            s = n["time"]
+            for k in n["kids"] { if k["time"] != null { s = s + k["time"] } }
+            n["props"]["self time (ms)"] = n["time"]
+            n["time"] = s
+        }
+    }
+}
+
+# MySQL EXPLAIN ANALYZE / FORMAT=TREE text: "-> op  (cost=.. rows=..) (actual time=a..b rows=.. loops=..)"
+fn wow_plan_arrow(t) {
+    stack = []
+    roots = []
+    for line in split(t, "\n") {
+        i = index_of(line, "-> ")
+        if i >= 0 {
+            body = trim(slice(line, i + 3, len(line)))
+            op = trim(regex_replace(body, "\\s*\\((cost|actual)[^)]*\\).*$", ""))
+            n = wow_pn(wow_trunc(op, 90), null)
+            n["props"]["step"] = body
+            c = regex_match(body, "cost=[0-9.]+")
+            if c { n["cost"] = float(regex_replace(body, "^.*?cost=([0-9.]+).*$", "$1")) }
+            if regex_match(body, "\\(cost=[^)]*rows=[0-9.]+") { n["rows"] = float(regex_replace(body, "^.*?\\(cost=[^)]*rows=([0-9.]+).*$", "$1")) }
+            if regex_match(body, "actual time=[0-9.]+\\.\\.[0-9.]+") {
+                loops = 1
+                if regex_match(body, "loops=[0-9]+") { loops = float(regex_replace(body, "^.*loops=([0-9]+).*$", "$1")) }
+                n["time"] = float(regex_replace(body, "^.*?actual time=[0-9.]+\\.\\.([0-9.]+).*$", "$1")) * loops
+                if regex_match(body, "actual time=[^)]*rows=[0-9.]+") { n["actual"] = float(regex_replace(body, "^.*?actual time=[^)]*rows=([0-9.]+).*$", "$1")) * loops }
+                n["loops"] = loops
+            }
+            if starts_with(op, "Table scan") && n["rows"] != null && n["rows"] > 10000 { push(n["warns"], "Full table scan of about " + app_fmt_num(n["rows"]) + " rows") }
+            if index_of(lower(op), "temporary table") >= 0 { push(n["warns"], "Uses a temporary table") }
+            while len(stack) > 0 && stack[len(stack) - 1]["ind"] >= i { pop(stack) }
+            if len(stack) == 0 { push(roots, n) } else { push(stack[len(stack) - 1]["n"]["kids"], n) }
+            push(stack, {"ind": i, "n": n})
+        }
+    }
+    if len(roots) == 0 { return null }
+    if len(roots) == 1 { return roots[0] }
+    r = wow_pn("Plan", null)
+    r["kids"] = roots
+    return r
+}
+
+# ---- sizes, heat and warnings ----------------------------------------------------------------
+fn wow_plan_leaves(n) {
+    if len(n["kids"]) == 0 { return 1 }
+    s = 0
+    for k in n["kids"] { s = s + wow_plan_leaves(k) }
+    return s
+}
+
+fn wow_plan_size(n, metric) {
+    v = null
+    if metric == "time" { v = n["time"] }
+    if metric == "cost" { v = n["cost"] }
+    if metric == "rows" { v = n["rows"] }
+    if v == null {
+        s = 0
+        for k in n["kids"] { s = s + wow_plan_size(k, metric) }
+        if metric == "leaves" || s == 0 { return max(s, wow_plan_leaves(n)) }
+        return s
+    }
+    return max(v, 0)
+}
+
+fn wow_plan_prepare(n, metric, acc) {
+    total = wow_plan_size(n, metric)
+    n["size"] = total
+    ks = 0
+    for k in n["kids"] {
+        wow_plan_prepare(k, metric, acc)
+        ks = ks + k["size"]
+    }
+    n["self"] = max(0, total - ks)
+    if n["heat"] == null && n["self"] > acc["maxself"] { acc["maxself"] = n["self"] }
+    # estimate vs actual
+    if n["actual"] != null && n["rows"] != null {
+        a = max(1, n["actual"])
+        e = max(1, n["rows"])
+        if a / e > 10 || e / a > 10 { push(n["warns"], "Row estimate off by " + str(round(max(a / e, e / a))) + "x (planned " + app_fmt_num(n["rows"]) + ", got " + app_fmt_num(round(n["actual"])) + ") - run ANALYZE") }
+    }
+    low = lower(n["op"])
+    if (low == "seq scan" || low == "parallel seq scan") {
+        rr = n["actual"] != null ? n["actual"] : n["rows"]
+        if rr != null && rr > 10000 { push(n["warns"], "Sequential scan over " + app_fmt_num(round(rr)) + " rows - an index on the filtered columns may help") }
+    }
+    acc["count"] = acc["count"] + 1
+    acc["warns"] = acc["warns"] + len(n["warns"])
+}
+
+fn wow_plan_heat_of(n, acc) {
+    if n["heat"] != null { return n["heat"] }
+    if acc["maxself"] <= 0 { return 0 }
+    return n["self"] / acc["maxself"]
+}
+
+fn wow_plan_color(h) {
+    hue = round(200 - 200 * wow_clamp(h, 0, 1))
+    return "hsl(" + str(hue) + " 78% " + str(round(56 - 8 * h)) + "%)"
+}
+
+# ---- attaching to the plan box ----------------------------------------------------------------
+fn wow_plan_attach(d) {
+    box = d["box"]
+    old = box.querySelector(".wow-plan-tog")
+    if old != null { old.remove() }
+    oldg = box.querySelector(".wow-plan-g")
+    if oldg != null { oldg.remove() }
+    parsed = null
+    try { parsed = wow_plan_parse(d["plan"]) } catch (e) { parsed = null; eprintln("plan graph: " + str(e)) }
+    if parsed == null || parsed["root"] == null {
+        note = el("div", {"class": "wow-plan-tog wow-plan-none"}, [el("span", {"class": "wow-bi", "text": "◇"}), "No graph for this plan format - showing the text plan."])
+        box.insertBefore(note, box.firstChild)
+        return null
+    }
+    txt = box.querySelector(".wow-plan-txt")
+    if txt == null {
+        txt = el("div", {"class": "wow-plan-txt"})
+        kids = []
+        for c in box.childNodes { push(kids, c) }
+        for c in kids { txt.appendChild(c) }
+        box.appendChild(txt)
+    }
+    g = el("div", {"class": "wow-plan-g"})
+    acc = {"maxself": 0, "count": 0, "warns": 0}
+    root = parsed["root"]
+    wow_plan_prepare(root, parsed["metric"], acc)
+    WOW_PLAN["tree"] = root
+    bg = el("button", {"class": "on", "text": "Graph"})
+    bt = el("button", {"text": "Text"})
+    show = fn(which) {
+        if which == "graph" {
+            g.style.display = ""
+            txt.style.display = "none"
+            bg.classList.add("on")
+            bt.classList.remove("on")
+            wow_plan_draw(g, root, parsed, acc)
+        } else {
+            g.style.display = "none"
+            txt.style.display = ""
+            bt.classList.add("on")
+            bg.classList.remove("on")
+        }
+        wow_prefs_set("plan_view", which)
+    }
+    bg.onclick = fn(e) { show("graph") }
+    bt.onclick = fn(e) { show("text") }
+    mlabel = {"time": "width = actual time", "cost": "width = estimated cost", "rows": "width = rows", "leaves": "no costs in this plan: width = plan shape"}
+    tog = el("div", {"class": "wow-plan-tog"}, [
+        el("div", {"class": "wow-seg sm"}, [bg, bt]),
+        el("span", {"class": "wow-plan-src", "text": parsed["src"] + " · " + wow_plural(acc["count"], "step") + " · " + mlabel[parsed["metric"]]}),
+        el("span", {"class": "wow-grow"}),
+        acc["warns"] > 0 ? el("span", {"class": "wow-chip bad", "text": "⚠ " + wow_plural(acc["warns"], "warning")}) : el("span", {"class": "wow-chip ok", "text": "✓ no obvious hotspot"}),
+        el("span", {"class": "wow-heat-leg"}, [el("span", {"text": "cool"}), el("i"), el("span", {"text": "hot"})])
+    ])
+    box.insertBefore(tog, box.firstChild)
+    box.insertBefore(g, txt)
+    pref = wow_prefs()["plan_view"]
+    show(pref == "text" ? "text" : "graph")
+}
+
+fn wow_plan_label_fit(s, px) {
+    n = floor(px / 7)
+    if n < 3 { return "" }
+    return wow_trunc(s, n)
+}
+
+fn wow_plan_draw(host, root, parsed, acc) {
+    clear_children(host)
+    W = max(560, host.clientWidth > 0 ? host.clientWidth : host.parentNode.clientWidth - 16)
+    depth = wow_plan_depth(root)
+    rowh = 58
+    H = depth * (rowh + 6) + 6
+    s = svg("svg", {"class": "wow-plan-svg", "width": str(W), "height": str(H), "viewBox": "0 0 " + str(W) + " " + str(H)})
+    info = el("div", {"class": "wow-plan-info", "id": "wowPlanInfo"})
+    list = []
+    wow_plan_layout(root, 0, W, 0, rowh, list)
+    idx = 0
+    for it in list {
+        n = it["n"]
+        x = it["x"]
+        w = it["w"]
+        y = it["y"]
+        if w >= 1 {
+            idx = idx + 1
+            h = wow_plan_heat_of(n, acc)
+            tip = n["op"] + (n["detail"] != null ? " · " + n["detail"] : "") + wow_plan_tipnums(n)
+            g = svg("g", {"class": "wow-pn" + (len(n["warns"]) > 0 ? " warn" : ""), "data-tip": tip, "style": "--d:" + str(min(it["lvl"], 12) * 70) + "ms"})
+            append(g, [svg("rect", {"x": x + 1, "y": y, "width": max(1, w - 2), "height": rowh, "rx": 7, "fill": wow_plan_color(h), "class": "wow-pn-r"})])
+            l1 = wow_plan_label_fit(n["op"], w - 14)
+            if l1 != "" {
+                append(g, [svg("text", {"x": x + 9, "y": y + 20, "class": "wow-pn-op"}, [l1])])
+                sub = ""
+                if n["detail"] != null { sub = n["detail"] }
+                nums = wow_plan_nums(n)
+                append(g, [svg("text", {"x": x + 9, "y": y + 36, "class": "wow-pn-d"}, [wow_plan_label_fit(sub, w - 14)])])
+                append(g, [svg("text", {"x": x + 9, "y": y + 51, "class": "wow-pn-n"}, [wow_plan_label_fit(nums, w - 14)])])
+            }
+            if len(n["warns"]) > 0 && w > 26 {
+                append(g, [svg("circle", {"cx": x + w - 13, "cy": y + 13, "r": 8, "class": "wow-pn-wb"}), svg("text", {"x": x + w - 13, "y": y + 17, "text-anchor": "middle", "class": "wow-pn-wt"}, ["!"])])
+            }
+            nn = n
+            gg = g
+            g.addEventListener("click", fn(e) {
+                for o in s.querySelectorAll(".wow-pn.sel") { o.classList.remove("sel") }
+                gg.classList.add("sel")
+                wow_plan_details(info, nn, acc)
+            })
+            append(s, [g])
+        }
+    }
+    legend = el("div", {"class": "wow-plan-hint", "text": "Each block is a plan step; children sit below their parent. Width shows its share, color shows how much of it is spent in the step itself. Click a block for details."})
+    wrap = el("div", {"class": "wow-plan-wrap"}, [s])
+    append(host, [wrap, info, legend])
+    wow_tip_host(wrap)
+    # open the hottest step
+    hot = null
+    for it in list { if hot == null || wow_plan_heat_of(it["n"], acc) + len(it["n"]["warns"]) > wow_plan_heat_of(hot, acc) + len(hot["warns"]) { hot = it["n"] } }
+    if hot != null { wow_plan_details(info, hot, acc) }
+}
+
+fn wow_plan_depth(n) {
+    d = 0
+    for k in n["kids"] {
+        kd = wow_plan_depth(k)
+        if kd > d { d = kd }
+    }
+    return d + 1
+}
+
+fn wow_plan_layout(n, x, w, lvl, rowh, out) {
+    push(out, {"n": n, "x": x, "w": w, "y": 6 + lvl * (rowh + 6), "lvl": lvl})
+    ks = 0
+    for k in n["kids"] { ks = ks + k["size"] }
+    denom = max(n["size"], ks)
+    if denom <= 0 { denom = 1 }
+    # children with zero size still get a sliver so they stay clickable
+    tiny = 0
+    for k in n["kids"] { if k["size"] <= 0 { tiny = tiny + 1 } }
+    avail = w - tiny * 8
+    cx = x
+    for k in n["kids"] {
+        kw = k["size"] <= 0 ? 8 : avail * k["size"] / denom
+        wow_plan_layout(k, cx, kw, lvl + 1, rowh, out)
+        cx = cx + kw
+    }
+}
+
+fn wow_plan_nums(n) {
+    parts = []
+    if n["actual"] != null { push(parts, app_fmt_num(round(n["actual"])) + " rows") } else if n["rows"] != null { push(parts, "~" + app_fmt_num(round(n["rows"])) + " rows") }
+    if n["time"] != null { push(parts, wow_fmt_ms(n["time"])) } else if n["cost"] != null { push(parts, "cost " + wow_short(n["cost"])) }
+    if n["loops"] != null && n["loops"] > 1 { push(parts, "×" + app_fmt_num(n["loops"])) }
+    return join(parts, " · ")
+}
+
+fn wow_plan_tipnums(n) {
+    s = wow_plan_nums(n)
+    if s == "" { return "" }
+    return "\n" + s + (len(n["warns"]) > 0 ? "\n⚠ " + n["warns"][0] : "")
+}
+
+fn wow_plan_details(info, n, acc) {
+    clear_children(info)
+    h = wow_plan_heat_of(n, acc)
+    stats = []
+    if n["rows"] != null { push(stats, ["Planned rows", app_fmt_num(round(n["rows"]))]) }
+    if n["actual"] != null { push(stats, ["Actual rows", app_fmt_num(round(n["actual"]))]) }
+    if n["cost"] != null { push(stats, ["Cost (incl. children)", wow_short(n["cost"])]) }
+    if n["time"] != null { push(stats, ["Time (incl. children)", wow_fmt_ms(n["time"])]) }
+    if n["loops"] != null { push(stats, ["Loops", app_fmt_num(n["loops"])]) }
+    push(stats, ["Share spent here", str(round(h * 100)) + "% of the hottest step"])
+    kids = [el("div", {"class": "wow-pi-h"}, [el("i", {"class": "wow-pi-sw", "style": "background:" + wow_plan_color(h)}), el("b", {"text": n["op"]}), n["detail"] != null ? el("span", {"class": "muted", "text": "  " + n["detail"]}) : el("span")])]
+    push(kids, el("div", {"class": "wow-pi-stats"}, map(stats, fn(x) { return el("div", {}, [el("span", {"text": x[0]}), el("b", {"text": x[1]})]) })))
+    for w in n["warns"] { push(kids, el("div", {"class": "wow-pi-warn", "text": "⚠ " + w})) }
+    pk = keys(n["props"])
+    if len(pk) > 0 {
+        trs = []
+        for k in pk {
+            v = n["props"][k]
+            if v != null && v != "" {
+                vs = type(v) == "dict" || type(v) == "array" ? json_stringify(v) : str(v)
+                push(trs, el("tr", {}, [el("th", {"text": k}), el("td", {"text": wow_trunc(vs, 400)})]))
+            }
+        }
+        push(kids, el("details", {"class": "wow-pi-props"}, [el("summary", {"text": "All properties (" + str(len(trs)) + ")"}), el("table", {}, trs)]))
+    }
+    append(info, kids)
+}

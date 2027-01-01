@@ -1,0 +1,132 @@
+# Query area: Explain (with analyze) and the text/tree plan view.
+
+async fn q_explain() {
+    if q_st["target"] == null || trim(q_current_sql()) == "" { return null }
+    if q_need_prod_ok() { return null }
+    btn = by_id("btnExplain")
+    if btn.disabled { return null }
+    app_busy(btn, true, "Explaining...")
+    app_status("", "")
+    try {
+        sql = q_current_sql()
+        r = await app_api("POST", "/api/explain", q_body({"analyze": by_id("exAnalyze").checked}))
+        text = "Plan in " + str(r["ms"]) + " ms" + (r["analyzed"] ? " - ANALYZE really ran the query (read-only)" : "")
+        if r["planning_ms"] != null { text += "  -  planning " + r["planning_ms"].toFixed(2) + " ms" }
+        if r["execution_ms"] != null { text += ", execution " + r["execution_ms"].toFixed(2) + " ms" }
+        app_status("ok", text)
+        q_render_plan(r, sql)
+    } catch (e) {
+        app_status("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn q_num0(v) { return v == null ? 0 : v }
+
+fn q_pg_loops(n) { return n["Actual Loops"] ? n["Actual Loops"] : 1 }
+
+fn q_pg_metric(r, n) {
+    if r["analyzed"] { return q_num0(n["Actual Total Time"]) * q_pg_loops(n) }
+    return q_num0(n["Total Cost"])
+}
+
+fn q_pg_self(r, n) {
+    kids = 0
+    for c in q_lst(n["Plans"]) { kids += q_pg_metric(r, c) }
+    return max(0, q_pg_metric(r, n) - kids)
+}
+
+Q_PG_DETAIL_KEYS = ["Filter", "Index Cond", "Hash Cond", "Merge Cond", "Join Filter", "Recheck Cond", "Sort Key", "Group Key", "Sort Method", "Rows Removed by Filter", "Shared Hit Blocks", "Shared Read Blocks", "Workers Planned"]
+
+fn q_pg_node(r, n, total, warn) {
+    share = q_pg_self(r, n) / total
+    loops = q_pg_loops(n)
+    est = q_num0(n["Plan Rows"]) * (r["analyzed"] ? loops : 1)
+    act = n["Actual Rows"] != null ? n["Actual Rows"] * loops : null
+    nt = str(n["Node Type"])
+    bits = []
+    if n["Relation Name"] {
+        alias = n["Alias"] && n["Alias"] != n["Relation Name"] ? " " + n["Alias"] : ""
+        push(bits, el("span", {"class": "rel", "text": (n["Schema"] ? n["Schema"] + "." : "") + n["Relation Name"] + alias}))
+    }
+    if n["Index Name"] { push(bits, el("span", {"class": "rel", "text": "using " + n["Index Name"]})) }
+    if n["Join Type"] && index_of(nt, "Join") < 0 && nt != "Nested Loop" { push(bits, el("span", {"class": "muted", "text": n["Join Type"]})) }
+    rows = "rows " + q_fmt_num(est)
+    if act != null {
+        rows = "rows " + q_fmt_num(act) + " (est " + q_fmt_num(est) + ")"
+        f = max(act, 1) / max(est, 1)
+        if (f > 10 || f < 0.1) && max(act, est) > 100 { push(bits, el("span", {"class": "bad-t", "text": "estimate off x" + q_fmt_num(f > 1 ? f : 1 / f)})) }
+    }
+    seen = act != null ? act : est
+    if nt == "Seq Scan" && seen > 10000 { push(warn, "Seq Scan on " + str(n["Relation Name"]) + " reads ~" + q_fmt_num(seen) + " rows" + (n["Filter"] ? " to keep few - an index on the filter columns may help" : "")) }
+    if n["Sort Space Type"] == "Disk" { push(warn, "Sort spilled to disk (" + str(n["Sort Space Used"]) + " kB) - raise work_mem or sort fewer rows") }
+    det = []
+    for key in Q_PG_DETAIL_KEYS {
+        v = n[key]
+        if v != null && v != "" && v != 0 { push(det, key + ": " + (type(v) == "array" ? join(map(v, fn(x) { return str(x) }), ", ") : str(v))) }
+    }
+    timing = ""
+    if r["analyzed"] && n["Actual Total Time"] != null {
+        timing = "  time " + (n["Actual Total Time"] * loops).toFixed(2) + " ms" + (loops > 1 ? " (" + str(loops) + " loops)" : "")
+    }
+    what = r["analyzed"] ? "time" : "cost"
+    line = [
+        el("span", {"class": "pbarw", "title": (share * 100).toFixed(1) + "% of the " + what + " is in this step"}, [
+            el("div", {"class": "pbar" + (share > 0.3 ? " hot" : ""), "style": "width:" + max(1, share * 100).toFixed(1) + "%"})
+        ]),
+        el("span", {"class": "op", "text": nt})
+    ]
+    for b in bits { push(line, b) }
+    push(line, el("span", {"class": "pd", "text": rows + "  cost " + q_fmt_num(n["Total Cost"]) + timing}))
+    wrap = el("div", {"class": "pn"}, [el("div", {"class": "pl"}, line)])
+    if len(det) > 0 { append(wrap, [el("div", {"class": "pd", "style": "padding-left:118px", "text": join(det, "   |   ")})]) }
+    for c in q_lst(n["Plans"]) { append(wrap, [q_pg_node(r, c, total, warn)]) }
+    return wrap
+}
+
+fn q_sqlite_node(row, by_parent) {
+    w = el("div", {"class": "pn"}, [el("div", {"class": "pl"}, [el("span", {"class": "op", "text": str(row["detail"])})])])
+    for c in q_lst(by_parent[row["id"]]) { append(w, [q_sqlite_node(c, by_parent)]) }
+    return w
+}
+
+# Draws the plan into #results and tells listeners (the wow area adds a Graph view to the box).
+fn q_render_plan(r, sql) {
+    q_st["result"] = null
+    app_state["result"] = null
+    box = by_id("results")
+    node = null
+    kind = r["kind"]
+    if kind == "postgres" {
+        total = q_pg_metric(r, r["plan"])
+        if !total { total = 1 }
+        warn = []
+        tree = q_pg_node(r, r["plan"], total, warn)
+        tree.style.marginLeft = "0"
+        tree.style.borderLeft = "none"
+        kids = []
+        if len(warn) > 0 { push(kids, q_msg("warn", join(warn, APP_NL))) }
+        push(kids, tree)
+        push(kids, el("details", {}, [el("summary", {"class": "muted", "text": "raw plan (JSON)"}), el("pre", {"class": "code", "text": json_stringify(r["plan"], 2)})]))
+        node = el("div", {"class": "qplan", "style": "padding:10px 12px;display:flex;flex-direction:column;gap:8px"}, kids)
+    } else if kind == "sqlite" {
+        by_parent = {}
+        for row in q_lst(r["rows"]) {
+            p = str(row["parent"])
+            if by_parent[p] == null { by_parent[p] = [] }
+            push(by_parent[p], row)
+        }
+        node = el("div", {"class": "qplan", "style": "padding:10px 12px"})
+        top = q_lst(by_parent["0"])
+        scan = false
+        for row in top {
+            if starts_with(str(row["detail"]), "SCAN ") { scan = true }
+        }
+        if scan { append(node, [q_msg("warn", "SCAN means a full table read; SEARCH ... USING INDEX is faster.")]) }
+        for row in top { append(node, [q_sqlite_node(row, by_parent)]) }
+    } else {
+        node = el("div", {"class": "qplan"}, [el("pre", {"class": "code", "style": "margin:10px;border:none", "text": kind == "json" ? json_stringify(r["plan"], 2) : str(r["text"])})])
+    }
+    q_fill(box, [node])
+    app_emit("plan", {"plan": r, "sql": sql, "box": node})
+}

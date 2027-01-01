@@ -1,0 +1,731 @@
+# Charts from query results: a "Chart" toggle in #resultActions opens an inline panel above
+# #results. Column roles are detected automatically; bar, horizontal bar, line, area, pie,
+# donut and scatter are drawn as SVG with axes, gridlines, tooltips, a legend and animation.
+
+WOW_CH = {"result": null, "sql": null, "cfg": null, "open": false, "hidden": {}, "box": null}
+
+fn wow_chart_init() {
+    app_on("result", fn(d) { wow_chart_on_result(d) })
+    app_command("wow.chart.toggle", "Chart the current result", "Charts", fn() { wow_chart_toggle() }, "Alt+C")
+    app_command("wow.chart.png", "Chart: export PNG", "Charts", fn() { wow_chart_export("png") }, null)
+    app_command("wow.chart.svg", "Chart: export SVG", "Charts", fn() { wow_chart_export("svg") }, null)
+    document.addEventListener("keydown", fn(e) {
+        if e.altKey && !e.ctrlKey && !e.metaKey && (e.key == "c" || e.key == "C") && WOW_CH["result"] != null {
+            e.preventDefault()
+            wow_chart_toggle()
+        }
+    })
+}
+
+fn wow_chart_on_result(d) {
+    r = d == null ? null : d["result"]
+    WOW_CH["box"] = d == null ? null : d["box"]
+    if r == null || r["columns"] == null || r["rows"] == null {
+        WOW_CH["result"] = null
+        wow_chart_close()
+        return null
+    }
+    same_shape = WOW_CH["result"] != null && json_stringify(WOW_CH["result"]["columns"]) == json_stringify(r["columns"])
+    WOW_CH["result"] = r
+    WOW_CH["sql"] = d["sql"]
+    if !same_shape {
+        WOW_CH["cfg"] = null
+        WOW_CH["hidden"] = {}
+    }
+    WOW_CH["cfg"] = wow_chart_auto(r, WOW_CH["cfg"])
+    # the query module re-renders #resultActions for each result, so add the button every time
+    set_timeout(fn() {
+        wow_chart_button()
+        if WOW_CH["open"] {
+            if WOW_CH["cfg"]["ok"] { wow_chart_panel() } else { wow_chart_close() }
+        }
+    }, 0)
+}
+
+fn wow_chart_button() {
+    ra = by_id("resultActions")
+    if ra == null { return null }
+    old = by_id("wowChartBtn")
+    if old != null { old.remove() }
+    cfg = WOW_CH["cfg"]
+    can = cfg != null && cfg["ok"]
+    b = el("button", {"id": "wowChartBtn", "class": "wow-chart-btn" + (WOW_CH["open"] ? " on" : ""),
+        "title": can ? "Chart this result (Alt+C)" : "Nothing to chart: the result needs a numeric column or a category to count",
+        "onclick": fn(e) { wow_chart_toggle() }}, [el("span", {"class": "wow-bi", "text": "▥"}), "Chart"])
+    if !can { b.disabled = true }
+    ra.insertBefore(b, ra.firstChild)
+}
+
+fn wow_chart_toggle() {
+    if WOW_CH["result"] == null { return app_toast("warn", "Run a query first, then chart its result") }
+    if WOW_CH["cfg"] == null || !WOW_CH["cfg"]["ok"] { return app_toast("warn", "This result has nothing to chart") }
+    if WOW_CH["open"] { wow_chart_close() } else {
+        WOW_CH["open"] = true
+        wow_chart_panel()
+    }
+    b = by_id("wowChartBtn")
+    if b != null { if WOW_CH["open"] { b.classList.add("on") } else { b.classList.remove("on") } }
+}
+
+fn wow_chart_close() {
+    WOW_CH["open"] = false
+    p = by_id("wowChart")
+    if p != null { p.remove() }
+    b = by_id("wowChartBtn")
+    if b != null { b.classList.remove("on") }
+}
+
+# ---- column detection --------------------------------------------------------------------------
+fn wow_chart_roles(r) {
+    cols = r["columns"]
+    rows = r["rows"]
+    out = []
+    for ci in range(len(cols)) {
+        nn = 0
+        nums = 0
+        dates = 0
+        distinct = {}
+        nd = 0
+        for ri in range(min(len(rows), 400)) {
+            v = rows[ri][ci]
+            if v != null && v != "" {
+                nn = nn + 1
+                if wow_num(v) != null { nums = nums + 1 } else if wow_date(v) != null { dates = dates + 1 }
+                k = str(v)
+                if nd < 200 && distinct[k] == null {
+                    distinct[k] = true
+                    nd = nd + 1
+                }
+            }
+        }
+        role = "cat"
+        name = lower(str(cols[ci]))
+        idish = name == "id" || ends_with(name, "_id") || ends_with(name, "id") && len(name) <= 4
+        if nn > 0 && nums == nn && !idish { role = "num" }
+        if nn > 0 && nums == nn && idish { role = "id" }
+        if nn > 0 && dates == nn { role = "date" }
+        push(out, {"i": ci, "name": str(cols[ci]), "role": role, "distinct": nd, "nn": nn})
+    }
+    return out
+}
+
+fn wow_chart_auto(r, prev) {
+    roles = wow_chart_roles(r)
+    nums = []
+    cats = []
+    dates = []
+    for c in roles {
+        if c["role"] == "num" { push(nums, c["i"]) }
+        if c["role"] == "cat" || c["role"] == "id" { push(cats, c["i"]) }
+        if c["role"] == "date" { push(dates, c["i"]) }
+    }
+    if prev != null && prev["roles"] != null && len(prev["roles"]) == len(roles) {
+        prev["roles"] = roles
+        prev["ok"] = len(r["rows"]) > 0 && len(r["columns"]) > 0
+        return prev
+    }
+    x = null
+    kind = "bar"
+    ys = []
+    agg = "sum"
+    if len(dates) > 0 {
+        x = dates[0]
+        kind = "line"
+    } else if len(cats) > 0 {
+        best = cats[0]
+        for c in cats {
+            if roles[c]["role"] == "cat" && (roles[best]["role"] != "cat" || roles[c]["distinct"] < roles[best]["distinct"] && roles[c]["distinct"] > 1) { best = c }
+        }
+        x = best
+    } else if len(nums) >= 2 {
+        x = nums[0]
+        kind = "scatter"
+    } else if len(nums) == 1 {
+        x = null
+    }
+    for n in nums { if n != x && len(ys) < 3 { push(ys, n) } }
+    if len(ys) == 0 {
+        agg = "count"
+    }
+    if x == null && len(roles) > 0 { x = 0 }
+    if kind == "bar" && x != null && roles[x]["distinct"] > 12 { kind = "hbar" }
+    if kind == "bar" && len(ys) == 1 && x != null && roles[x]["distinct"] <= 6 && len(r["rows"]) <= 6 { kind = "donut" }
+    return {"ok": len(r["rows"]) > 0 && len(roles) > 0, "roles": roles, "x": x, "ys": ys, "kind": kind, "agg": agg, "top": 20, "sort": "value"}
+}
+
+# ---- aggregation -------------------------------------------------------------------------------
+# Returns {"cats": [labels], "xs": [numbers or null], "series": [{name, vals}]}
+fn wow_chart_data(cfg) {
+    r = WOW_CH["result"]
+    rows = r["rows"]
+    x = cfg["x"]
+    ys = cfg["ys"]
+    agg = cfg["agg"]
+    xrole = cfg["roles"][x]["role"]
+    if cfg["kind"] == "scatter" {
+        pts = []
+        for row in rows {
+            xv = xrole == "date" ? wow_date(row[x]) : wow_num(row[x])
+            if xv != null { push(pts, {"x": xv, "ys": map(ys, fn(i) { return wow_num(row[i]) }), "row": row}) }
+        }
+        return {"points": pts, "xdate": xrole == "date"}
+    }
+    order = []
+    groups = {}
+    for row in rows {
+        k = row[x] == null ? "∅ null" : str(row[x])
+        g = groups[k]
+        if g == null {
+            g = {"k": k, "raw": row[x], "n": 0, "s": map(ys, fn(i) { return 0 }), "c": map(ys, fn(i) { return 0 })}
+            groups[k] = g
+            push(order, g)
+        }
+        g["n"] = g["n"] + 1
+        for j in range(len(ys)) {
+            v = wow_num(row[ys[j]])
+            if v != null {
+                g["s"][j] = g["s"][j] + v
+                g["c"][j] = g["c"][j] + 1
+            }
+        }
+    }
+    names = []
+    if agg == "count" || len(ys) == 0 { names = ["count"] } else { names = map(ys, fn(i) { return agg + "(" + cfg["roles"][i]["name"] + ")" }) }
+    vals_of = fn(g) {
+        if agg == "count" || len(ys) == 0 { return [g["n"]] }
+        out = []
+        for j in range(len(ys)) {
+            if agg == "avg" { push(out, g["c"][j] == 0 ? 0 : g["s"][j] / g["c"][j]) } else { push(out, g["s"][j]) }
+        }
+        return out
+    }
+    for g in order { g["v"] = vals_of(g) }
+    if xrole == "date" || xrole == "num" {
+        order = sorted(order, fn(g) { return xrole == "date" ? wow_date(g["raw"]) : wow_num(g["raw"]) })
+    } else if cfg["sort"] == "value" {
+        order = sorted(order, fn(g) { return -g["v"][0] })
+    }
+    other = null
+    top = cfg["top"]
+    if top > 0 && len(order) > top && xrole != "date" && xrole != "num" {
+        rest = slice(order, top, len(order))
+        order = slice(order, 0, top)
+        if agg != "avg" {
+            ov = map(names, fn(n) { return 0 })
+            for g in rest { for j in range(len(ov)) { ov[j] = ov[j] + g["v"][j] } }
+            other = {"k": "Other (" + str(len(rest)) + ")", "v": ov}
+            push(order, other)
+        }
+    } else if len(order) > 500 {
+        order = slice(order, 0, 500)
+    }
+    cats = map(order, fn(g) { return g["k"] })
+    series = []
+    for j in range(len(names)) { push(series, {"name": names[j], "vals": map(order, fn(g) { return g["v"][j] }), "color": WOW_COLORS[j % len(WOW_COLORS)]}) }
+    return {"cats": cats, "series": series, "xdate": xrole == "date", "xraw": map(order, fn(g) { return g["raw"] })}
+}
+
+# ---- panel -------------------------------------------------------------------------------------
+fn wow_chart_panel() {
+    cfg = WOW_CH["cfg"]
+    r = WOW_CH["result"]
+    host = by_id("results")
+    p = by_id("wowChart")
+    if p == null {
+        p = el("section", {"class": "wow-chart", "id": "wowChart"})
+        if host != null && host.parentNode != null {
+            host.parentNode.insertBefore(p, host)
+        } else {
+            b = app_drawer("Chart", {"wide": true})
+            append(b, [p])
+        }
+    }
+    clear_children(p)
+    roles = cfg["roles"]
+    xsel = el("select", {"title": "X axis / category", "onchange": fn(e) {
+        cfg["x"] = int(e.target.value)
+        xr = roles[cfg["x"]]["role"]
+        if xr == "date" && cfg["kind"] != "area" { cfg["kind"] = "line" }
+        if cfg["kind"] == "scatter" && xr != "num" && xr != "date" { cfg["kind"] = "bar" }
+        wow_chart_panel()
+    }}, map(roles, fn(c) {
+        o = el("option", {"value": str(c["i"]), "text": c["name"] + "  · " + wow_chart_role_label(c["role"])})
+        if c["i"] == cfg["x"] { o.selected = true }
+        return o
+    }))
+    ychips = []
+    for c in roles {
+        if c["role"] == "num" || c["role"] == "id" {
+            ci = c["i"]
+            on = index_of(cfg["ys"], ci) >= 0
+            push(ychips, el("button", {"class": "wow-ychip" + (on ? " on" : ""), "title": on ? "Remove this series" : "Add this series",
+                "onclick": fn(e) {
+                    i = index_of(cfg["ys"], ci)
+                    if i >= 0 { cfg["ys"] = filter(cfg["ys"], fn(v) { return v != ci }) } else { push(cfg["ys"], ci) }
+                    if len(cfg["ys"]) == 0 { cfg["agg"] = "count" } else if cfg["agg"] == "count" { cfg["agg"] = "sum" }
+                    wow_chart_panel()
+                }}, [el("i", {"style": on ? "background:" + WOW_COLORS[index_of(cfg["ys"], ci) % len(WOW_COLORS)] : ""}), c["name"]]))
+        }
+    }
+    if len(ychips) == 0 { push(ychips, el("span", {"class": "muted", "text": "no numeric column - counting rows"})) }
+    kinds = [["bar", "▮", "Bars"], ["hbar", "▬", "Horizontal bars"], ["line", "⟋", "Line"], ["area", "◭", "Area"], ["pie", "◔", "Pie"], ["donut", "◎", "Donut"], ["scatter", "⁘", "Scatter"]]
+    kb = []
+    for k in kinds {
+        kk = k[0]
+        push(kb, el("button", {"class": cfg["kind"] == kk ? "on" : "", "title": k[2], "onclick": fn(e) { cfg["kind"] = kk; wow_chart_panel() }}, [el("span", {"class": "wow-ki", "text": k[1]}), el("span", {"class": "wow-kl", "text": k[2]})]))
+    }
+    aggs = el("div", {"class": "wow-seg sm"}, map(["sum", "avg", "count"], fn(a) {
+        return el("button", {"class": cfg["agg"] == a ? "on" : "", "text": a, "onclick": fn(e) {
+            cfg["agg"] = a
+            wow_chart_panel()
+        }})
+    }))
+    topsel = el("select", {"title": "Top N categories (the rest goes into Other)", "onchange": fn(e) { cfg["top"] = int(e.target.value); wow_chart_panel() }},
+        map([5, 10, 20, 50, 0], fn(n) {
+            o = el("option", {"value": str(n), "text": n == 0 ? "all" : "top " + str(n)})
+            if n == cfg["top"] { o.selected = true }
+            return o
+        }))
+    ctrls = el("div", {"class": "wow-chart-ctl"}, [
+        el("div", {"class": "wow-seg kinds"}, kb),
+        el("label", {}, [el("span", {"text": "X"}), xsel]),
+        el("div", {"class": "wow-ys"}, wow_concat([el("span", {"class": "wow-ctl-l", "text": "Y"})], ychips)),
+        el("label", {}, [el("span", {"text": "Agg"}), aggs]),
+        el("label", {}, [el("span", {"text": "Top"}), topsel]),
+        el("span", {"class": "wow-grow"}),
+        wow_btn("⇩ PNG", "wow-mini-btn", "Download PNG", fn(e) { wow_chart_export("png") }),
+        wow_btn("⇩ SVG", "wow-mini-btn", "Download SVG", fn(e) { wow_chart_export("svg") }),
+        wow_btn("✕", "wow-mini-btn", "Close the chart (Alt+C)", fn(e) { wow_chart_close() })
+    ])
+    stage = el("div", {"class": "wow-chart-stage", "id": "wowChartStage"})
+    legend = el("div", {"class": "wow-chart-leg", "id": "wowChartLeg"})
+    append(p, [ctrls, stage, legend])
+    wow_tip_host(stage)
+    set_timeout(fn() { wow_chart_draw() }, 0)
+}
+
+fn wow_concat(a, b) {
+    out = []
+    for x in a { push(out, x) }
+    for x in b { push(out, x) }
+    return out
+}
+
+fn wow_chart_role_label(r) {
+    if r == "num" { return "number" }
+    if r == "date" { return "date" }
+    if r == "id" { return "id" }
+    return "text"
+}
+
+# ---- drawing -----------------------------------------------------------------------------------
+fn wow_nice_ticks(lo, hi, n) {
+    if hi == lo {
+        hi = lo + 1
+        if lo > 0 { lo = 0 }
+    }
+    span = hi - lo
+    step = pow(10, floor(log10(span / n)))
+    err = span / n / step
+    if err >= 7.5 { step = step * 10 } else if err >= 3.5 { step = step * 5 } else if err >= 1.5 { step = step * 2 }
+    a = floor(lo / step) * step
+    b = ceil(hi / step) * step
+    out = []
+    v = a
+    i = 0
+    while v <= b + step / 2 && i < 40 {
+        push(out, round(v / step) * step)
+        v = v + step
+        i = i + 1
+    }
+    return out
+}
+
+fn wow_short(v) {
+    a = abs(v)
+    if a >= 1000000000 { return str(round(v / 100000000) / 10) + "B" }
+    if a >= 1000000 { return str(round(v / 100000) / 10) + "M" }
+    if a >= 10000 { return str(round(v / 100) / 10) + "k" }
+    if a != floor(a) { return str(round(v * 100) / 100) }
+    return app_fmt_num(v)
+}
+
+fn wow_fmt_date(t, span) {
+    d = new Date(t)
+    iso = d.toISOString()
+    if span < 2 * 86400000 { return slice(iso, 11, 16) }
+    if span > 400 * 86400000 { return slice(iso, 0, 7) }
+    return slice(iso, 5, 10)
+}
+
+fn wow_chart_draw() {
+    stage = by_id("wowChartStage")
+    if stage == null { return null }
+    clear_children(stage)
+    cfg = WOW_CH["cfg"]
+    W = max(360, stage.clientWidth)
+    H = cfg["kind"] == "hbar" ? 0 : 320
+    data = wow_chart_data(cfg)
+    if cfg["kind"] == "scatter" {
+        return wow_chart_scatter(stage, data, cfg, W, 340)
+    }
+    if len(data["cats"]) == 0 {
+        append(stage, [wow_empty("▥", "No rows to chart", "The query returned no rows.", null)])
+        return null
+    }
+    if cfg["kind"] == "pie" || cfg["kind"] == "donut" { return wow_chart_pie(stage, data, cfg, W, 320) }
+    if cfg["kind"] == "hbar" { return wow_chart_hbar(stage, data, cfg, W) }
+    return wow_chart_xy(stage, data, cfg, W, H)
+}
+
+fn wow_chart_svg(W, H) {
+    return svg("svg", {"class": "wow-chart-svg", "id": "wowChartSvg", "width": str(W), "height": str(H), "viewBox": "0 0 " + str(W) + " " + str(H)})
+}
+
+fn wow_chart_visible(data) {
+    out = []
+    for s in data["series"] { if WOW_CH["hidden"][s["name"]] != true { push(out, s) } }
+    return out
+}
+
+fn wow_chart_legend(data) {
+    lg = by_id("wowChartLeg")
+    if lg == null { return null }
+    clear_children(lg)
+    if len(data["series"]) <= 1 && WOW_CH["cfg"]["kind"] != "pie" && WOW_CH["cfg"]["kind"] != "donut" {
+        tot = 0
+        for v in data["series"][0]["vals"] { tot = tot + v }
+        append(lg, [el("span", {"class": "wow-leg-i"}, [el("i", {"style": "background:" + data["series"][0]["color"]}), data["series"][0]["name"]]),
+            el("span", {"class": "muted", "text": wow_plural(len(data["cats"]), "group") + " · total " + wow_short(tot) + " · " + wow_plural(len(WOW_CH["result"]["rows"]), "row")})])
+        return null
+    }
+    for s in data["series"] {
+        nm = s["name"]
+        off = WOW_CH["hidden"][nm] == true
+        append(lg, [el("button", {"class": "wow-leg-i" + (off ? " off" : ""), "title": "Show/hide", "onclick": fn(e) {
+            WOW_CH["hidden"][nm] = !off
+            wow_chart_draw()
+        }}, [el("i", {"style": "background:" + s["color"]}), nm])])
+    }
+}
+
+fn wow_chart_xy(stage, data, cfg, W, H) {
+    wow_chart_legend(data)
+    ser = wow_chart_visible(data)
+    cats = data["cats"]
+    n = len(cats)
+    lo = 0
+    hi = 0
+    for s in ser { for v in s["vals"] {
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    } }
+    ticks = wow_nice_ticks(lo, hi, 5)
+    y0 = ticks[0]
+    y1 = ticks[len(ticks) - 1]
+    ml = 16 + min(70, max(map(ticks, fn(t) { return len(wow_short(t)) })) * 7.5)
+    mr = 18
+    mt = 16
+    rot = false
+    maxlab = max(map(cats, fn(c) { return len(c) }))
+    band = (W - ml - mr) / max(1, n)
+    if maxlab * 6.5 > band && n > 1 { rot = true }
+    mb = rot ? min(110, 18 + min(maxlab, 18) * 5.2) : 34
+    iw = W - ml - mr
+    ih = H - mt - mb
+    sy = fn(v) { return mt + ih - (v - y0) / (y1 - y0) * ih }
+    s = wow_chart_svg(W, H)
+    grid = svg("g", {"class": "wow-ch-grid"})
+    for t in ticks {
+        yy = sy(t)
+        append(grid, [svg("line", {"x1": ml, "x2": W - mr, "y1": yy, "y2": yy, "class": t == 0 ? "zero" : ""}),
+            svg("text", {"x": ml - 8, "y": yy + 4, "text-anchor": "end", "class": "wow-ch-tick"}, [wow_short(t)])])
+    }
+    append(s, [grid])
+    xa = svg("g", {"class": "wow-ch-xa"})
+    every = max(1, ceil(n / max(1, floor(iw / (rot ? 16 : 70)))))
+    for i in range(n) {
+        if i % every == 0 {
+            cx = ml + band * i + band / 2
+            lab = data["xdate"] ? wow_trunc(cats[i], 16) : wow_trunc(cats[i], 18)
+            if rot {
+                append(xa, [svg("text", {"x": cx, "y": mt + ih + 12, "text-anchor": "end", "transform": "rotate(-40 " + wow_er_r1(cx) + " " + str(mt + ih + 12) + ")", "class": "wow-ch-tick"}, [lab])])
+            } else {
+                append(xa, [svg("text", {"x": cx, "y": mt + ih + 20, "text-anchor": "middle", "class": "wow-ch-tick"}, [lab])])
+            }
+        }
+    }
+    append(s, [xa])
+    base = sy(max(y0, min(0, y1)))
+    if cfg["kind"] == "bar" {
+        ns = max(1, len(ser))
+        bw = min(56, band * 0.78 / ns)
+        g0 = ml + (band - bw * ns) / 2
+        bars = svg("g", {"class": "wow-ch-bars"})
+        for si in range(len(ser)) {
+            sr = ser[si]
+            for i in range(n) {
+                v = sr["vals"][i]
+                yv = sy(v)
+                top = min(yv, base)
+                hh = max(1, abs(base - yv))
+                x = g0 + band * i + bw * si
+                append(bars, [svg("rect", {"x": x + 1, "y": top, "width": max(1, bw - 2), "height": hh, "rx": min(5, bw / 4), "fill": sr["color"],
+                    "class": "wow-ch-bar", "style": "--d:" + str(min(i, 40) * 14) + "ms;transform-origin:" + wow_er_r1(x) + "px " + wow_er_r1(base) + "px",
+                    "data-tip": cats[i] + "\n" + sr["name"] + ": " + app_fmt_num(round(v * 100) / 100)})])
+            }
+        }
+        append(s, [bars])
+    } else {
+        for si in range(len(ser)) {
+            sr = ser[si]
+            pts = []
+            for i in range(n) { push(pts, [ml + band * i + band / 2, sy(sr["vals"][i])]) }
+            d = wow_chart_smooth(pts)
+            if cfg["kind"] == "area" {
+                gid = "wowChG" + str(si)
+                append(s, [svg("defs", {}, [svg("linearGradient", {"id": gid, "x1": "0", "y1": "0", "x2": "0", "y2": "1"}, [
+                    svg("stop", {"offset": "0%", "stop-color": sr["color"], "stop-opacity": "0.42"}), svg("stop", {"offset": "100%", "stop-color": sr["color"], "stop-opacity": "0.02"})])])])
+                ad = d + " L" + wow_er_r1(pts[n - 1][0]) + " " + wow_er_r1(base) + " L" + wow_er_r1(pts[0][0]) + " " + wow_er_r1(base) + " Z"
+                append(s, [svg("path", {"d": ad, "fill": "url(#" + gid + ")", "class": "wow-ch-area"})])
+            }
+            append(s, [svg("path", {"d": d, "stroke": sr["color"], "class": "wow-ch-line", "pathLength": "1"})])
+            dots = svg("g", {"class": "wow-ch-dots"})
+            for i in range(n) {
+                r = n > 60 ? 0 : 3.5
+                append(dots, [svg("circle", {"cx": pts[i][0], "cy": pts[i][1], "r": r, "fill": sr["color"], "class": "wow-ch-dot"}),
+                    svg("circle", {"cx": pts[i][0], "cy": pts[i][1], "r": max(6, min(14, band / 2)), "class": "wow-ch-hit", "data-tip": cats[i] + "\n" + sr["name"] + ": " + app_fmt_num(round(sr["vals"][i] * 100) / 100)})])
+            }
+            append(s, [dots])
+        }
+    }
+    append(s, [svg("line", {"x1": ml, "x2": W - mr, "y1": mt + ih, "y2": mt + ih, "class": "wow-ch-axis"})])
+    append(stage, [s])
+}
+
+# Monotone-ish smoothing: cubic segments with horizontal tangents at the midpoints.
+fn wow_chart_smooth(pts) {
+    if len(pts) == 0 { return "" }
+    d = "M" + wow_er_r1(pts[0][0]) + " " + wow_er_r1(pts[0][1])
+    for i in range(1, len(pts)) {
+        a = pts[i - 1]
+        b = pts[i]
+        mx = (a[0] + b[0]) / 2
+        d = d + " C" + wow_er_r1(mx) + " " + wow_er_r1(a[1]) + " " + wow_er_r1(mx) + " " + wow_er_r1(b[1]) + " " + wow_er_r1(b[0]) + " " + wow_er_r1(b[1])
+    }
+    return d
+}
+
+fn wow_chart_hbar(stage, data, cfg, W) {
+    wow_chart_legend(data)
+    ser = wow_chart_visible(data)
+    cats = data["cats"]
+    n = len(cats)
+    ns = max(1, len(ser))
+    rowh = max(22, 10 + ns * 12)
+    maxlab = min(28, max(map(cats, fn(c) { return len(c) })))
+    ml = 20 + maxlab * 6.6
+    mr = 56
+    mt = 24
+    H = mt + n * rowh + 12
+    lo = 0
+    hi = 0
+    for s in ser { for v in s["vals"] {
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    } }
+    ticks = wow_nice_ticks(lo, hi, 5)
+    x0 = ticks[0]
+    x1 = ticks[len(ticks) - 1]
+    iw = W - ml - mr
+    sx = fn(v) { return ml + (v - x0) / (x1 - x0) * iw }
+    s = wow_chart_svg(W, H)
+    grid = svg("g", {"class": "wow-ch-grid"})
+    for t in ticks {
+        xx = sx(t)
+        append(grid, [svg("line", {"x1": xx, "x2": xx, "y1": mt - 4, "y2": H - 10, "class": t == 0 ? "zero" : ""}),
+            svg("text", {"x": xx, "y": mt - 10, "text-anchor": "middle", "class": "wow-ch-tick"}, [wow_short(t)])])
+    }
+    append(s, [grid])
+    base = sx(max(x0, min(0, x1)))
+    bh = (rowh - 8) / ns
+    for i in range(n) {
+        y = mt + i * rowh
+        append(s, [svg("text", {"x": ml - 10, "y": y + rowh / 2 + 4, "text-anchor": "end", "class": "wow-ch-cat", "data-tip": cats[i]}, [wow_trunc(cats[i], 28)])])
+        for si in range(len(ser)) {
+            sr = ser[si]
+            v = sr["vals"][i]
+            xv = sx(v)
+            xs = min(xv, base)
+            yy = y + 4 + si * bh
+            append(s, [svg("rect", {"x": xs, "y": yy, "width": max(1, abs(xv - base)), "height": max(2, bh - 2), "rx": min(5, bh / 3), "fill": sr["color"],
+                "class": "wow-ch-hb", "style": "--d:" + str(min(i, 40) * 14) + "ms;transform-origin:" + wow_er_r1(base) + "px 0px",
+                "data-tip": cats[i] + "\n" + sr["name"] + ": " + app_fmt_num(round(v * 100) / 100)})])
+            if ns == 1 { append(s, [svg("text", {"x": max(xv, base) + 6, "y": yy + bh / 2 + 3, "class": "wow-ch-val"}, [wow_short(v)])]) }
+        }
+    }
+    append(stage, [s])
+}
+
+fn wow_chart_arc(cx, cy, r0, r1, a0, a1) {
+    if a1 - a0 >= 6.2831 { a1 = a0 + 6.2831 }
+    large = a1 - a0 > 3.14159 ? 1 : 0
+    x0 = cx + r1 * sin(a0)
+    y0 = cy - r1 * cos(a0)
+    x1 = cx + r1 * sin(a1)
+    y1 = cy - r1 * cos(a1)
+    d = "M" + wow_er_r1(x0) + " " + wow_er_r1(y0) + " A" + str(r1) + " " + str(r1) + " 0 " + str(large) + " 1 " + wow_er_r1(x1) + " " + wow_er_r1(y1)
+    if r0 > 0 {
+        d = d + " L" + wow_er_r1(cx + r0 * sin(a1)) + " " + wow_er_r1(cy - r0 * cos(a1)) + " A" + str(r0) + " " + str(r0) + " 0 " + str(large) + " 0 " + wow_er_r1(cx + r0 * sin(a0)) + " " + wow_er_r1(cy - r0 * cos(a0)) + " Z"
+    } else {
+        d = d + " L" + wow_er_r1(cx) + " " + wow_er_r1(cy) + " Z"
+    }
+    return d
+}
+
+fn wow_chart_pie(stage, data, cfg, W, H) {
+    sr = data["series"][0]
+    cats = data["cats"]
+    lg = by_id("wowChartLeg")
+    tot = 0
+    for v in sr["vals"] { if v > 0 { tot = tot + v } }
+    s = wow_chart_svg(W, H)
+    cx = W / 2
+    cy = H / 2
+    r1 = H / 2 - 18
+    r0 = cfg["kind"] == "donut" ? r1 * 0.58 : 0
+    a = 0
+    g = svg("g", {"class": "wow-ch-pie", "style": "transform-origin:" + wow_er_r1(cx) + "px " + wow_er_r1(cy) + "px"})
+    if lg != null { clear_children(lg) }
+    for i in range(len(cats)) {
+        v = sr["vals"][i]
+        if v > 0 && tot > 0 {
+            da = v / tot * 6.28318
+            col = WOW_COLORS[i % len(WOW_COLORS)]
+            pct = round(v * 1000 / tot) / 10
+            append(g, [svg("path", {"d": wow_chart_arc(cx, cy, r0, r1, a, a + da), "fill": col, "class": "wow-ch-slice",
+                "data-tip": cats[i] + "\n" + app_fmt_num(round(v * 100) / 100) + "  (" + str(pct) + "%)"})])
+            if da > 0.32 {
+                mid = a + da / 2
+                rr = r0 > 0 ? (r0 + r1) / 2 : r1 * 0.64
+                append(g, [svg("text", {"x": cx + rr * sin(mid), "y": cy - rr * cos(mid) + 4, "text-anchor": "middle", "class": "wow-ch-pl"}, [str(round(pct)) + "%"])])
+            }
+            if lg != null { append(lg, [el("span", {"class": "wow-leg-i"}, [el("i", {"style": "background:" + col}), wow_trunc(cats[i], 30) + "  ", el("b", {"text": wow_short(v)})])]) }
+            a = a + da
+        }
+    }
+    append(s, [g])
+    if r0 > 0 {
+        append(s, [svg("text", {"x": cx, "y": cy - 2, "text-anchor": "middle", "class": "wow-ch-big"}, [wow_short(tot)]),
+            svg("text", {"x": cx, "y": cy + 18, "text-anchor": "middle", "class": "wow-ch-tick"}, [sr["name"]])])
+    }
+    append(stage, [s])
+}
+
+fn wow_chart_scatter(stage, data, cfg, W, H) {
+    pts = data["points"]
+    lg = by_id("wowChartLeg")
+    if lg != null { clear_children(lg) }
+    ys = cfg["ys"]
+    if len(pts) == 0 || len(ys) == 0 {
+        append(stage, [wow_empty("⁘", "Scatter needs two numeric columns", "Pick a numeric X and at least one numeric Y.", null)])
+        return null
+    }
+    xlo = pts[0]["x"]
+    xhi = xlo
+    ylo = 0
+    yhi = 0
+    first = true
+    for p in pts {
+        if p["x"] < xlo { xlo = p["x"] }
+        if p["x"] > xhi { xhi = p["x"] }
+        for v in p["ys"] {
+            if v != null {
+                if first { ylo = v; yhi = v; first = false }
+                if v < ylo { ylo = v }
+                if v > yhi { yhi = v }
+            }
+        }
+    }
+    xt = data["xdate"] ? null : wow_nice_ticks(xlo, xhi, 6)
+    yt = wow_nice_ticks(ylo, yhi, 5)
+    if xt != null {
+        xlo = xt[0]
+        xhi = xt[len(xt) - 1]
+    }
+    if xhi == xlo { xhi = xlo + 1 }
+    ml = 16 + min(70, max(map(yt, fn(t) { return len(wow_short(t)) })) * 7.5)
+    mr = 20
+    mt = 14
+    mb = 34
+    iw = W - ml - mr
+    ih = H - mt - mb
+    y0 = yt[0]
+    y1 = yt[len(yt) - 1]
+    sx = fn(v) { return ml + (v - xlo) / (xhi - xlo) * iw }
+    sy = fn(v) { return mt + ih - (v - y0) / (y1 - y0) * ih }
+    s = wow_chart_svg(W, H)
+    grid = svg("g", {"class": "wow-ch-grid"})
+    for t in yt { append(grid, [svg("line", {"x1": ml, "x2": W - mr, "y1": sy(t), "y2": sy(t)}), svg("text", {"x": ml - 8, "y": sy(t) + 4, "text-anchor": "end", "class": "wow-ch-tick"}, [wow_short(t)])]) }
+    if xt != null {
+        for t in xt { append(grid, [svg("line", {"x1": sx(t), "x2": sx(t), "y1": mt, "y2": mt + ih}), svg("text", {"x": sx(t), "y": mt + ih + 20, "text-anchor": "middle", "class": "wow-ch-tick"}, [wow_short(t)])]) }
+    } else {
+        for i in range(6) {
+            t = xlo + (xhi - xlo) * i / 5
+            append(grid, [svg("text", {"x": sx(t), "y": mt + ih + 20, "text-anchor": "middle", "class": "wow-ch-tick"}, [wow_fmt_date(t, xhi - xlo)])])
+        }
+    }
+    append(s, [grid])
+    xname = cfg["roles"][cfg["x"]]["name"]
+    dots = svg("g", {"class": "wow-ch-sc"})
+    k = 0
+    for p in slice(pts, 0, 3000) {
+        k = k + 1
+        for j in range(len(ys)) {
+            v = p["ys"][j]
+            yname = cfg["roles"][ys[j]]["name"]
+            if v != null && WOW_CH["hidden"][yname] != true {
+                append(dots, [svg("circle", {"cx": sx(p["x"]), "cy": sy(v), "r": 4, "fill": WOW_COLORS[j % len(WOW_COLORS)], "class": "wow-ch-pt", "style": "--d:" + str(min(k, 60) * 8) + "ms",
+                    "data-tip": xname + ": " + (data["xdate"] ? str(p["row"][cfg["x"]]) : wow_short(p["x"])) + "\n" + yname + ": " + wow_short(v)})])
+            }
+        }
+    }
+    append(s, [dots, svg("line", {"x1": ml, "x2": W - mr, "y1": mt + ih, "y2": mt + ih, "class": "wow-ch-axis"})])
+    append(stage, [s])
+    if lg != null {
+        for j in range(len(ys)) {
+            yname = cfg["roles"][ys[j]]["name"]
+            off = WOW_CH["hidden"][yname] == true
+            append(lg, [el("button", {"class": "wow-leg-i" + (off ? " off" : ""), "onclick": fn(e) { WOW_CH["hidden"][yname] = !off; wow_chart_draw() }}, [el("i", {"style": "background:" + WOW_COLORS[j % len(WOW_COLORS)]}), yname + " vs " + xname])])
+        }
+    }
+}
+
+fn wow_chart_export(fmt) {
+    s = by_id("wowChartSvg")
+    if s == null { return app_toast("warn", "Open a chart first") }
+    c = s.cloneNode(true)
+    # exported images show the final state, not the entry animation
+    for x in c.querySelectorAll("[style]") {
+        st = x.getAttribute("style")
+        x.setAttribute("style", regex_replace(st, "--d:[^;]*;?", ""))
+    }
+    c.removeAttribute("class")
+    wow_export(c, "chart", fmt, wow_chart_svg_css())
+}
+
+fn wow_chart_svg_css() {
+    return css({
+        ".wow-ch-grid line": {"stroke": "var(--line)", "stroke-width": "1"},
+        ".wow-ch-grid line.zero, .wow-ch-axis": {"stroke": "var(--muted)", "stroke-width": "1"},
+        ".wow-ch-tick, .wow-ch-cat": {"font-size": "11px", "fill": "var(--muted)"},
+        ".wow-ch-val": {"font-size": "11px", "fill": "var(--text)", "font-weight": "600"},
+        ".wow-ch-line": {"fill": "none", "stroke-width": "2.5", "stroke-linejoin": "round", "stroke-linecap": "round"},
+        ".wow-ch-hit": {"fill": "transparent"},
+        ".wow-ch-dot": {"stroke": "var(--panel)", "stroke-width": "1.5"},
+        ".wow-ch-slice": {"stroke": "var(--panel)", "stroke-width": "2"},
+        ".wow-ch-pl": {"font-size": "12px", "font-weight": "700", "fill": "#fff"},
+        ".wow-ch-big": {"font-size": "26px", "font-weight": "800", "fill": "var(--text)"},
+        ".wow-ch-pt": {"fill-opacity": "0.72", "stroke": "var(--panel)", "stroke-width": "1"}
+    })
+}

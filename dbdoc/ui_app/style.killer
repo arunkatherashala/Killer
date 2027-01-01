@@ -201,5 +201,15 @@ fn style_base() {
         ".toast": {"background": "var(--panel)", "border": "1px solid var(--line)", "border-left": "4px solid var(--accent)", "border-radius": "8px", "padding": "8px 14px", "box-shadow": "0 6px 20px rgba(0,0,0,.15)", "max-width": "380px", "white-space": "pre-wrap"},
         ".toast.err": {"border-left-color": "var(--bad)"},
         ".toast.ok": {"border-left-color": "var(--ok)"},
+        ".qwork": {"display": "flex", "flex-direction": "column", "gap": "10px", "flex": "1", "min-height": "0"},
+        ".qwork > *": {"flex-shrink": "0"},
+        ".qwork > .results": {"flex-shrink": "1"},
+        ".qmore .menu-list": {"left": "0", "right": "auto"},
+        ".menu-list label": {"display": "flex", "gap": "6px", "align-items": "center", "padding": "6px 10px", "cursor": "pointer"},
+        ".menu-sep": {"border-top": "1px solid var(--line)", "margin": "4px 2px"},
+        ".qchips": {"display": "flex", "gap": "6px"},
+        ".chip": {"display": "inline-flex", "align-items": "center", "gap": "4px", "padding": "1px 8px", "border-radius": "10px", "font-size": "11.5px", "font-weight": "600", "background": "var(--warn-soft)", "color": "var(--warn)", "border": "1px solid var(--warn)"},
+        ".chip b": {"cursor": "pointer", "font-weight": "400"},
+        ".qfilter": {"padding": "4px 8px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--panel)", "width": "180px"},
     }), "base")
 }

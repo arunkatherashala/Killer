@@ -1,10 +1,69 @@
-# Query area (owner: query port). Stub until ported.
+# Query area (owner: query port): sidebar targets and tables, the query editor and its tabs, results,
+# write mode with the blast radius, the table inspector, explain plans and the query tools.
+
+import "q_util.killer"
+import "q_targets.killer"
+import "q_run.killer"
+import "q_write.killer"
+import "q_tools.killer"
+import "q_inspect.killer"
+import "q_plan.killer"
+import "q_editor.killer"
+import "q_view.killer"
+
+fn qa_build(box) { q_ensure_built() }
+
+fn qa_cmd(id, label, f, keys) { app_command("query." + id, label, "Query", f, keys) }
+
+# Runs f in the query view (built and shown) so palette commands work from any view.
+fn qa_in_query(f) {
+    app_show_view("query")
+    f()
+}
 
 fn qa_init() {
-    app_view("query", "Query", 20, fn(box) { append(box, [el("div", {"class": "empty", "text": "Query view (porting)"})]) }, null)
+    app_view("query", "Query", 20, fn(box) { qa_build(box) }, fn() { q_view_show() })
+    app_tool("snippets", "Saved queries", "Saved queries (Ctrl+S saves the current one)", fn() { q_open_snippets() })
+    app_tool("history", "History", "The queries you ran in this browser", fn() { q_open_history() })
+    qa_cmd("run", "Run query", fn() { qa_in_query(fn() { q_run() }) }, "Ctrl+Enter")
+    qa_cmd("explain", "Explain query", fn() { qa_in_query(fn() { q_explain() }) }, null)
+    qa_cmd("format", "Format SQL", fn() { qa_in_query(fn() { q_format_editor() }) }, "Ctrl+Shift+F")
+    qa_cmd("newtab", "New query tab", fn() { qa_in_query(fn() { q_new_tab("") }) }, null)
+    qa_cmd("closetab", "Close query tab", fn() { qa_in_query(fn() { qa_close_current_tab() }) }, null)
+    qa_cmd("save", "Save query", fn() { q_save_snippet() }, "Ctrl+S")
+    qa_cmd("copy", "Copy results", fn() { q_copy_rows() }, null)
+    qa_cmd("export", "Export results to Downloads", fn() { q_export() }, null)
+    qa_cmd("write", "Toggle write mode", fn() { qa_in_query(fn() { q_toggle_write_mode() }) }, null)
+    qa_cmd("ai", "Ask AI", fn() { q_open_ai() }, null)
+    qa_cmd("indexlab", "Index lab", fn() { q_open_index_lab() }, null)
+    qa_cmd("pii", "PII scan", fn() { q_open_pii() }, null)
+    qa_cmd("replay", "Replay logged queries", fn() { q_open_replay() }, null)
+    qa_cmd("connect", "Test connection", fn() { q_test_connection() }, null)
+    app_on("open_sql", fn(d) { q_on_open_sql(d) })
+    app_on("select_target", fn(name) { q_select_target(name) })
+    q_wire_global()
+}
+
+fn qa_close_current_tab() {
+    t = q_st["tabs"]
+    if t != null { q_close_tab(t["cur"]) }
 }
 
 # Runs after the first view is shown: load /api/overview, restore the last target.
-fn qa_start() {
-    return null
+async fn qa_start() {
+    try {
+        o = await q_load_overview()
+        probs = o["problems"] == null ? [] : o["problems"]
+        if len(probs) > 0 {
+            q_ensure_built()
+            append(by_id("welcome"), [el("div", {"class": "msg err", "style": "margin-top:10px;text-align:left", "text": "Config problems:" + APP_NL + join(probs, APP_NL) + APP_NL + "Open Doctor for details."})])
+        }
+        last = localStorage.getItem("dbdoc.target")
+        if last != null && app_target(last) != null { q_select_target(last) }
+    } catch (e) {
+        q_ensure_built()
+        w = by_id("welcome")
+        clear_children(w)
+        append(w, [el("div", {"class": "msg err", "text": str(e)})])
+    }
 }
