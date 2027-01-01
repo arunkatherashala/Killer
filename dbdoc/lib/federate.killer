@@ -1,0 +1,411 @@
+# Cross-database joins: each source runs read-only on its own target, its rows become a table in an
+# in-memory DuckDB, then one SQL statement runs over all of them.
+#
+#   fed_run(cfg, sources, sql, max_rows, timeout_s) -> {columns, rows, total, sources: [{alias, target, rows, ms, truncated}], notes}
+#       sources = [{alias, target (config name), query, max_rows?}] or [{alias, rows: [dict]}] (already fetched rows)
+#       `sql` may also name tables inline: `@target.table`, `@target.schema.table` or `@target:(native query)`.
+#   fed_parse(sql, reserved=[]) -> {sql (rewritten to aliases), sources: [{alias, target, table: [parts] | null, query | null}]}
+#   fed_load(c, alias, columns, rows) -> {columns: [{name, type}], json: [column names holding JSON text]}
+
+import "drivers.killer"
+
+FED_SOURCE_CAP = 100000
+FED_NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+
+# ---- inline references ---------------------------------------------------------------------------
+
+fn fed_name_char(c, extra) {
+  return c != "" && (index_of(FED_NAME_CHARS, c) >= 0 || index_of(extra, c) >= 0)
+}
+
+fn fed_alias_text(s) {
+  out = ""
+  for c in lower(str(s)) {
+    if index_of(FED_NAME_CHARS, c) >= 0 { out = out + c } else { out = out + "_" }
+  }
+  if out == "" || index_of("0123456789", out[0]) >= 0 { out = "t_" + out }
+  return out
+}
+
+fn fed_unique_alias(base, used) {
+  a = fed_alias_text(base)
+  n = 2
+  cand = a
+  while lower(cand) in used {
+    cand = a + "_" + str(n)
+    n = n + 1
+  }
+  push(used, lower(cand))
+  return cand
+}
+
+# Index just past a quoted run starting at i (the quote char doubles as its own escape).
+fn fed_skip_quoted(sql, i) {
+  q = sql[i]
+  n = len(sql)
+  i = i + 1
+  done = false
+  while i < n && !done {
+    if sql[i] == q {
+      if i + 1 < n && sql[i + 1] == q { i = i + 2 } else { done = true }
+    } else {
+      i = i + 1
+    }
+  }
+  return i + 1
+}
+
+# Reads one dotted part (plain, "quoted" or `quoted`) at i -> {name, end} or null.
+fn fed_read_part(sql, i) {
+  n = len(sql)
+  if i >= n { return null }
+  c = sql[i]
+  if c == "\"" || c == "`" {
+    e = fed_skip_quoted(sql, i)
+    if e > n { throw "unterminated quoted name in @ reference" }
+    return {"name": replace(slice(sql, i + 1, e - 1), c + c, c), "end": e}
+  }
+  j = i
+  while j < n && fed_name_char(sql[j], "$") { j = j + 1 }
+  if j == i { return null }
+  return {"name": slice(sql, i, j), "end": j}
+}
+
+fn fed_parse(sql, reserved=[]) {
+  out = ""
+  sources = []
+  seen = {}
+  used = []
+  for r in reserved { push(used, lower(r)) }
+  i = 0
+  n = len(sql)
+  while i < n {
+    c = sql[i]
+    nx = ""
+    if i + 1 < n { nx = sql[i + 1] }
+    if c == "'" || c == "\"" || c == "`" {
+      e = fed_skip_quoted(sql, i)
+      if e > n { e = n }
+      out = out + slice(sql, i, e)
+      i = e
+    } else if c == "-" && nx == "-" {
+      j = i
+      while j < n && sql[j] != "\n" { j = j + 1 }
+      out = out + slice(sql, i, j)
+      i = j
+    } else if c == "/" && nx == "*" {
+      j = index_of(slice(sql, i + 2, n), "*/")
+      e = n
+      if j >= 0 { e = i + 2 + j + 2 }
+      out = out + slice(sql, i, e)
+      i = e
+    } else if c == "@" && fed_name_char(nx, "") && (i == 0 || !fed_name_char(sql[i - 1], "@")) {
+      j = i + 1
+      while j < n && fed_name_char(sql[j], "-") { j = j + 1 }
+      target = slice(sql, i + 1, j)
+      src = null
+      if j + 1 < n && sql[j] == ":" && sql[j + 1] == "(" {
+        k = j + 2
+        depth = 1
+        while k < n && depth > 0 {
+          ch = sql[k]
+          if ch == "'" || ch == "\"" || ch == "`" {
+            k = fed_skip_quoted(sql, k)
+          } else {
+            if ch == "(" { depth = depth + 1 }
+            if ch == ")" { depth = depth - 1 }
+            k = k + 1
+          }
+        }
+        if depth > 0 { throw f"@{target}:( ... ) is missing its closing parenthesis" }
+        q = trim(slice(sql, j + 2, k - 1))
+        if q == "" { throw f"@{target}:() has an empty query" }
+        src = {"target": target, "table": null, "query": q}
+        j = k
+      } else if j < n && sql[j] == "." {
+        parts = []
+        more = true
+        while more {
+          p = fed_read_part(sql, j + 1)
+          if p == null { throw f"@{target}. must be followed by a table name" }
+          push(parts, p["name"])
+          j = p["end"]
+          more = j < n && sql[j] == "." && len(parts) < 3
+        }
+        src = {"target": target, "table": parts, "query": null}
+      } else {
+        throw f"@{target} must be written @{target}.table or @{target}:(query)"
+      }
+      key = json_stringify([src["target"], src["table"], src["query"]])
+      if seen[key] == null {
+        base = target + "_q"
+        if src["table"] != null { base = src["table"][len(src["table"]) - 1] }
+        src["alias"] = fed_unique_alias(base, used)
+        push(sources, src)
+        seen[key] = src["alias"]
+      }
+      out = out + sql_ident(seen[key])
+      i = j
+    } else {
+      out = out + c
+      i = i + 1
+    }
+  }
+  return {"sql": out, "sources": sources}
+}
+
+# What to run on `target` to read a whole table, capped at `cap` rows (asks for one more to detect truncation).
+fn fed_table_query(target, parts, cap) {
+  ty = target["type"]
+  table = parts[len(parts) - 1]
+  schema = null
+  if len(parts) > 1 { schema = parts[len(parts) - 2] }
+  lim = cap + 1
+  if ty == "mongodb" {
+    db = schema
+    if db == null { db = mongo_default_db(target) }
+    return replace(mongo_open_query(target, db, table), ".limit(100)", f".limit({lim})")
+  }
+  if ty == "dynamodb" { return dynamo_open_query(table) }
+  if ty == "elasticsearch" || ty == "opensearch" {
+    return "GET " + table + "/_search\n{\"size\": " + str(min(lim, 10000)) + ", \"query\": {\"match_all\": {}}}"
+  }
+  if ty == "redis" { throw "a Redis key has no table form; write @target:(COMMAND key) instead" }
+  qs = []
+  for p in parts { push(qs, quote_ident(target, p)) }
+  q = join(qs, ".")
+  if ty == "sqlserver" { return f"select top {lim} * from {q}" }
+  return f"select * from {q} limit {lim}"
+}
+
+# ---- loading rows into DuckDB --------------------------------------------------------------------
+
+fn fed_is_int(v) {
+  return floor(v) == v && abs(v) < 9000000000000000
+}
+
+# The DuckDB type of one value: BOOLEAN, BIGINT, DOUBLE, VARCHAR, JSON (dicts/arrays) or null.
+fn fed_kind(v) {
+  t = type(v)
+  if t == "null" { return null }
+  if t == "bool" { return "BOOLEAN" }
+  if t == "number" { return fed_is_int(v) ? "BIGINT" : "DOUBLE" }
+  if t == "dict" || t == "array" { return "JSON" }
+  return "VARCHAR"
+}
+
+# Column kind after seeing one more value; MIXED means text made from values of different kinds.
+fn fed_widen(kind, k) {
+  if kind == null || kind == k { return k }
+  if (kind == "BIGINT" && k == "DOUBLE") || (kind == "DOUBLE" && k == "BIGINT") { return "DOUBLE" }
+  return "MIXED"
+}
+
+fn fed_columns_of(columns, rows) {
+  cols = []
+  seen = {}
+  if type(columns) == "array" {
+    for c in columns {
+      if seen[c] == null {
+        seen[c] = true
+        push(cols, c)
+      }
+    }
+  }
+  for r in rows {
+    for k in keys(r) {
+      if seen[k] == null {
+        seen[k] = true
+        push(cols, k)
+      }
+    }
+  }
+  return cols
+}
+
+fn fed_temp_dir() {
+  for v in ["TEMP", "TMP", "TMPDIR"] {
+    d = env_get(v)
+    if !blank(d) { return d }
+  }
+  return "."
+}
+
+# Loads rows as table `alias`: types come from the values, nested values and mixed columns become text
+# (JSON for dicts/arrays). Rows go through a temporary Parquet file that DuckDB reads in one pass.
+fn fed_load(c, alias, columns, rows) {
+  cols = fed_columns_of(columns, rows)
+  if len(cols) == 0 { cols = ["_empty"] }
+  kinds = {}
+  present = {}
+  for r in rows {
+    for k in keys(r) {
+      present[k] = true
+      kd = fed_kind(r[k])
+      if kd != null { kinds[k] = fed_widen(kinds[k], kd) }
+    }
+  }
+  types = []
+  json_cols = []
+  conv = {}
+  any_conv = false
+  for col in cols {
+    kd = kinds[col]
+    if kd == "JSON" { push(json_cols, col) }
+    if kd == "JSON" || kd == "MIXED" {
+      conv[col] = true
+      any_conv = true
+    }
+    if kd == null || kd == "JSON" || kd == "MIXED" { kd = "VARCHAR" }
+    push(types, kd)
+  }
+  out = []
+  defs = []
+  sel = []
+  i = 0
+  for col in cols {
+    push(out, {"name": col, "type": types[i]})
+    push(defs, sql_ident(col) + " " + types[i])
+    src = "NULL"
+    if present[col] { src = sql_ident(col) }
+    push(sel, "CAST(" + src + " AS " + types[i] + ") AS " + sql_ident(col))
+    i = i + 1
+  }
+  if len(rows) == 0 {
+    conn_exec(c, "CREATE TABLE " + sql_ident(alias) + " (" + join(defs, ", ") + ")")
+    return {"columns": out, "json": json_cols}
+  }
+  data = rows
+  if any_conv {
+    data = []
+    for r in rows {
+      d = {}
+      for k in keys(r) {
+        v = r[k]
+        if v != null && conv[k] {
+          t = type(v)
+          if t == "dict" || t == "array" { v = json_stringify(v) } else { v = str(v) }
+        }
+        d[k] = v
+      }
+      push(data, d)
+    }
+  }
+  path = pathJoin(fed_temp_dir(), "dbdoc-fed-" + fed_alias_text(alias) + "-" + str(time_ms()) + ".parquet")
+  err = null
+  try {
+    parquet_write(path, data)
+    conn_exec(c, "CREATE TABLE " + sql_ident(alias) + " AS SELECT " + join(sel, ", ") + " FROM read_parquet(" + sql_value(path) + ")")
+  } catch e { err = e }
+  try { if fileExists(path) { deleteFile(path) } } catch e2 { }
+  if err != null { throw err }
+  return {"columns": out, "json": json_cols}
+}
+# ---- running -------------------------------------------------------------------------------------
+
+# Fetches one source -> {columns, rows, truncated}.
+fn fed_fetch(cfg, src, timeout_s) {
+  cap = src["max_rows"]
+  if cap == null { cap = FED_SOURCE_CAP }
+  if type(src["rows"]) == "array" {
+    rows = src["rows"]
+    tr = len(rows) > cap
+    if tr { rows = slice(rows, 0, cap) }
+    return {"columns": src["columns"], "rows": rows, "truncated": tr}
+  }
+  if blank(src["target"]) { throw f"source {src['alias']} needs a target and a query (or rows)" }
+  target = get_target(cfg, src["target"])
+  q = src["query"]
+  if blank(q) && type(src["table"]) == "array" { q = fed_table_query(target, src["table"], cap) }
+  if blank(q) { throw f"source {src['alias']} has no query" }
+  r = run_query(cfg, src["target"], target, q, cap + 1, timeout_s)
+  rows = r["rows"]
+  total = r["total"]
+  if total == null { total = len(rows) }
+  tr = total > cap || len(rows) > cap
+  if len(rows) > cap { rows = slice(rows, 0, cap) }
+  return {"columns": r["columns"], "rows": rows, "truncated": tr}
+}
+
+fn fed_unique_names(names) {
+  out = []
+  low = []
+  for nm in names {
+    cand = nm
+    k = 2
+    while lower(cand) in low {
+      cand = nm + "_" + str(k)
+      k = k + 1
+    }
+    push(low, lower(cand))
+    push(out, cand)
+  }
+  return out
+}
+
+fn fed_run(cfg, sources, sql, max_rows, timeout_s) {
+  all = []
+  used = []
+  if type(sources) == "array" {
+    for s in sources {
+      if blank(s["alias"]) { throw "every source needs an alias" }
+      a = lower(s["alias"])
+      if a in used { throw f"source alias {s['alias']} is used twice" }
+      push(used, a)
+      push(all, s)
+    }
+  }
+  parsed = fed_parse(sql, used)
+  for s in parsed["sources"] { push(all, s) }
+  body = trim(parsed["sql"])
+  while ends_with(body, ";") { body = trim(slice(body, 0, len(body) - 1)) }
+  problem = read_only_problem(body)
+  if problem != null { throw "refused: " + problem }
+  if len(all) == 0 { throw "no sources: pass sources or name tables as @target.table" }
+  notes = []
+  info = []
+  c = conn_open("duckdb:")
+  res = null
+  err = null
+  try {
+    for s in all {
+      t0 = time_ms()
+      got = null
+      try { got = fed_fetch(cfg, s, timeout_s) } catch e {
+        who = s["target"]
+        if blank(who) { who = "rows" }
+        throw f"source {s['alias']} ({who}): {e}"
+      }
+      loaded = fed_load(c, s["alias"], got["columns"], got["rows"])
+      n = len(got["rows"])
+      push(info, {"alias": s["alias"], "target": s["target"], "rows": n, "ms": time_ms() - t0, "truncated": got["truncated"]})
+      if got["truncated"] { push(notes, f"{s['alias']}: only the first {n} rows were loaded (source has more)") }
+      if len(loaded["json"]) > 0 { push(notes, f"{s['alias']}: " + join(loaded["json"], ", ") + " hold JSON text; use json_extract / ->> to read them") }
+    }
+    names = null
+    try {
+      names = []
+      for d in conn_query(c, "DESCRIBE " + body) { push(names, d["column_name"]) }
+    } catch e3 { names = null }
+    if names == null {
+      rows = conn_query(c, body)
+      res = result_of(rows, max_rows)
+    } else {
+      uniq = fed_unique_names(names)
+      final = body
+      if join(uniq, "\n") != join(names, "\n") {
+        final = "SELECT * FROM (" + body + ") AS fed_result(" + join(map(uniq, sql_ident), ", ") + ")"
+        push(notes, "duplicate output column names were renamed: " + join(uniq, ", "))
+      }
+      rows = conn_query(c, final)
+      total = len(rows)
+      if total > max_rows { rows = slice(rows, 0, max_rows) }
+      res = {"columns": uniq, "rows": rows, "total": total}
+    }
+  } catch e { err = e }
+  try { conn_close(c) } catch e2 { }
+  if err != null { throw err }
+  res["sources"] = info
+  res["notes"] = notes
+  return res
+}

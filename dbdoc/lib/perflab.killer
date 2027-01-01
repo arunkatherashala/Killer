@@ -1,0 +1,1512 @@
+# Performance lab: which indexes would help a query (and proof that they do), and why a database is
+# slow right now.
+#
+#   plab_suggest(cfg, name, target, sql, opts)   -> {type, cost, accesses, candidates: [{table, columns, sql, reason}], plan, notes}
+#   plab_measure(cfg, name, target, sql, opts)   -> {type, baseline, candidates: [{sql, reason, cost_before, cost_after, gain_pct, measured}], notes}
+#   plab_diagnose(cfg, name, target, opts)       -> {type, facts, findings, notes, ms}      (PostgreSQL, MySQL)
+#   plab_findings(facts)                         -> [{severity, score, area, text, evidence}]  (pure, ranked)
+#   plab_cloudwatch(cfg, target, minutes, run)   -> {dimension, minutes, period, metrics: {name: summary}, notes}
+#
+# Nothing here changes a remote database. PostgreSQL candidates are proven with HypoPG hypothetical
+# indexes inside a READ ONLY transaction; SQLite/DuckDB candidates are built for real only on a local
+# file, only with opts.allow_local_index, and always inside a transaction that is rolled back.
+
+import "inspect.killer"
+
+PLAB_ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_$"
+PLAB_DIGITS = "0123456789"
+PLAB_OPS = ["!~~*", "~~*", "!~~", "->>", "::", "<=", ">=", "<>", "!=", "~~", "||", "->"]
+PLAB_KW = ["and", "or", "not", "null", "true", "false", "in", "is", "like", "ilike", "between", "any", "all", "some",
+  "case", "when", "then", "else", "end", "exists", "select", "from", "where", "join", "on", "as", "distinct", "interval",
+  "left", "right", "inner", "outer", "full", "cross", "natural", "using", "group", "order", "by", "limit", "offset",
+  "having", "union", "except", "intersect", "window", "fetch", "returning", "asc", "desc", "nulls", "first", "last",
+  "with", "without", "varying", "precision", "zone", "time", "escape", "collate", "lateral", "straight_join", "values"]
+PLAB_SEV = {"critical": 100, "high": 70, "medium": 40, "low": 20, "info": 0}
+PLAB_LIMITS = {"long_query_s": 60, "idle_tx_s": 30, "seq_rows": 100000, "seq_pct": 50, "seq_min_scans": 10,
+  "dead_rows": 10000, "dead_pct": 20, "cache_min_blocks": 10000, "cpu_pct": 80}
+PLAB_CW_METRICS = ["CPUUtilization", "DatabaseConnections", "FreeableMemory", "ReadIOPS", "WriteIOPS"]
+
+# ---- tokens --------------------------------------------------------------------------------------
+
+fn plab_is_id_char(c) {
+  return index_of(PLAB_ID_CHARS, lower(c)) >= 0
+}
+
+# SQL or plan-expression text -> tokens {t: "ref"|"str"|"num"|"param"|"op"|"punct", ...}. Dotted names
+# become one ref with `parts`; quoted names keep their case and are never keywords.
+fn plab_tokens(text) {
+  raw = []
+  i = 0
+  n = len(text)
+  while i < n {
+    c = text[i]
+    nx = ""
+    if i + 1 < n { nx = text[i + 1] }
+    if c == " " || c == "\t" || c == "\r" || c == "\n" {
+      i = i + 1
+    } else if c == "-" && nx == "-" {
+      while i < n && text[i] != "\n" { i = i + 1 }
+    } else if c == "/" && nx == "*" {
+      i = i + 2
+      done = false
+      while i < n && !done {
+        if text[i] == "*" && i + 1 < n && text[i + 1] == "/" { done = true }
+        i = i + 1
+      }
+      i = i + 1
+    } else if c == "'" {
+      v = ""
+      i = i + 1
+      done = false
+      while i < n && !done {
+        if text[i] == "'" {
+          if i + 1 < n && text[i + 1] == "'" {
+            v = v + "'"
+            i = i + 2
+          } else {
+            done = true
+            i = i + 1
+          }
+        } else {
+          v = v + text[i]
+          i = i + 1
+        }
+      }
+      push(raw, {"t": "str", "v": v})
+    } else if c == "\"" || c == "`" {
+      v = ""
+      i = i + 1
+      while i < n && text[i] != c {
+        v = v + text[i]
+        i = i + 1
+      }
+      i = i + 1
+      push(raw, {"t": "id", "v": v, "q": true})
+    } else if (c == "$" && index_of(PLAB_DIGITS, nx) >= 0) || c == "?" {
+      v = c
+      i = i + 1
+      while i < n && index_of(PLAB_DIGITS, text[i]) >= 0 {
+        v = v + text[i]
+        i = i + 1
+      }
+      push(raw, {"t": "param", "v": v})
+    } else if plab_is_id_char(c) {
+      v = ""
+      num = index_of(PLAB_DIGITS, c) >= 0
+      going = true
+      while i < n && going {
+        ch = text[i]
+        if plab_is_id_char(ch) {
+          v = v + ch
+          i = i + 1
+        } else if num && ch == "." && i + 1 < n && index_of(PLAB_DIGITS, text[i + 1]) >= 0 {
+          v = v + ch
+          i = i + 1
+        } else {
+          going = false
+        }
+      }
+      if num { push(raw, {"t": "num", "v": v}) } else { push(raw, {"t": "id", "v": v, "q": false}) }
+    } else {
+      op = null
+      for o in PLAB_OPS {
+        if op == null && slice(text, i, i + len(o)) == o { op = o }
+      }
+      if op != null {
+        push(raw, {"t": "op", "v": op})
+        i = i + len(op)
+      } else {
+        if c == "=" || c == "<" || c == ">" { push(raw, {"t": "op", "v": c}) } else { push(raw, {"t": "punct", "v": c}) }
+        i = i + 1
+      }
+    }
+  }
+  toks = []
+  k = 0
+  while k < len(raw) {
+    r = raw[k]
+    if r["t"] == "id" {
+      parts = [r["v"]]
+      q = r["q"]
+      while k + 2 < len(raw) && raw[k + 1]["t"] == "punct" && raw[k + 1]["v"] == "." && raw[k + 2]["t"] == "id" {
+        push(parts, raw[k + 2]["v"])
+        if raw[k + 2]["q"] { q = true }
+        k = k + 2
+      }
+      push(toks, {"t": "ref", "parts": parts, "q": q, "v": join(parts, ".")})
+    } else {
+      push(toks, r)
+    }
+    k = k + 1
+  }
+  return toks
+}
+
+fn plab_kw(tok, word) {
+  return tok != null && tok["t"] == "ref" && !tok["q"] && len(tok["parts"]) == 1 && lower(tok["parts"][0]) == word
+}
+
+fn plab_is_kw(tok) {
+  return tok["t"] == "ref" && !tok["q"] && len(tok["parts"]) == 1 && lower(tok["parts"][0]) in PLAB_KW
+}
+
+fn plab_punct(tok, v) {
+  return tok != null && tok["t"] == "punct" && tok["v"] == v
+}
+
+fn plab_at(toks, i) {
+  if i < 0 || i >= len(toks) { return null }
+  return toks[i]
+}
+
+# A plain column reference: not a keyword, not a function name, not a type after ::.
+fn plab_is_col(toks, i) {
+  tok = plab_at(toks, i)
+  if tok == null || tok["t"] != "ref" || plab_is_kw(tok) { return false }
+  if plab_punct(plab_at(toks, i + 1), "(") { return false }
+  prev = plab_at(toks, i - 1)
+  if prev != null && prev["t"] == "op" && prev["v"] == "::" { return false }
+  return true
+}
+
+# Skips closing parens and casts (`)::text[]`) after a column.
+fn plab_skip_after(toks, j) {
+  going = true
+  while going && j < len(toks) {
+    tok = toks[j]
+    if plab_punct(tok, ")") {
+      j = j + 1
+    } else if tok["t"] == "op" && tok["v"] == "::" {
+      j = j + 2
+      if plab_punct(plab_at(toks, j), "(") {
+        while j < len(toks) && !plab_punct(toks[j], ")") { j = j + 1 }
+        j = j + 1
+      }
+      while plab_punct(plab_at(toks, j), "[") || plab_punct(plab_at(toks, j), "]") { j = j + 1 }
+    } else {
+      going = false
+    }
+  }
+  return j
+}
+
+fn plab_skip_open(toks, j) {
+  while plab_punct(plab_at(toks, j), "(") { j = j + 1 }
+  return j
+}
+
+fn plab_is_value(tok) {
+  return tok != null && (tok["t"] == "str" || tok["t"] == "num" || tok["t"] == "param" || plab_kw(tok, "null") || plab_kw(tok, "true") || plab_kw(tok, "false"))
+}
+
+# Predicates in toks[from:to] -> [{kind: "eq"|"range"|"join", cols: [ref, ...]}]. Columns inside
+# function calls are skipped: a plain index on the column would not serve them.
+fn plab_predicates(toks, from, to) {
+  out = []
+  stack = []
+  funcs = 0
+  used = {}
+  i = from
+  while i < to {
+    tok = toks[i]
+    if plab_punct(tok, "(") {
+      prev = plab_at(toks, i - 1)
+      f = prev != null && prev["t"] == "ref" && !plab_is_kw(prev) && i - 1 >= from
+      push(stack, f)
+      if f { funcs = funcs + 1 }
+    } else if plab_punct(tok, ")") {
+      if len(stack) > 0 {
+        if stack[len(stack) - 1] { funcs = funcs - 1 }
+        stack = slice(stack, 0, len(stack) - 1)
+      }
+    } else if funcs == 0 && !used[str(i)] && plab_is_col(toks, i) {
+      j = plab_skip_after(toks, i + 1)
+      op = plab_at(toks, j)
+      kind = null
+      other = null
+      if op != null && op["t"] == "op" && (op["v"] == "=" || op["v"] == "<" || op["v"] == ">" || op["v"] == "<=" || op["v"] == ">=" || op["v"] == "~~") {
+        k = plab_skip_open(toks, j + 1)
+        if j + 1 < to && k < to && plab_is_col(toks, k) {
+          if op["v"] == "=" { other = k }
+        } else if op["v"] == "=" {
+          kind = "eq"
+        } else if op["v"] == "~~" {
+          rhs = plab_at(toks, k)
+          if rhs != null && (rhs["t"] == "param" || (rhs["t"] == "str" && !starts_with(rhs["v"], "%") && !starts_with(rhs["v"], "_"))) { kind = "range" }
+        } else {
+          kind = "range"
+        }
+      } else if plab_kw(op, "in") || plab_kw(op, "is") && !plab_kw(plab_at(toks, j + 1), "not") {
+        kind = "eq"
+      } else if plab_kw(op, "between") {
+        kind = "range"
+      } else if plab_kw(op, "like") {
+        rhs = plab_at(toks, j + 1)
+        if rhs != null && (rhs["t"] == "param" || (rhs["t"] == "str" && !starts_with(rhs["v"], "%") && !starts_with(rhs["v"], "_"))) { kind = "range" }
+      } else if op == null || !(op["t"] == "op" || plab_is_kw(op)) || plab_kw(op, "and") || plab_kw(op, "or") || plab_kw(op, "then") || plab_punct(op, ",") {
+        p = i - 1
+        while p >= from && plab_punct(toks[p], "(") { p = p - 1 }
+        bop = plab_at(toks, p)
+        if p > from && bop["t"] == "op" && (bop["v"] == "=" || bop["v"] == "<" || bop["v"] == ">" || bop["v"] == "<=" || bop["v"] == ">=") {
+          q = p - 1
+          while q >= from && (plab_punct(toks[q], ")") || plab_punct(toks[q], "(")) { q = q - 1 }
+          if plab_is_value(plab_at(toks, q)) {
+            kind = "range"
+            if bop["v"] == "=" { kind = "eq" }
+          }
+        }
+      }
+      if other != null {
+        used[str(other)] = true
+        push(out, {"kind": "join", "cols": [tok, toks[other]]})
+      } else if kind != null {
+        push(out, {"kind": kind, "cols": [tok]})
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+# ---- accesses: per table alias, what the query filters, joins and sorts on ------------------------
+
+fn plab_access(accesses, alias, table, schema) {
+  key = lower(str(alias))
+  a = accesses["by"][key]
+  if a == null {
+    a = {"alias": alias, "table": table, "schema": schema, "scanned": false, "rows": null, "cost": null,
+      "eq": [], "range": [], "join": [], "sort": [], "sort_needed": false, "auto_index": [], "detail": []}
+    accesses["by"][key] = a
+    push(accesses["order"], key)
+  }
+  if a["table"] == null && table != null { a["table"] = table }
+  if a["schema"] == null && schema != null { a["schema"] = schema }
+  return a
+}
+
+fn plab_new_accesses() {
+  return {"by": {}, "order": []}
+}
+
+fn plab_list(accesses) {
+  out = []
+  for k in accesses["order"] { push(out, accesses["by"][k]) }
+  return out
+}
+
+fn plab_add_col(list, col) {
+  for c in list { if lower(c) == lower(col) { return list } }
+  push(list, col)
+  return list
+}
+
+# Which alias a column ref belongs to: the qualifier, else the only table in scope.
+fn plab_owner(accesses, ref, default_alias) {
+  parts = ref["parts"]
+  if len(parts) >= 2 {
+    a = lower(parts[len(parts) - 2])
+    if accesses["by"][a] != null { return a }
+    return null
+  }
+  if default_alias != null { return lower(default_alias) }
+  if len(accesses["order"]) == 1 { return accesses["order"][0] }
+  return null
+}
+
+fn plab_col_name(ref) {
+  return ref["parts"][len(ref["parts"]) - 1]
+}
+
+fn plab_apply(accesses, preds, default_alias) {
+  for p in preds {
+    if p["kind"] == "join" {
+      for ref in p["cols"] {
+        a = plab_owner(accesses, ref, null)
+        if a != null { plab_add_col(accesses["by"][a]["join"], plab_col_name(ref)) }
+      }
+    } else {
+      a = plab_owner(accesses, p["cols"][0], default_alias)
+      if a != null { plab_add_col(accesses["by"][a][p["kind"]], plab_col_name(p["cols"][0])) }
+    }
+  }
+}
+
+# "o.created_at DESC" items (a Sort Key, or an ORDER BY list) -> [{alias, col, desc}]; null when any
+# item is an expression an index cannot serve.
+fn plab_sort_items(accesses, items, default_alias) {
+  out = []
+  ok = true
+  for item in items {
+    toks = plab_tokens(item)
+    if len(toks) == 0 || !plab_is_col(toks, 0) {
+      ok = false
+    } else {
+      rest = slice(toks, 1, len(toks))
+      desc = false
+      for t in rest {
+        if plab_kw(t, "desc") { desc = true } else if !(plab_kw(t, "asc") || plab_kw(t, "nulls") || plab_kw(t, "first") || plab_kw(t, "last")) { ok = false }
+      }
+      a = plab_owner(accesses, toks[0], default_alias)
+      if a == null { ok = false } else { push(out, {"alias": a, "col": plab_col_name(toks[0]), "desc": desc}) }
+    }
+  }
+  if !ok || len(out) == 0 { return null }
+  first = out[0]["alias"]
+  for s in out { if s["alias"] != first { return null } }
+  return out
+}
+
+fn plab_set_sort(accesses, sort, needed) {
+  if sort == null { return null }
+  a = accesses["by"][sort[0]["alias"]]
+  if len(a["sort"]) == 0 {
+    for s in sort { push(a["sort"], {"col": s["col"], "desc": s["desc"]}) }
+  }
+  if needed { a["sort_needed"] = true }
+}
+
+# ---- PostgreSQL plans ----------------------------------------------------------------------------
+
+PLAB_PG_SCANS = ["Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Heap Scan", "Tid Scan", "Sample Scan"]
+
+fn plab_pg_collect(node, accesses) {
+  if type(node) != "dict" { return null }
+  nt = node["Node Type"]
+  if nt in PLAB_PG_SCANS && node["Relation Name"] != null {
+    alias = node["Alias"]
+    if blank(alias) { alias = node["Relation Name"] }
+    a = plab_access(accesses, alias, node["Relation Name"], node["Schema"])
+    if nt == "Seq Scan" {
+      a["scanned"] = true
+      if !accesses["driving_set"] {
+        a["driving"] = true
+        accesses["driving_set"] = true
+      }
+      a["rows"] = node["Plan Rows"]
+      a["cost"] = node["Total Cost"]
+      if node["Actual Rows"] != null && node["Rows Removed by Filter"] != null { a["rows"] = node["Actual Rows"] + node["Rows Removed by Filter"] }
+    }
+  }
+  if type(node["Plans"]) == "array" { for p in node["Plans"] { plab_pg_collect(p, accesses) } }
+}
+
+fn plab_pg_relations(node, out) {
+  if type(node) != "dict" { return out }
+  if node["Relation Name"] != null {
+    alias = node["Alias"]
+    if blank(alias) { alias = node["Relation Name"] }
+    push(out, lower(alias))
+  }
+  if type(node["Plans"]) == "array" { for p in node["Plans"] { plab_pg_relations(p, out) } }
+  return out
+}
+
+fn plab_pg_walk(node, accesses) {
+  if type(node) != "dict" { return null }
+  nt = node["Node Type"]
+  own = null
+  if node["Relation Name"] != null {
+    own = node["Alias"]
+    if blank(own) { own = node["Relation Name"] }
+  }
+  if nt == "Seq Scan" && node["Filter"] != null {
+    toks = plab_tokens(node["Filter"])
+    plab_apply(accesses, plab_predicates(toks, 0, len(toks)), own)
+    push(accesses["by"][lower(own)]["detail"], "Filter: " + node["Filter"])
+  }
+  for key in ["Hash Cond", "Merge Cond", "Join Filter"] {
+    if node[key] != null {
+      toks = plab_tokens(node[key])
+      plab_apply(accesses, plab_predicates(toks, 0, len(toks)), null)
+    }
+  }
+  if (nt == "Sort" || nt == "Incremental Sort") && type(node["Sort Key"]) == "array" {
+    rels = plab_pg_relations(node, [])
+    dflt = null
+    if len(rels) == 1 { dflt = rels[0] }
+    plab_set_sort(accesses, plab_sort_items(accesses, node["Sort Key"], dflt), true)
+  }
+  if type(node["Plans"]) == "array" { for p in node["Plans"] { plab_pg_walk(p, accesses) } }
+}
+
+# A PostgreSQL EXPLAIN (FORMAT JSON) plan (the "Plan" node, or the whole [{"Plan": ...}] array).
+fn plab_pg_accesses(plan) {
+  if type(plan) == "array" { plan = plan[0] }
+  if type(plan) == "dict" && plan["Plan"] != null { plan = plan["Plan"] }
+  accesses = plab_new_accesses()
+  plab_pg_collect(plan, accesses)
+  plab_pg_walk(plan, accesses)
+  return plab_list(accesses)
+}
+
+fn plab_pg_cost(plan) {
+  if type(plan) == "array" { plan = plan[0] }
+  if type(plan) == "dict" && plan["Plan"] != null { plan = plan["Plan"] }
+  return plan["Total Cost"]
+}
+
+fn plab_pg_index_names(node, out) {
+  if type(node) != "dict" { return out }
+  if node["Index Name"] != null { push(out, node["Index Name"]) }
+  if type(node["Plans"]) == "array" { for p in node["Plans"] { plab_pg_index_names(p, out) } }
+  return out
+}
+
+# ---- SQL text (SQLite, DuckDB, MySQL and pg_stat_statements queries) ------------------------------
+
+PLAB_FROM_END = ["where", "join", "left", "right", "inner", "outer", "full", "cross", "natural", "on", "using",
+  "group", "order", "limit", "having", "union", "except", "intersect", "window", "offset", "straight_join", "set"]
+PLAB_WHERE_END = ["group", "order", "limit", "having", "union", "except", "intersect", "window", "offset", "fetch", "returning"]
+PLAB_ON_END = ["join", "left", "right", "inner", "full", "cross", "natural", "where", "group", "order", "limit", "having", "union", "window", "straight_join"]
+
+fn plab_any_kw(tok, words) {
+  if tok == null || tok["t"] != "ref" || tok["q"] || len(tok["parts"]) != 1 { return false }
+  return lower(tok["parts"][0]) in words
+}
+
+# End of a clause that starts at `i`: the next ending keyword or `)` at the same depth.
+fn plab_clause_end(toks, i, words) {
+  depth = 0
+  j = i
+  going = true
+  while going && j < len(toks) {
+    t = toks[j]
+    if plab_punct(t, "(") {
+      depth = depth + 1
+    } else if plab_punct(t, ")") {
+      if depth == 0 { going = false } else { depth = depth - 1 }
+    } else if depth == 0 && (plab_any_kw(t, words) || plab_punct(t, ";")) {
+      going = false
+    }
+    if going { j = j + 1 }
+  }
+  return j
+}
+
+fn plab_sql_tables(toks, accesses) {
+  i = 0
+  while i < len(toks) {
+    t = toks[i]
+    if plab_kw(t, "from") || plab_kw(t, "join") || plab_kw(t, "straight_join") {
+      j = i + 1
+      more = true
+      while more {
+        more = false
+        r = plab_at(toks, j)
+        if r != null && r["t"] == "ref" && !plab_is_kw(r) && !plab_punct(plab_at(toks, j + 1), "(") {
+          parts = r["parts"]
+          table = parts[len(parts) - 1]
+          schema = null
+          if len(parts) >= 2 { schema = parts[len(parts) - 2] }
+          j = j + 1
+          if plab_kw(plab_at(toks, j), "as") { j = j + 1 }
+          alias = table
+          al = plab_at(toks, j)
+          if al != null && al["t"] == "ref" && len(al["parts"]) == 1 && !plab_is_kw(al) && !plab_any_kw(al, PLAB_FROM_END) {
+            alias = al["parts"][0]
+            j = j + 1
+          }
+          plab_access(accesses, alias, table, schema)
+          if plab_kw(t, "from") && plab_punct(plab_at(toks, j), ",") {
+            j = j + 1
+            more = true
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+}
+
+fn plab_split_commas(toks, from, to) {
+  items = []
+  cur = []
+  depth = 0
+  i = from
+  while i < to {
+    t = toks[i]
+    if plab_punct(t, "(") { depth = depth + 1 }
+    if plab_punct(t, ")") { depth = depth - 1 }
+    if depth == 0 && plab_punct(t, ",") {
+      push(items, cur)
+      cur = []
+    } else {
+      push(cur, t)
+    }
+    i = i + 1
+  }
+  if len(cur) > 0 { push(items, cur) }
+  return items
+}
+
+fn plab_tok_text(toks) {
+  out = []
+  for t in toks {
+    if t["t"] == "ref" {
+      ps = []
+      for p in t["parts"] {
+        if t["q"] { push(ps, "\"" + replace(p, "\"", "\"\"") + "\"") } else { push(ps, p) }
+      }
+      push(out, join(ps, "."))
+    } else if t["t"] == "str" {
+      push(out, "'" + replace(t["v"], "'", "''") + "'")
+    } else {
+      push(out, t["v"])
+    }
+  }
+  return join(out, " ")
+}
+
+# Tables, filters, join keys and ORDER BY of a query, read from its text.
+fn plab_sql_accesses(sql) {
+  toks = plab_tokens(sql)
+  accesses = plab_new_accesses()
+  plab_sql_tables(toks, accesses)
+  order = null
+  i = 0
+  while i < len(toks) {
+    t = toks[i]
+    if plab_kw(t, "where") || plab_kw(t, "having") {
+      e = plab_clause_end(toks, i + 1, PLAB_WHERE_END)
+      plab_apply(accesses, plab_predicates(toks, i + 1, e), null)
+    } else if plab_kw(t, "on") {
+      e = plab_clause_end(toks, i + 1, PLAB_ON_END)
+      plab_apply(accesses, plab_predicates(toks, i + 1, e), null)
+    } else if plab_kw(t, "order") && plab_kw(plab_at(toks, i + 1), "by") {
+      e = plab_clause_end(toks, i + 2, ["limit", "offset", "fetch", "union", "except", "intersect", "for"])
+      items = []
+      for it in plab_split_commas(toks, i + 2, e) { push(items, plab_tok_text(it)) }
+      order = plab_sort_items(accesses, items, null)
+    }
+    i = i + 1
+  }
+  plab_set_sort(accesses, order, false)
+  return accesses
+}
+
+# SQLite EXPLAIN QUERY PLAN rows ({id, parent, notused, detail}) + the query text.
+fn plab_sqlite_accesses(sql, eqp_rows) {
+  accesses = plab_sql_accesses(sql)
+  for row in eqp_rows {
+    d = str(row["detail"])
+    w = split(d, " ")
+    if len(w) >= 2 && (w[0] == "SCAN" || w[0] == "SEARCH") {
+      k = 1
+      if w[k] == "TABLE" && len(w) > 2 { k = k + 1 }
+      name = w[k]
+      if k + 2 < len(w) && w[k + 1] == "AS" { name = w[k + 2] }
+      a = accesses["by"][lower(name)]
+      if a != null {
+        push(a["detail"], d)
+        if w[0] == "SCAN" {
+          a["scanned"] = true
+          # The first loop reads every row anyway; only inner loops gain from a join-key index.
+          if !accesses["driving_set"] {
+            a["driving"] = true
+            accesses["driving_set"] = true
+          }
+        }
+        ai = index_of(d, "AUTOMATIC")
+        if ai >= 0 && index_of(d, "(") > ai {
+          inner = slice(d, index_of(d, "(") + 1, len(d))
+          if index_of(inner, ")") >= 0 { inner = slice(inner, 0, index_of(inner, ")")) }
+          for part in split(inner, " AND ") {
+            col = trim(part)
+            for op in ["=", ">", "<"] { if index_of(col, op) >= 0 { col = trim(slice(col, 0, index_of(col, op))) } }
+            if col != "" { plab_add_col(a["auto_index"], col) }
+          }
+        }
+      }
+    }
+    if index_of(d, "TEMP B-TREE FOR ORDER BY") >= 0 || index_of(d, "TEMP B-TREE FOR RIGHT PART OF ORDER BY") >= 0 {
+      for k2 in accesses["order"] {
+        if len(accesses["by"][k2]["sort"]) > 0 { accesses["by"][k2]["sort_needed"] = true }
+      }
+    }
+  }
+  return plab_list(accesses)
+}
+
+# MySQL EXPLAIN FORMAT=JSON (aliases come back as table_name; the query text maps them to tables).
+fn plab_mysql_walk(node, accesses) {
+  t = type(node)
+  if t == "array" {
+    for x in node { plab_mysql_walk(x, accesses) }
+  } else if t == "dict" {
+    if type(node["table_name"]) == "string" {
+      alias = node["table_name"]
+      a = accesses["by"][lower(alias)]
+      if a == null { a = plab_access(accesses, alias, alias, null) }
+      if node["access_type"] == "ALL" || node["access_type"] == "index" {
+        a["scanned"] = true
+        a["rows"] = to_num(node["rows_examined_per_scan"])
+      }
+      if node["attached_condition"] != null {
+        toks = plab_tokens(node["attached_condition"])
+        plab_apply(accesses, plab_predicates(toks, 0, len(toks)), alias)
+        push(a["detail"], "condition: " + node["attached_condition"])
+      }
+    }
+    if node["using_filesort"] == true {
+      for k in accesses["order"] {
+        if len(accesses["by"][k]["sort"]) > 0 { accesses["by"][k]["sort_needed"] = true }
+      }
+    }
+    for k in keys(node) {
+      v = node[k]
+      if type(v) == "dict" || type(v) == "array" { plab_mysql_walk(v, accesses) }
+    }
+  }
+}
+
+fn plab_mysql_accesses(sql, plan) {
+  accesses = plab_sql_accesses(sql)
+  for k in accesses["order"] {
+    a = accesses["by"][k]
+    a["eq"] = []
+    a["range"] = []
+    a["join"] = []
+  }
+  plab_mysql_walk(plan, accesses)
+  return plab_list(accesses)
+}
+
+# DuckDB has no per-table plan we can read back in JSON here; it scans every table it reads.
+fn plab_duckdb_accesses(sql) {
+  accesses = plab_sql_accesses(sql)
+  for k in accesses["order"] {
+    a = accesses["by"][k]
+    a["scanned"] = true
+    if len(a["sort"]) > 0 { a["sort_needed"] = true }
+  }
+  return plab_list(accesses)
+}
+
+# ---- candidates ----------------------------------------------------------------------------------
+
+fn plab_index_name(table, cols) {
+  raw = lower("ix_" + table + "_" + join(cols, "_"))
+  out = ""
+  for c in raw {
+    if index_of("abcdefghijklmnopqrstuvwxyz0123456789_", c) >= 0 { out = out + c } else { out = out + "_" }
+  }
+  if len(out) > 60 { out = slice(out, 0, 60) }
+  return out
+}
+
+# cols: [{col, desc}]
+fn plab_index_sql(target, a, cols) {
+  names = []
+  specs = []
+  for c in cols {
+    push(names, c["col"])
+    s = quote_ident(target, c["col"])
+    if c["desc"] { s = s + " DESC" }
+    push(specs, s)
+  }
+  rel = quote_ident(target, a["table"])
+  if !blank(a["schema"]) && target["type"] != "sqlite" { rel = quote_ident(target, a["schema"]) + "." + rel }
+  return "CREATE INDEX " + quote_ident(target, plab_index_name(a["table"], names)) + " ON " + rel + " (" + join(specs, ", ") + ")"
+}
+
+fn plab_human(n) {
+  if n == null { return "?" }
+  x = to_num(n)
+  if x == null { return str(n) }
+  if x >= 1000000000 { return str(int(x / 100000000 + 0.5) / 10) + "B" }
+  if x >= 1000000 { return str(int(x / 100000 + 0.5) / 10) + "M" }
+  if x >= 10000 { return str(int(x / 1000 + 0.5)) + "K" }
+  if x >= 1000 { return str(int(x / 100 + 0.5) / 10) + "K" }
+  return str(int(x))
+}
+
+fn plab_covered(existing, table, cols) {
+  list = existing[lower(str(table))]
+  if list == null { return null }
+  for ix in list {
+    have = ix["columns"]
+    if len(have) >= len(cols) {
+      same = true
+      i = 0
+      while i < len(cols) {
+        if lower(have[i]) != lower(cols[i]["col"]) { same = false }
+        i = i + 1
+      }
+      if same { return ix["name"] }
+    }
+  }
+  return null
+}
+
+fn plab_cols(names) {
+  out = []
+  for n in names { push(out, {"col": n, "desc": false}) }
+  return out
+}
+
+# Accesses -> candidate indexes. `existing` = {lower(table): [{name, columns}]} skips indexes that
+# already lead with the same columns.
+fn plab_candidates(target, accesses, existing) {
+  if existing == null { existing = {} }
+  out = []
+  seen = {}
+  notes = []
+  add = fn(a, cols, reason) {
+    if a["table"] == null || len(cols) == 0 { return null }
+    names = []
+    for c in cols { push(names, lower(c["col"])) }
+    key = lower(a["table"]) + "(" + join(names, ",") + ")"
+    if seen[key] { return null }
+    seen[key] = true
+    have = plab_covered(existing, a["table"], cols)
+    if have != null {
+      push(notes, f"{a['table']} ({join(names, ', ')}): already covered by index {have}")
+      return null
+    }
+    plain = []
+    for c in cols { push(plain, c["col"]) }
+    push(out, {"table": a["table"], "schema": a["schema"], "columns": plain, "sql": plab_index_sql(target, a, cols), "reason": reason})
+  }
+  for a in accesses {
+    rows = ""
+    if a["rows"] != null { rows = f" (~{plab_human(a['rows'])} rows)" }
+    if len(a["auto_index"]) > 0 {
+      add(a, plab_cols(a["auto_index"]), f"{a['table']}: SQLite builds a temporary automatic index on ({join(a['auto_index'], ', ')}) on every run")
+    }
+    filt = []
+    for c in a["eq"] { plab_add_col(filt, c) }
+    rng = null
+    for c in a["range"] {
+      dup = false
+      for f in filt { if lower(f) == lower(c) { dup = true } }
+      if rng == null && !dup { rng = c }
+    }
+    if a["scanned"] && (len(filt) > 0 || rng != null) {
+      cols = plab_cols(filt)
+      why = f"full scan of {a['table']}{rows} filtering on {join(filt + (rng == null ? [] : [rng]), ', ')}"
+      if rng != null {
+        push(cols, {"col": rng, "desc": false})
+      } else if a["sort_needed"] && len(a["sort"]) > 0 {
+        for s in a["sort"] {
+          dup = false
+          for c in cols { if lower(c["col"]) == lower(s["col"]) { dup = true } }
+          if !dup { push(cols, s) }
+        }
+        sort_names = []
+        for s in a["sort"] { push(sort_names, s["col"]) }
+        why = why + f" and sorting by {join(sort_names, ', ')}"
+      }
+      add(a, cols, why)
+    }
+    if a["scanned"] && a["driving"] != true {
+      for j in a["join"] {
+        lead = len(filt) > 0 ? filt[0] : rng
+        if lead == null || lower(lead) != lower(j) {
+          add(a, plab_cols([j]), f"join key {a['table']}.{j} is read by a full scan{rows}")
+        }
+      }
+    }
+    if a["sort_needed"] && len(a["sort"]) > 0 && !(a["scanned"] && len(filt) > 0 && rng == null) {
+      sort_names = []
+      for s in a["sort"] { push(sort_names, s["col"]) }
+      add(a, a["sort"], f"{a['table']} is sorted by {join(sort_names, ', ')} for every run (sort step in the plan)")
+    }
+  }
+  return {"candidates": out, "notes": notes}
+}
+
+# ---- suggest -------------------------------------------------------------------------------------
+
+fn plab_first(rows) {
+  if len(rows) == 0 { return null }
+  r = rows[0]
+  return r[keys(r)[0]]
+}
+
+fn plab_check_sql(target, sql) {
+  sql = strip_semicolon(sql)
+  if blank(sql) { throw "nothing to analyze" }
+  ty = target["type"]
+  if !(ty in INSPECT_SQL_TYPES) { throw f"the index lab supports PostgreSQL, MySQL, SQLite and DuckDB, not {ty}" }
+  problem = guard_problem(target, sql)
+  if problem != null { throw "refused: " + problem }
+  if sql_words(sql_strip(sql))[0] == "explain" { throw "write the query without EXPLAIN; the index lab adds it" }
+  return sql
+}
+
+fn plab_existing(ctx, tables) {
+  out = {}
+  ty = ctx["target"]["type"]
+  for t in tables {
+    key = lower(t["table"])
+    if out[key] == null {
+      out[key] = []
+      rows = []
+      if ty == "postgres" {
+        rel = t["table"]
+        rel = quote_ident(ctx["target"], rel)
+        if !blank(t["schema"]) { rel = quote_ident(ctx["target"], t["schema"]) + "." + rel }
+        rows = inspect_section(ctx, "select c.relname as name, array_to_string(array(select a.attname from unnest(ix.indkey) with ordinality k(n, o) join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.n order by k.o), ',') as cols from pg_index ix join pg_class c on c.oid = ix.indexrelid where ix.indrelid = to_regclass(" + sql_literal(rel) + ")", "indexes", [])
+      } else if ty == "mysql" {
+        rows = inspect_section(ctx, "select index_name as name, group_concat(column_name order by seq_in_index separator ',') as cols from information_schema.statistics where table_schema = database() and table_name = " + sql_literal(t["table"]) + " group by index_name", "indexes", [])
+      } else if ty == "sqlite" {
+        rows = inspect_section(ctx, "select il.name as name, (select group_concat(ii.name, ',') from pragma_index_info(il.name) ii) as cols from pragma_index_list(" + sql_literal(t["table"]) + ") il", "indexes", [])
+      }
+      for r in rows {
+        if !blank(r["cols"]) { push(out[key], {"name": r["name"], "columns": split(str(r["cols"]), ",")}) }
+      }
+    }
+  }
+  return out
+}
+
+fn plab_explain_ctx(ctx, sql, analyze) {
+  ty = ctx["target"]["type"]
+  if ty == "postgres" {
+    o = "format json"
+    if analyze { o = "analyze, format json" }
+    v = plab_first(ctx_rows(ctx, "explain (" + o + ") " + sql))
+    if type(v) == "string" { v = json_parse(v) }
+    return v
+  }
+  if ty == "mysql" {
+    v = plab_first(ctx_rows(ctx, "explain format=json " + sql))
+    if type(v) == "string" { v = json_parse(v) }
+    return v
+  }
+  if ty == "sqlite" { return ctx_rows(ctx, "explain query plan " + sql) }
+  out = []
+  for r in ctx_rows(ctx, "explain " + sql) { push(out, str(r[keys(r)[len(keys(r)) - 1]])) }
+  return join(out, "\n")
+}
+
+fn plab_accesses_for(ty, sql, plan) {
+  if ty == "postgres" { return plab_pg_accesses(plan) }
+  if ty == "mysql" { return plab_mysql_accesses(sql, plan) }
+  if ty == "sqlite" { return plab_sqlite_accesses(sql, plan) }
+  return plab_duckdb_accesses(sql)
+}
+
+fn plab_plan_cost(ty, plan) {
+  if ty == "postgres" { return plab_pg_cost(plan) }
+  if ty == "mysql" && type(plan) == "dict" && type(plan["query_block"]) == "dict" && type(plan["query_block"]["cost_info"]) == "dict" {
+    return to_num(plan["query_block"]["cost_info"]["query_cost"])
+  }
+  return null
+}
+
+# opts: {analyze: run EXPLAIN ANALYZE (PostgreSQL, inside the read-only transaction)}
+fn plab_suggest(cfg, name, target, sql, opts=null) {
+  if opts == null { opts = {} }
+  sql = plab_check_sql(target, sql)
+  ty = target["type"]
+  ctx = inspect_open(cfg, name, target)
+  out = null
+  err = null
+  try {
+    plan = plab_explain_ctx(ctx, sql, opts["analyze"] == true && ty == "postgres")
+    accesses = plab_accesses_for(ty, sql, plan)
+    existing = plab_existing(ctx, accesses)
+    c = plab_candidates(target, accesses, existing)
+    notes = c["notes"]
+    if len(c["candidates"]) == 0 { push(notes, "no full scans with filters, join keys or sorts that an index would serve") }
+    if ty == "duckdb" { push(notes, "DuckDB scans columns fast; its ART indexes only pay off for selective point lookups") }
+    if ty == "postgres" && len(c["candidates"]) > 0 { push(notes, "on a busy table build it with CREATE INDEX CONCURRENTLY") }
+    out = {"type": ty, "sql": sql, "cost": plab_plan_cost(ty, plan), "accesses": accesses, "candidates": c["candidates"], "plan": plan, "notes": notes}
+  } catch e { err = e }
+  inspect_close(ctx)
+  if err != null { throw err }
+  return out
+}
+
+# ---- measure -------------------------------------------------------------------------------------
+
+fn plab_gain(before, after) {
+  if before == null || after == null || before <= 0 { return null }
+  return int((before - after) / before * 1000 + (before >= after ? 0.5 : -0.5)) / 10
+}
+
+fn plab_result(c, before, after, measured) {
+  return {"sql": c["sql"], "table": c["table"], "columns": c["columns"], "reason": c["reason"], "cost_before": before,
+    "cost_after": after, "gain_pct": plab_gain(before, after), "measured": measured}
+}
+
+# Milliseconds per run: runs the query in growing batches until a batch takes long enough to time
+# with a millisecond clock, then keeps the best of three batches.
+fn plab_time(c, sql) {
+  k = 1
+  d = 0
+  going = true
+  while going {
+    t = time_ms()
+    i = 0
+    while i < k {
+      conn_query(c, sql)
+      i = i + 1
+    }
+    d = time_ms() - t
+    if d >= 30 || k >= 256 { going = false } else { k = k * 4 }
+  }
+  best = d
+  r = 0
+  while r < 2 {
+    t = time_ms()
+    i = 0
+    while i < k {
+      conn_query(c, sql)
+      i = i + 1
+    }
+    d = time_ms() - t
+    if d < best { best = d }
+    r = r + 1
+  }
+  return best / k
+}
+
+fn plab_plan_lines(c, ty, sql) {
+  out = []
+  if ty == "sqlite" {
+    for r in conn_query(c, "explain query plan " + sql) { push(out, str(r["detail"])) }
+  }
+  return out
+}
+
+fn plab_measure_file(target, sql, cands, notes) {
+  ty = target["type"]
+  path = expand_home(target["path"])
+  c = conn_open(f"{ty}:{path}")
+  out = []
+  baseline = null
+  err = null
+  try {
+    conn_exec(c, "BEGIN")
+    baseline = {"ms": plab_time(c, sql), "plan": plab_plan_lines(c, ty, sql)}
+    conn_exec(c, "ROLLBACK")
+    for cand in cands {
+      conn_exec(c, "BEGIN")
+      res = null
+      try {
+        conn_exec(c, cand["sql"])
+        after = plab_time(c, sql)
+        res = plab_result(cand, baseline["ms"], after, "real")
+        res["plan_after"] = plab_plan_lines(c, ty, sql)
+      } catch e {
+        res = plab_result(cand, baseline["ms"], null, "estimate")
+        res["error"] = first_line(str(e))
+      }
+      conn_exec(c, "ROLLBACK")
+      push(out, res)
+    }
+  } catch e2 {
+    err = e2
+    try { conn_exec(c, "ROLLBACK") } catch e3 { }
+  }
+  try { conn_close(c) } catch e4 { }
+  if err != null { throw err }
+  push(notes, "timed on the local file; every index was created inside a transaction and rolled back")
+  return {"baseline": baseline, "candidates": out}
+}
+
+fn plab_measure_pg(cfg, name, target, sql, cands, notes) {
+  ctx = inspect_open(cfg, name, target)
+  out = []
+  baseline = null
+  err = null
+  try {
+    before = plab_pg_cost(plab_explain_ctx(ctx, sql, false))
+    baseline = {"cost": before}
+    hypo = len(inspect_section(ctx, "select 1 as ok from pg_extension where extname = 'hypopg'", "hypopg", notes)) > 0
+    if !hypo {
+      push(notes, "the hypopg extension is not installed, so candidates could not be tried; costs are the planner's current estimate (dbdoc never creates real indexes on a server)")
+      for cand in cands { push(out, plab_result(cand, before, null, "estimate")) }
+    } else {
+      for cand in cands {
+        res = null
+        try {
+          ctx_rows(ctx, "select hypopg_reset()")
+          ctx_rows(ctx, "select * from hypopg_create_index(" + sql_literal(cand["sql"]) + ")")
+          plan = plab_explain_ctx(ctx, sql, false)
+          res = plab_result(cand, before, plab_pg_cost(plan), "hypothetical")
+          used = false
+          for ix in plab_pg_index_names(plab_pg_relations_root(plan), []) { if index_of(ix, "<") == 0 { used = true } }
+          res["used"] = used
+        } catch e {
+          res = plab_result(cand, before, null, "estimate")
+          res["error"] = first_line(str(e))
+        }
+        push(out, res)
+      }
+      try { ctx_rows(ctx, "select hypopg_reset()") } catch e2 { }
+      push(notes, "costs are planner estimates with HypoPG hypothetical indexes (nothing was built)")
+    }
+  } catch e3 { err = e3 }
+  inspect_close(ctx)
+  if err != null { throw err }
+  return {"baseline": baseline, "candidates": out}
+}
+
+fn plab_pg_relations_root(plan) {
+  if type(plan) == "array" { plan = plan[0] }
+  if type(plan) == "dict" && plan["Plan"] != null { return plan["Plan"] }
+  return plan
+}
+
+# opts: {allow_local_index: time real indexes on a local SQLite/DuckDB file (rolled back),
+#        candidates: [{sql, reason, table, columns}] to try instead of plab_suggest's}
+fn plab_measure(cfg, name, target, sql, opts=null) {
+  if opts == null { opts = {} }
+  sql = plab_check_sql(target, sql)
+  ty = target["type"]
+  notes = []
+  cands = opts["candidates"]
+  cost = null
+  if cands == null {
+    s = plab_suggest(cfg, name, target, sql, {})
+    cands = s["candidates"]
+    cost = s["cost"]
+    for n in s["notes"] { push(notes, n) }
+  }
+  for c in cands {
+    if !starts_with(lower(trim(c["sql"])), "create index") && !starts_with(lower(trim(c["sql"])), "create unique index") { throw "only CREATE INDEX statements can be measured: " + c["sql"] }
+  }
+  if len(cands) == 0 { return {"type": ty, "baseline": null, "candidates": [], "notes": notes} }
+  if ty == "postgres" {
+    r = plab_measure_pg(cfg, name, target, sql, cands, notes)
+    return {"type": ty, "baseline": r["baseline"], "candidates": r["candidates"], "notes": notes}
+  }
+  if ty == "sqlite" || ty == "duckdb" {
+    local = !blank(target["path"]) && fileExists(expand_home(target["path"]))
+    if local && opts["allow_local_index"] == true {
+      r = plab_measure_file(target, sql, cands, notes)
+      return {"type": ty, "baseline": r["baseline"], "candidates": r["candidates"], "notes": notes}
+    }
+    if !local { push(notes, "not a local database file, so candidates were not timed") } else { push(notes, "set allow_local_index to time each candidate on the file (built in a transaction, then rolled back)") }
+  } else {
+    push(notes, f"{driver_info(ty)['label']} has no hypothetical indexes; costs are the planner's current estimate")
+  }
+  out = []
+  for c in cands { push(out, plab_result(c, cost, null, "estimate")) }
+  return {"type": ty, "baseline": cost == null ? null : {"cost": cost}, "candidates": out, "notes": notes}
+}
+
+# ---- root cause ----------------------------------------------------------------------------------
+
+PLAB_PG_ACTIVITY = "select pid, usename as user_name, application_name as app, state, wait_event_type, wait_event, extract(epoch from now() - xact_start) as xact_s, extract(epoch from now() - query_start) as query_s, extract(epoch from now() - state_change) as state_s, left(query, 300) as query from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state is not null and state <> 'idle' order by query_start nulls last limit 200"
+
+PLAB_PG_BLOCKING = "select w.pid as waiting_pid, w.usename as waiting_user, extract(epoch from now() - w.query_start) as waiting_s, left(w.query, 200) as waiting_query, (select string_agg(distinct l.mode || ' on ' || coalesce(l.relation::regclass::text, l.locktype), ', ') from pg_locks l where l.pid = w.pid and not l.granted) as wants, b.pid as blocking_pid, b.usename as blocking_user, b.state as blocking_state, extract(epoch from now() - b.xact_start) as blocking_xact_s, left(b.query, 200) as blocking_query from pg_stat_activity w cross join lateral unnest(pg_blocking_pids(w.pid)) as bp(pid) join pg_stat_activity b on b.pid = bp.pid where w.datname = current_database() limit 200"
+
+PLAB_PG_STATEMENTS_NEW = "select left(query, 500) as query, calls, total_exec_time as total_ms, mean_exec_time as mean_ms, rows from pg_stat_statements where dbid = (select oid from pg_database where datname = current_database()) order by total_exec_time desc limit 10"
+PLAB_PG_STATEMENTS_OLD = "select left(query, 500) as query, calls, total_time as total_ms, mean_time as mean_ms, rows from pg_stat_statements where dbid = (select oid from pg_database where datname = current_database()) order by total_time desc limit 10"
+PLAB_PG_STATEMENTS_SUM_NEW = "select sum(total_exec_time) as total_ms from pg_stat_statements where dbid = (select oid from pg_database where datname = current_database())"
+PLAB_PG_STATEMENTS_SUM_OLD = "select sum(total_time) as total_ms from pg_stat_statements where dbid = (select oid from pg_database where datname = current_database())"
+
+PLAB_PG_TABLES = "select schemaname as schema, relname as table, seq_scan, seq_tup_read, coalesce(idx_scan, 0) as idx_scan, n_live_tup as rows, n_dead_tup as dead_rows, coalesce(last_autovacuum, last_vacuum)::text as last_vacuum, pg_total_relation_size(relid) as bytes from pg_stat_user_tables order by seq_tup_read desc limit 50"
+
+PLAB_PG_CACHE = "select blks_hit as hit, blks_read as read from pg_stat_database where datname = current_database()"
+
+PLAB_PG_CONNECTIONS = "select (select count(*) from pg_stat_activity) as used, (select setting::int from pg_settings where name = 'max_connections') as max, (select setting::int from pg_settings where name = 'superuser_reserved_connections') as reserved"
+
+PLAB_MY_ACTIVITY = "select p.id as pid, p.user as user_name, p.host as app, case when t.trx_id is not null and p.command = 'Sleep' then 'idle in transaction' when p.command = 'Sleep' then 'idle' else 'active' end as state, p.state as wait_event, p.time as query_s, p.time as state_s, timestampdiff(second, t.trx_started, now()) as xact_s, left(p.info, 300) as query from information_schema.processlist p left join information_schema.innodb_trx t on t.trx_mysql_thread_id = p.id where p.id <> connection_id() and (p.command <> 'Sleep' or t.trx_id is not null) limit 200"
+
+PLAB_MY_BLOCKING = "select waiting_pid, wait_age_secs as waiting_s, left(waiting_query, 200) as waiting_query, locked_table as wants, blocking_pid, left(blocking_query, 200) as blocking_query from sys.innodb_lock_waits limit 200"
+
+PLAB_MY_STATEMENTS = "select left(digest_text, 500) as query, count_star as calls, sum_timer_wait / 1000000000 as total_ms, avg_timer_wait / 1000000000 as mean_ms, sum_rows_sent as rows from performance_schema.events_statements_summary_by_digest where schema_name = database() order by sum_timer_wait desc limit 10"
+PLAB_MY_STATEMENTS_SUM = "select sum(sum_timer_wait) / 1000000000 as total_ms from performance_schema.events_statements_summary_by_digest where schema_name = database()"
+
+PLAB_MY_TABLES = "select s.object_schema as `schema`, s.object_name as `table`, s.rows_full_scanned as seq_tup_read, t.table_rows as `rows` from sys.schema_tables_with_full_table_scans s left join information_schema.tables t on t.table_schema = s.object_schema and t.table_name = s.object_name where s.object_schema = database() limit 50"
+
+PLAB_MY_STATUS = "select variable_name as name, variable_value as value from performance_schema.global_status where variable_name in ('Threads_connected', 'Innodb_buffer_pool_read_requests', 'Innodb_buffer_pool_reads')"
+
+fn plab_num_rows(rows, fields) {
+  for r in rows {
+    for f in fields { r[f] = to_num(r[f]) }
+  }
+  return rows
+}
+
+# Index columns for busy tables, read from the WHERE clauses of the top statements.
+fn plab_statement_columns(statements) {
+  out = {}
+  for s in statements {
+    if !blank(s["query"]) {
+      acc = null
+      try { acc = plab_list(plab_sql_accesses(s["query"])) } catch e { acc = [] }
+      for a in acc {
+        if a["table"] != null {
+          key = lower(a["table"])
+          cols = []
+          for c in a["eq"] { plab_add_col(cols, lower(c)) }
+          if len(a["range"]) > 0 { plab_add_col(cols, lower(a["range"][0])) }
+          if len(cols) == 0 { for c in a["join"] { plab_add_col(cols, lower(c)) } }
+          if len(cols) > 0 && out[key] == null { out[key] = cols }
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn plab_diag_pg(ctx, facts, notes) {
+  facts["activity"] = plab_num_rows(inspect_section(ctx, PLAB_PG_ACTIVITY, "sessions", notes), ["xact_s", "query_s", "state_s"])
+  facts["blocking"] = plab_num_rows(inspect_section(ctx, PLAB_PG_BLOCKING, "locks", notes), ["waiting_s", "blocking_xact_s"])
+  if len(inspect_section(ctx, "select 1 as ok from pg_extension where extname = 'pg_stat_statements'", "pg_stat_statements", notes)) > 0 {
+    st = null
+    total = null
+    try {
+      st = ctx_rows(ctx, PLAB_PG_STATEMENTS_NEW)
+      total = ctx_rows(ctx, PLAB_PG_STATEMENTS_SUM_NEW)
+    } catch e {
+      st = inspect_section(ctx, PLAB_PG_STATEMENTS_OLD, "pg_stat_statements", notes)
+      total = inspect_section(ctx, PLAB_PG_STATEMENTS_SUM_OLD, "pg_stat_statements", notes)
+    }
+    facts["statements"] = plab_num_rows(st, ["calls", "total_ms", "mean_ms", "rows"])
+    if len(total) > 0 { facts["statements_total_ms"] = to_num(total[0]["total_ms"]) }
+  } else {
+    push(notes, "pg_stat_statements is not installed: no per-query totals")
+  }
+  facts["tables"] = plab_num_rows(inspect_section(ctx, PLAB_PG_TABLES, "table stats", notes), ["seq_scan", "seq_tup_read", "idx_scan", "rows", "dead_rows", "bytes"])
+  c = inspect_section(ctx, PLAB_PG_CACHE, "cache", notes)
+  if len(c) > 0 { facts["cache"] = {"hit": to_num(c[0]["hit"]), "read": to_num(c[0]["read"])} }
+  k = inspect_section(ctx, PLAB_PG_CONNECTIONS, "connections", notes)
+  if len(k) > 0 { facts["connections"] = {"used": to_num(k[0]["used"]), "max": to_num(k[0]["max"]), "reserved": to_num(k[0]["reserved"])} }
+}
+
+fn plab_diag_mysql(ctx, facts, notes) {
+  facts["activity"] = plab_num_rows(inspect_section(ctx, PLAB_MY_ACTIVITY, "sessions", notes), ["xact_s", "query_s", "state_s"])
+  facts["blocking"] = plab_num_rows(inspect_section(ctx, PLAB_MY_BLOCKING, "locks (sys.innodb_lock_waits)", notes), ["waiting_s"])
+  facts["statements"] = plab_num_rows(inspect_section(ctx, PLAB_MY_STATEMENTS, "statement digests", notes), ["calls", "total_ms", "mean_ms", "rows"])
+  t = inspect_section(ctx, PLAB_MY_STATEMENTS_SUM, "statement digests", notes)
+  if len(t) > 0 { facts["statements_total_ms"] = to_num(t[0]["total_ms"]) }
+  # MySQL only counts rows read by full scans; treat every one as sequential.
+  tables = plab_num_rows(inspect_section(ctx, PLAB_MY_TABLES, "full table scans", notes), ["seq_tup_read", "rows"])
+  for r in tables {
+    r["seq_scan"] = PLAB_LIMITS["seq_min_scans"]
+    if r["rows"] != null && r["rows"] > 0 { r["seq_scan"] = int(r["seq_tup_read"] / r["rows"]) }
+    r["idx_scan"] = null
+  }
+  facts["tables"] = tables
+  st = {}
+  for r in inspect_section(ctx, PLAB_MY_STATUS, "status", notes) { st[lower(r["name"])] = to_num(r["value"]) }
+  req = st["innodb_buffer_pool_read_requests"]
+  rd = st["innodb_buffer_pool_reads"]
+  if req != null && rd != null { facts["cache"] = {"hit": req - rd, "read": rd} }
+  mx = inspect_section(ctx, "select @@max_connections as max", "connections", notes)
+  if len(mx) > 0 && st["threads_connected"] != null { facts["connections"] = {"used": st["threads_connected"], "max": to_num(mx[0]["max"]), "reserved": 0} }
+}
+
+# opts: {cloudwatch_minutes: also read CloudWatch (AWS targets with a profile)}
+fn plab_diagnose(cfg, name, target, opts=null) {
+  if opts == null { opts = {} }
+  ty = target["type"]
+  if ty != "postgres" && ty != "mysql" { throw "root-cause diagnosis supports PostgreSQL and MySQL" }
+  started = time_ms()
+  notes = []
+  facts = {"type": ty, "activity": [], "blocking": [], "statements": [], "statements_total_ms": null, "tables": [], "cache": null, "connections": null}
+  ctx = inspect_open(cfg, name, target)
+  err = null
+  try {
+    if ty == "postgres" { plab_diag_pg(ctx, facts, notes) } else { plab_diag_mysql(ctx, facts, notes) }
+  } catch e { err = e }
+  inspect_close(ctx)
+  if err != null { throw err }
+  cols = plab_statement_columns(facts["statements"])
+  for t in facts["tables"] {
+    s = cols[lower(str(t["table"]))]
+    if s != null { t["suggest"] = s }
+  }
+  if opts["cloudwatch_minutes"] != null && !blank(aws_profile_for(cfg, target)) {
+    try { facts["cloudwatch"] = plab_cloudwatch(cfg, target, opts["cloudwatch_minutes"]) } catch e2 { push(notes, "CloudWatch: " + first_line(str(e2))) }
+  }
+  return {"type": ty, "facts": facts, "findings": plab_findings(facts), "notes": notes, "ms": time_ms() - started}
+}
+
+# ---- findings ------------------------------------------------------------------------------------
+
+fn plab_dur(s) {
+  if s == null { return "?" }
+  if s < 120 { return str(int(s + 0.5)) + "s" }
+  if s < 7200 { return str(int(s / 60 + 0.5)) + "m" }
+  if s < 172800 { return str(int(s / 360 + 0.5) / 10) + "h" }
+  return str(int(s / 86400 + 0.5)) + "d"
+}
+
+fn plab_pct(part, whole) {
+  if whole == null || whole <= 0 || part == null { return null }
+  return int(part / whole * 1000 + 0.5) / 10
+}
+
+fn plab_short(q, n) {
+  if q == null { return "" }
+  s = trim(replace(replace(replace(str(q), "\r", " "), "\n", " "), "\t", " "))
+  while index_of(s, "  ") >= 0 { s = replace(s, "  ", " ") }
+  if len(s) > n { s = slice(s, 0, n - 3) + "..." }
+  return s
+}
+
+fn plab_bonus(x, full) {
+  if x == null || full == null || full <= 0 { return 0 }
+  b = int(x / full * 29)
+  if b > 29 { b = 29 }
+  if b < 0 { b = 0 }
+  return b
+}
+
+fn plab_finding(sev, bonus, area, text, evidence) {
+  return {"severity": sev, "score": PLAB_SEV[sev] + bonus, "area": area, "text": text, "evidence": evidence}
+}
+
+fn plab_limit(facts, key) {
+  t = facts["thresholds"]
+  if type(t) == "dict" && t[key] != null { return t[key] }
+  return PLAB_LIMITS[key]
+}
+
+fn plab_blocking_findings(facts, out) {
+  rows = facts["blocking"]
+  if type(rows) != "array" || len(rows) == 0 { return [] }
+  waiters = {}
+  waiting = {}
+  info = {}
+  for r in rows {
+    b = str(r["blocking_pid"])
+    w = str(r["waiting_pid"])
+    if waiters[b] == null { waiters[b] = [] }
+    if !(w in waiters[b]) { push(waiters[b], w) }
+    waiting[w] = r
+    if info[b] == null { info[b] = r }
+  }
+  roots = []
+  for b in keys(waiters) { if waiting[b] == null { push(roots, b) } }
+  if len(roots) == 0 {
+    push(out, plab_finding("high", 10, "locks", f"{len(rows)} sessions wait on each other in a lock cycle (PostgreSQL resolves real deadlocks; check long transactions)", {"blocking": rows}))
+    return []
+  }
+  for root in roots {
+    seen = {}
+    queue = [root]
+    victims = []
+    longest = 0
+    while len(queue) > 0 {
+      cur = queue[0]
+      queue = slice(queue, 1, len(queue))
+      ws = waiters[cur]
+      if ws != null {
+        for w in ws {
+          if !seen[w] {
+            seen[w] = true
+            push(victims, w)
+            push(queue, w)
+            ws_s = to_num(waiting[w]["waiting_s"])
+            if ws_s != null && ws_s > longest { longest = ws_s }
+          }
+        }
+      }
+    }
+    r = info[root]
+    who = str(r["blocking_user"])
+    if blank(r["blocking_user"]) { who = "?" }
+    state = r["blocking_state"]
+    desc = f"pid {root} ({who}"
+    if !blank(state) { desc = desc + ", " + state }
+    if r["blocking_xact_s"] != null { desc = desc + f", transaction open {plab_dur(r['blocking_xact_s'])}" }
+    desc = desc + ")"
+    sev = "high"
+    if longest >= 60 || len(victims) >= 3 { sev = "critical" }
+    wants = waiting[victims[0]]["wants"]
+    tail = ""
+    if !blank(wants) { tail = f"; they wait for {wants}" }
+    push(out, plab_finding(sev, plab_bonus(len(victims), 10), "locks",
+      f"{desc} blocks {len(victims)} session(s), longest wait {plab_dur(longest)}{tail}: {plab_short(r['blocking_query'], 120)}",
+      {"root_pid": root, "waiting_pids": victims, "longest_wait_s": longest, "blocking_query": r["blocking_query"]}))
+  }
+  return roots
+}
+
+fn plab_findings(facts) {
+  out = []
+  roots = plab_blocking_findings(facts, out)
+  long_s = plab_limit(facts, "long_query_s")
+  idle_s = plab_limit(facts, "idle_tx_s")
+  acts = facts["activity"]
+  if acts == null { acts = [] }
+  for a in acts {
+    pid = str(a["pid"])
+    st = str(a["state"])
+    if !(pid in roots) {
+      if starts_with(st, "idle in transaction") && a["state_s"] != null && a["state_s"] >= idle_s {
+        sev = a["state_s"] >= 600 ? "high" : "medium"
+        push(out, plab_finding(sev, plab_bonus(a["state_s"], 3600), "sessions",
+          f"pid {pid} ({a['user_name']}) is idle in transaction for {plab_dur(a['state_s'])} - it holds locks and blocks vacuum; last query: {plab_short(a['query'], 100)}",
+          {"pid": a["pid"], "state_s": a["state_s"], "xact_s": a["xact_s"], "query": a["query"]}))
+      } else if st == "active" && a["wait_event_type"] != "Lock" && a["query_s"] != null && a["query_s"] >= long_s {
+        sev = a["query_s"] >= 600 ? "high" : "medium"
+        push(out, plab_finding(sev, plab_bonus(a["query_s"], 3600), "sessions",
+          f"pid {pid} ({a['user_name']}) has been running one query for {plab_dur(a['query_s'])}: {plab_short(a['query'], 100)}",
+          {"pid": a["pid"], "query_s": a["query_s"], "query": a["query"]}))
+      }
+    }
+  }
+  k = facts["connections"]
+  if type(k) == "dict" && k["max"] != null && k["used"] != null {
+    usable = k["max"] - (k["reserved"] == null ? 0 : k["reserved"])
+    p = plab_pct(k["used"], usable)
+    if p != null && p >= 60 {
+      sev = p >= 90 ? "critical" : (p >= 75 ? "high" : "medium")
+      push(out, plab_finding(sev, plab_bonus(p - 60, 40), "connections",
+        f"connections at {p}% of the limit ({int(k['used'])} of {int(usable)}) - use a pooler or close idle clients", k))
+    }
+  }
+  c = facts["cache"]
+  if type(c) == "dict" && c["hit"] != null && c["read"] != null && c["hit"] + c["read"] >= plab_limit(facts, "cache_min_blocks") {
+    r = plab_pct(c["hit"], c["hit"] + c["read"])
+    if r < 99 {
+      sev = r < 90 ? "high" : "medium"
+      push(out, plab_finding(sev, plab_bonus(99 - r, 20), "memory",
+        f"cache hit ratio {r}% - the working set does not fit in memory (shared buffers / buffer pool); many reads go to disk", c))
+    }
+  }
+  sts = facts["statements"] == null ? [] : facts["statements"]
+  total = facts["statements_total_ms"]
+  if total == null {
+    total = 0
+    for s in sts { if s["total_ms"] != null { total = total + s["total_ms"] } }
+  }
+  for s in sts {
+    share = plab_pct(s["total_ms"], total)
+    sev = null
+    if share != null && share >= 30 { sev = "high" } else if share != null && share >= 10 { sev = "medium" }
+    if s["mean_ms"] != null && s["mean_ms"] >= 1000 && sev == null { sev = "medium" }
+    if sev != null {
+      mean = s["mean_ms"] == null ? "?" : (s["mean_ms"] >= 1000 ? str(int(s["mean_ms"] / 100 + 0.5) / 10) + " s" : str(int(s["mean_ms"] + 0.5)) + " ms")
+      push(out, plab_finding(sev, plab_bonus(share, 100), "queries",
+        f"one query takes {share == null ? '?' : share}% of database time ({plab_human(s['calls'])} calls, mean {mean}): {plab_short(s['query'], 120)}", s))
+    }
+  }
+  min_rows = plab_limit(facts, "seq_rows")
+  min_pct = plab_limit(facts, "seq_pct")
+  min_scans = plab_limit(facts, "seq_min_scans")
+  tabs = facts["tables"]
+  if tabs == null { tabs = [] }
+  for t in tabs {
+    rows = t["rows"]
+    seq = t["seq_scan"]
+    idx = t["idx_scan"] == null ? 0 : t["idx_scan"]
+    if rows != null && seq != null && rows >= min_rows && seq >= min_scans {
+      p = plab_pct(seq, seq + idx)
+      if p >= min_pct {
+        sev = (rows >= 1000000 && p >= 90) ? "high" : "medium"
+        tail = " - check which queries filter it (no index is used)"
+        if type(t["suggest"]) == "array" && len(t["suggest"]) > 0 { tail = f" - index on ({join(t['suggest'], ', ')}) suggested" }
+        push(out, plab_finding(sev, plab_bonus(rows, 10000000), "tables",
+          f"{t['table']}: {int(p + 0.5)}% sequential scans on {plab_human(rows)} rows{tail}", t))
+      }
+    }
+    dead = t["dead_rows"]
+    if dead != null && rows != null && dead >= plab_limit(facts, "dead_rows") {
+      dp = plab_pct(dead, dead + rows)
+      if dp >= plab_limit(facts, "dead_pct") {
+        sev = dp >= 50 ? "high" : "medium"
+        last = blank(t["last_vacuum"]) ? "never vacuumed" : "last vacuum " + str(t["last_vacuum"])
+        push(out, plab_finding(sev, plab_bonus(dp, 100), "bloat",
+          f"{t['table']}: {int(dp + 0.5)}% dead rows ({plab_human(dead)}), {last} - run VACUUM or tune autovacuum for it", t))
+      }
+    }
+  }
+  cw = facts["cloudwatch"]
+  if type(cw) == "dict" && type(cw["metrics"]) == "dict" {
+    cpu = cw["metrics"]["CPUUtilization"]
+    if type(cpu) == "dict" && cpu["avg"] != null {
+      if cpu["avg"] >= plab_limit(facts, "cpu_pct") {
+        push(out, plab_finding("high", plab_bonus(cpu["avg"] - 80, 20), "cpu", f"CPU averaged {int(cpu['avg'] + 0.5)}% over {cw['minutes']} min (peak {int(cpu['max'] + 0.5)}%)", cpu))
+      } else if cpu["max"] != null && cpu["max"] >= 95 {
+        push(out, plab_finding("medium", 0, "cpu", f"CPU peaked at {int(cpu['max'] + 0.5)}% in the last {cw['minutes']} min (average {int(cpu['avg'] + 0.5)}%)", cpu))
+      }
+    }
+    mem = cw["metrics"]["FreeableMemory"]
+    if type(mem) == "dict" && mem["min"] != null && mem["min"] < 268435456 {
+      push(out, plab_finding("medium", 0, "memory", f"freeable memory dropped to {int(mem['min'] / 1048576)} MB in the last {cw['minutes']} min", mem))
+    }
+  }
+  i = 0
+  for f in out {
+    f["rank"] = -f["score"] * 10000 + i
+    i = i + 1
+  }
+  ranked = []
+  for f in sort_by(out, "rank") {
+    push(ranked, {"severity": f["severity"], "score": f["score"], "area": f["area"], "text": f["text"], "evidence": f["evidence"]})
+  }
+  return ranked
+}
+
+# ---- CloudWatch (RDS / Aurora) -------------------------------------------------------------------
+
+# The CloudWatch dimension of an RDS target: rds_instance / rds_cluster in the target, else read
+# from an RDS endpoint name (<id>.<hash>.<region>.rds.amazonaws.com, <id>.cluster-[ro-]<hash>...).
+fn plab_cw_dimension(target) {
+  if !blank(target["rds_instance"]) { return {"name": "DBInstanceIdentifier", "value": target["rds_instance"]} }
+  if !blank(target["rds_cluster"]) { return {"name": "DBClusterIdentifier", "value": target["rds_cluster"]} }
+  host = lower(str(target["host"]))
+  if index_of(host, ".rds.amazonaws.com") < 0 { return null }
+  parts = split(host, ".")
+  if len(parts) < 5 { return null }
+  if starts_with(parts[1], "cluster-") { return {"name": "DBClusterIdentifier", "value": parts[0]} }
+  if starts_with(parts[1], "proxy-") { return null }
+  return {"name": "DBInstanceIdentifier", "value": parts[0]}
+}
+
+# One get-metric-statistics response -> {metric, unit, points: [{ts, avg, max, min}], latest, avg, max, min}.
+fn plab_cw_parse(metric, res) {
+  pts = []
+  unit = null
+  dps = []
+  if type(res) == "dict" && type(res["Datapoints"]) == "array" { dps = res["Datapoints"] }
+  for d in dps {
+    push(pts, {"ts": d["Timestamp"], "avg": to_num(d["Average"]), "max": to_num(d["Maximum"]), "min": to_num(d["Minimum"])})
+    if unit == null { unit = d["Unit"] }
+  }
+  pts = sort_by(pts, "ts")
+  out = {"metric": metric, "unit": unit, "points": pts, "latest": null, "avg": null, "max": null, "min": null}
+  if len(pts) == 0 { return out }
+  out["latest"] = pts[len(pts) - 1]["avg"]
+  sum = 0
+  n = 0
+  for p in pts {
+    if p["avg"] != null {
+      sum = sum + p["avg"]
+      n = n + 1
+    }
+    if p["max"] != null && (out["max"] == null || p["max"] > out["max"]) { out["max"] = p["max"] }
+    if p["min"] != null && (out["min"] == null || p["min"] < out["min"]) { out["min"] = p["min"] }
+  }
+  if n > 0 { out["avg"] = sum / n }
+  return out
+}
+
+fn plab_cw_period(minutes) {
+  p = int((minutes + 59) / 60) * 60
+  if p < 60 { p = 60 }
+  return p
+}
+
+# `run(args)` calls the AWS CLI (aws_run by default) and returns its parsed JSON.
+fn plab_cloudwatch(cfg, target, minutes, run=null) {
+  if minutes == null || minutes < 5 { minutes = 60 }
+  if minutes > 10080 { minutes = 10080 }
+  if blank(aws_profile_for(cfg, target)) { throw "CloudWatch needs aws_profile on the target (or in the aws section)" }
+  dim = plab_cw_dimension(target)
+  if dim == null { throw "not an RDS / Aurora endpoint; set rds_instance or rds_cluster on the target" }
+  if run == null { run = fn(args) { return aws_run(cfg, target, args, 30000) } }
+  now = int(time_ms() / 1000)
+  start = now - minutes * 60
+  period = plab_cw_period(minutes)
+  metrics = {}
+  notes = []
+  for m in PLAB_CW_METRICS {
+    args = ["cloudwatch", "get-metric-statistics", "--namespace", "AWS/RDS", "--metric-name", m,
+      "--dimensions", "Name=" + dim["name"] + ",Value=" + dim["value"], "--start-time", str(start), "--end-time", str(now),
+      "--period", str(period), "--statistics", "Average", "Maximum", "Minimum"]
+    try { metrics[m] = plab_cw_parse(m, run(args)) } catch e { push(notes, m + ": " + first_line(str(e))) }
+  }
+  return {"dimension": dim, "minutes": minutes, "period": period, "metrics": metrics, "notes": notes}
+}

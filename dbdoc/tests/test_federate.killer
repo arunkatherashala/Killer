@@ -1,0 +1,115 @@
+import "../lib/federate.killer"
+
+fn fed_fixture(tag, stmts) {
+  base = env_get("TEMP")
+  if base == null { base = "." }
+  p = pathJoin(base, "dbdoc-test-fed-" + tag + "-" + str(time_ms()) + ".db")
+  c = conn_open("sqlite:" + p)
+  for s in stmts { conn_exec(c, s) }
+  conn_close(c)
+  return p
+}
+
+fn fed_cfg() {
+  crm = fed_fixture("crm", ["create table customers (id integer primary key, name text, city text)",
+    "insert into customers values (1, 'Ann', 'Springfield'), (2, 'Bob', 'Shelbyville'), (3, 'Cy', 'Springfield')"])
+  shop = fed_fixture("shop", ["create table orders (id integer primary key, customer_id integer, total real)",
+    "insert into orders values (10, 1, 5.5), (11, 1, 4.5), (12, 2, 20), (13, 9, 1)"])
+  pq = pathJoin(env_get("TEMP"), "dbdoc-test-fed-regions-" + str(time_ms()) + ".parquet")
+  parquet_write(pq, [{"city": "Springfield", "region": "North"}, {"city": "Shelbyville", "region": "South"}])
+  return {"targets": {"crm": {"type": "sqlite", "path": crm}, "shop": {"type": "sqlite", "path": shop},
+    "files": {"type": "duckdb", "views": {"regions": pq}}}}
+}
+
+test "fed_parse rewrites @ references and skips strings and operators" {
+  p = fed_parse("select * from @crm.customers c join @shop.main.orders o on o.customer_id = c.id where c.name <> '@x.y' and tags @> '{}'")
+  assert_eq(len(p["sources"]), 2)
+  assert_eq(p["sources"][0]["target"], "crm")
+  assert_eq(p["sources"][1]["table"], ["main", "orders"])
+  assert(index_of(p["sql"], "from \"customers\" c join \"orders\" o") >= 0)
+  assert(index_of(p["sql"], "'@x.y'") >= 0)
+  assert(index_of(p["sql"], "tags @> '{}'") >= 0)
+  q = fed_parse("select * from @my-db:(db.users.find({\"a\": \"(\"})) u, @my-db.\"odd name\" x", ["users"])
+  assert_eq(q["sources"][0]["query"], "db.users.find({\"a\": \"(\"})")
+  assert_eq(q["sources"][0]["alias"], "my_db_q")
+  assert_eq(q["sources"][1]["table"], ["odd name"])
+  assert_eq(q["sources"][1]["alias"], "odd_name")
+  r = fed_parse("select * from @a.users join @b.users using (id)", ["users"])
+  assert_eq(r["sources"][0]["alias"], "users_2")
+  assert_eq(r["sources"][1]["alias"], "users_3")
+  err = null
+  try { fed_parse("select @crm") } catch e { err = str(e) }
+  assert(err != null)
+}
+
+test "fed_run joins two sqlite files and a parquet view in one query" {
+  cfg = fed_cfg()
+  r = fed_run(cfg, null, "select c.name, r.region, sum(o.total) as spent from @crm.customers c join @shop.orders o on o.customer_id = c.id join @files.regions r on r.city = c.city group by 1, 2 order by 1", 100, 60)
+  assert_eq(r["columns"], ["name", "region", "spent"])
+  assert_eq(r["total"], 2)
+  assert_eq(r["rows"][0]["name"], "Ann")
+  assert_eq(r["rows"][0]["region"], "North")
+  assert_eq(r["rows"][0]["spent"], 10)
+  assert_eq(r["rows"][1]["spent"], 20)
+  assert_eq(len(r["sources"]), 3)
+  assert_eq(r["sources"][1]["rows"], 4)
+  assert_eq(r["sources"][1]["truncated"], false)
+  assert_eq(r["notes"], [])
+}
+
+test "explicit sources, mock rows, truncation note and duplicate columns" {
+  cfg = fed_cfg()
+  src = [{"alias": "big", "target": "shop", "query": "select * from orders order by id", "max_rows": 2},
+    {"alias": "extra", "rows": [{"customer_id": 1, "vip": true}, {"customer_id": 2, "vip": false}]}]
+  r = fed_run(cfg, src, "select b.id, e.vip, c.id from big b join extra e using (customer_id) join @crm.customers c on c.id = b.customer_id order by 1", 1, 60)
+  assert_eq(r["sources"][0]["truncated"], true)
+  assert_eq(r["sources"][0]["rows"], 2)
+  assert_eq(r["total"], 2)
+  assert_eq(len(r["rows"]), 1)
+  assert_eq(r["columns"], ["id", "vip", "id_2"])
+  assert_eq(r["rows"][0]["vip"], true)
+  assert_eq(r["rows"][0]["id_2"], 1)
+  joined = join(r["notes"], "\n")
+  assert(index_of(joined, "big: only the first 2 rows") >= 0)
+  assert(index_of(joined, "duplicate output column") >= 0)
+}
+
+test "nested values load as JSON text and mixed types widen" {
+  rows = [{"_id": 1, "doc": {"k": "v", "n": [1, 2]}, "score": 1}, {"_id": 2, "doc": [3], "score": 2.5, "late": "x"}]
+  r = fed_run({}, [{"alias": "m", "rows": rows}], "select _id, doc ->> '$.k' as k, score, late from m order by _id", 10, 60)
+  assert_eq(r["rows"][0]["k"], "v")
+  assert_eq(r["rows"][1]["score"], 2.5)
+  assert_eq(r["rows"][0]["late"], null)
+  assert(index_of(join(r["notes"], " "), "doc hold JSON text") >= 0)
+  c = conn_open("duckdb:")
+  info = fed_load(c, "t", null, rows)
+  conn_close(c)
+  assert_eq(info["columns"], [{"name": "_id", "type": "BIGINT"}, {"name": "doc", "type": "VARCHAR"}, {"name": "score", "type": "DOUBLE"}, {"name": "late", "type": "VARCHAR"}])
+  assert_eq(info["json"], ["doc"])
+  c = conn_open("duckdb:")
+  info = fed_load(c, "mix", ["a", "b", "never"], [{"a": 1, "b": true}, {"a": "x", "b": false}])
+  got = conn_query(c, "select a, b, never from mix order by a")
+  empty = fed_load(c, "nothing", ["id"], [])
+  n = conn_query(c, "select count(*) as n from nothing")[0]["n"]
+  conn_close(c)
+  assert_eq(info["columns"], [{"name": "a", "type": "VARCHAR"}, {"name": "b", "type": "BOOLEAN"}, {"name": "never", "type": "VARCHAR"}])
+  assert_eq(got[0]["a"], "1")
+  assert_eq(got[1]["b"], false)
+  assert_eq(got[0]["never"], null)
+  assert_eq(n, 0)
+}
+
+test "the final SQL must be read-only" {
+  cfg = fed_cfg()
+  for sql in ["delete from @crm.customers", "select * from @crm.customers; drop table x", "create table z as select * from @crm.customers", "select * into z from @crm.customers"] {
+    err = null
+    try { fed_run(cfg, null, sql, 10, 60) } catch e { err = str(e) }
+    assert(err != null && index_of(err, "refused") >= 0)
+  }
+  err = null
+  try { fed_run(cfg, [{"alias": "x", "target": "crm", "query": "delete from customers"}], "select * from x", 10, 60) } catch e { err = str(e) }
+  assert(err != null && index_of(err, "refused") >= 0)
+  err = null
+  try { fed_run(cfg, null, "select 1", 10, 60) } catch e { err = str(e) }
+  assert(index_of(err, "no sources") >= 0)
+}

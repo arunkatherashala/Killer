@@ -5,6 +5,12 @@ import "lib/ui.killer"
 import "lib/init.killer"
 import "lib/write.killer"
 import "lib/schema.killer"
+import "lib/copilot.killer"
+import "lib/federate.killer"
+import "lib/blast.killer"
+import "lib/perflab.killer"
+import "lib/pii.killer"
+import "lib/replay.killer"
 
 USAGE = "dbdoc " + DBDOC_VERSION + """ - database connections without the runbook
 
@@ -36,19 +42,37 @@ Commands:
                                 target, compares its last snapshot with now. --sql prints the statements
                                 that make a match b. Exits 1 when they differ (for CI drift checks)
   ui [--port N] [--no-open]     open the web page: targets, tables, queries, export, doctor
+  ask <target> <question>       ask the AI assistant (config "ai" section); it sees only the schema and
+      [--write] [--execute]      answers with a query checked against it. --execute runs a read-only answer
+      [--explain] [--error TEXT] --explain: <question> is a query to explain and speed up;
+                                --error TEXT: <question> is a failing query, get it fixed
+  fed <sql>                     one read-only SQL across targets: FROM @crm.customers c JOIN @shop.orders o
+                                ON ...; each @target.table (or @target:(native query)) is fetched
+                                read-only and joined locally in DuckDB. [--out FILE] [--max-rows N]
+  blast <target> <sql>          before a write: rows hit, FK cascades, dependent views, locks and risk;
+        [--out rollback.sql]      --out saves a script that undoes it (before-images of the rows)
+  indexlab <target> <sql>       suggest indexes from the query plan; --measure proves the gain
+        [--measure] [--analyze]    (postgres: hypothetical indexes via hypopg; local sqlite/duckdb files:
+        [--allow-local-index]      real timing inside a rolled-back transaction with --allow-local-index)
+  diagnose <target>             one-click root cause: blocking chains, long/idle transactions, top
+        [--cloudwatch MINUTES]     queries, missing indexes, dead rows, cache, connections (+ RDS metrics)
+  pii <target>                  PII radar: sample each table and find SSNs, cards, emails, phones, ...
+                                (only masked values are shown)
+  replay <target>               replay the read queries from the activity log on a target and compare
+        [--from T] [--days N]      timings (p50/p95, regressions); --from picks queries recorded on T
   version                       print the version
 
 Config lookup: --config, $DBDOC_CONFIG, ./dbdoc.json, ~/.dbdoc/config.json
 (a sibling *.local.json is merged on top for personal settings)."""
 
 fn parse_args(argv) {
-  opts = {"config": null, "format": "table", "max_rows": 500, "timeout": 300, "gui": false, "all": false, "file": null, "out": null, "port": 0, "open": true, "scan": false, "dry_run": false, "profile": null, "context": null, "commit": false, "confirm": null, "sql": false}
+  opts = {"config": null, "format": "table", "max_rows": 500, "timeout": 300, "gui": false, "all": false, "file": null, "out": null, "port": 0, "open": true, "scan": false, "dry_run": false, "profile": null, "context": null, "commit": false, "confirm": null, "sql": false, "write": false, "run": false, "explain": false, "error": null, "measure": false, "analyze": false, "allow_local_index": false, "cloudwatch": null, "from": null, "days": 7}
   pos = []
   i = 0
   n = len(argv)
   while i < n {
     a = argv[i]
-    takes = ["--config", "--max-rows", "--timeout", "--file", "--out", "--port", "--profile", "--context", "--confirm"]
+    takes = ["--config", "--max-rows", "--timeout", "--file", "--out", "--port", "--profile", "--context", "--confirm", "--error", "--cloudwatch", "--from", "--days"]
     if a in takes {
       if i + 1 >= n { throw a + " needs a value" }
       v = argv[i + 1]
@@ -60,6 +84,20 @@ fn parse_args(argv) {
       if a == "--profile" { opts["profile"] = v }
       if a == "--context" { opts["context"] = v }
       if a == "--confirm" { opts["confirm"] = v }
+      if a == "--error" { opts["error"] = v }
+      if a == "--from" { opts["from"] = v }
+      if a == "--days" {
+        dn = null
+        try { dn = int(v) } catch e { dn = null }
+        if dn == null || dn < 1 { throw "--days needs a positive number" }
+        opts["days"] = dn
+      }
+      if a == "--cloudwatch" {
+        cw = null
+        try { cw = int(v) } catch e { cw = null }
+        if cw == null || cw < 1 { throw "--cloudwatch needs a number of minutes" }
+        opts["cloudwatch"] = cw
+      }
       if a == "--port" {
         pn = null
         try { pn = int(v) } catch e { pn = null }
@@ -88,6 +126,18 @@ fn parse_args(argv) {
         opts["commit"] = true
       } else if a == "--sql" {
         opts["sql"] = true
+      } else if a == "--write" {
+        opts["write"] = true
+      } else if a == "--execute" {
+        opts["run"] = true
+      } else if a == "--explain" {
+        opts["explain"] = true
+      } else if a == "--measure" {
+        opts["measure"] = true
+      } else if a == "--analyze" {
+        opts["analyze"] = true
+      } else if a == "--allow-local-index" {
+        opts["allow_local_index"] = true
       } else if a == "--dry-run" {
         opts["dry_run"] = true
       } else if a == "--all" {
@@ -351,6 +401,201 @@ fn cmd_diff(opts, pos) {
   if len(changes) > 0 { return 1 }
   return 0
 }
+
+fn cmd_ask(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  text = join(slice(pos, 2, len(pos)), " ")
+  if opts["file"] != null { text = readFile(opts["file"]) }
+  if blank(text) { throw "say what to ask, e.g. dbdoc ask " + name + " \"top 10 customers by orders\"" }
+  o = {"write": opts["write"] == true}
+  r = null
+  if opts["error"] != null {
+    r = cop_fix_error(cfg, name, t, text, opts["error"], o)
+  } else if opts["explain"] {
+    plan = explain_query(cfg, name, t, text, false)
+    r = cop_explain_plan(cfg, name, t, text, plan, o)
+  } else {
+    r = cop_ask(cfg, name, t, text, o)
+  }
+  if !blank(r["explanation"]) { println(r["explanation"]) }
+  if !blank(r["sql"]) { println(""); println(r["sql"]) }
+  for w in r["warnings"] { eprintln("  warning: " + w) }
+  eprintln("  grounded on: " + join(r["grounded_tables"], ", ") + " (" + str(r["model"]) + ")")
+  if opts["run"] && !blank(r["sql"]) {
+    if len(r["warnings"]) > 0 { throw "not running it: fix the warnings above first" }
+    res = run_query(cfg, name, t, r["sql"], opts["max_rows"], opts["timeout"])
+    opts["_rows"] = len(res["rows"])
+    println("")
+    println(format_result(res["columns"], res["rows"], opts["format"]))
+  }
+  return 0
+}
+
+fn cli_text(opts, pos, from) {
+  if opts["file"] != null { return readFile(opts["file"]) }
+  return join(slice(pos, from, len(pos)), " ")
+}
+
+fn cmd_fed(opts, pos) {
+  cfg = load_valid(opts)
+  sql = cli_text(opts, pos, 1)
+  if blank(sql) { throw "give the SQL, e.g. dbdoc fed \"select * from @crm.customers c join @shop.orders o on o.customer_id = c.id\"" }
+  opts["_text"] = sql
+  r = fed_run(cfg, [], sql, opts["max_rows"], opts["timeout"])
+  opts["_rows"] = len(r["rows"])
+  if opts["out"] != null {
+    w = write_result_table(opts["out"], r["columns"], r["rows"], "fed")
+    println(f"saved {w['rows']} rows to {w['path']}")
+  } else {
+    println(format_result(r["columns"], r["rows"], opts["format"]))
+  }
+  for s in r["sources"] {
+    tr = s["truncated"] ? " (cut at the source limit)" : ""
+    eprintln(f"  {s['alias']} <- {s['target']}: {s['rows']} rows in {s['ms']} ms{tr}")
+  }
+  for n in r["notes"] { eprintln("  note: " + n) }
+  return 0
+}
+
+fn cmd_blast(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  text = cli_text(opts, pos, 2)
+  if blank(text) { throw "give the write statement(s) to check" }
+  opts["_text"] = text
+  a = blast_analyze(cfg, name, t, text, {"timeout_s": opts["timeout"]})
+  println(f"risk: {a['risk']}")
+  for s in a["statements"] {
+    rows = s["rows_affected"] == null ? ("~" + str(s["rows_estimated"])) : str(s["rows_affected"])
+    println("")
+    println(f"#{s['index']} {s['op']} {s['table']}: {rows} rows, risk {s['risk']}")
+    if s["lock"] != null { println(f"  lock: {s['lock']['mode']} - {s['lock']['note']}") }
+    for c in s["fk_cascades"] { println("  " + repeat("  ", c["depth"] - 1) + f"-> {c['table']} ({c['action']}): {c['rows']} rows {c['effect']}") }
+    for v in s["dependent_views"] { println(f"  view depends on it: {v['schema']}.{v['name']}") }
+    for x in s["reasons"] { println("  why: " + x) }
+    for x in s["notes"] { eprintln("  note: " + x) }
+  }
+  for n in a["notes"] { eprintln("  note: " + n) }
+  if opts["out"] != null {
+    rb = blast_rollback_sql(cfg, name, t, text, {"max_rows": opts["max_rows"] < 10000 ? 10000 : opts["max_rows"], "timeout_s": opts["timeout"]})
+    writeFile(opts["out"], rb["sql"] + "\n")
+    cap = rb["capped"] ? " (capped: not every row is in it)" : ""
+    println("")
+    println(f"rollback script: {opts['out']} ({rb['rows']} rows saved){cap}")
+  }
+  opts["_rows"] = len(a["statements"])
+  return 0
+}
+
+fn cmd_indexlab(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  sql = cli_text(opts, pos, 2)
+  if blank(sql) { throw "give the slow query" }
+  opts["_text"] = sql
+  o = {"analyze": opts["analyze"], "allow_local_index": opts["allow_local_index"], "timeout_s": opts["timeout"]}
+  rows = []
+  notes = []
+  if opts["measure"] {
+    r = plab_measure(cfg, name, t, sql, o)
+    for c in r["candidates"] {
+      push(rows, {"index": c["sql"], "before": c["cost_before"], "after": c["cost_after"], "gain %": c["gain_pct"], "measured": c["measured"], "why": c["error"] == null ? c["reason"] : c["error"]})
+    }
+    notes = r["notes"]
+  } else {
+    r = plab_suggest(cfg, name, t, sql, o)
+    for c in r["candidates"] { push(rows, {"index": c["sql"], "why": c["reason"]}) }
+    notes = r["notes"]
+  }
+  opts["_rows"] = len(rows)
+  if len(rows) == 0 {
+    println("no index suggestions: the plan already uses indexes, or the tables are too small to matter")
+  } else if opts["measure"] {
+    println(format_result(["index", "before", "after", "gain %", "measured", "why"], rows, opts["format"]))
+  } else {
+    println(format_result(["index", "why"], rows, opts["format"]))
+    eprintln("  prove it: add --measure")
+  }
+  for n in notes { eprintln("  note: " + n) }
+  return 0
+}
+
+fn cmd_diagnose(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  o = {"timeout_s": opts["timeout"]}
+  if opts["cloudwatch"] != null { o["cloudwatch_minutes"] = opts["cloudwatch"] }
+  r = plab_diagnose(cfg, name, t, o)
+  opts["_rows"] = len(r["findings"])
+  if len(r["findings"]) == 0 {
+    println(f"{name}: nothing wrong found")
+  } else {
+    rows = []
+    for f in r["findings"] { push(rows, {"severity": f["severity"], "area": f["area"], "finding": f["text"]}) }
+    println(format_result(["severity", "area", "finding"], rows, opts["format"]))
+  }
+  cw = r["facts"] == null ? null : r["facts"]["cloudwatch"]
+  if type(cw) == "dict" && type(cw["metrics"]) == "dict" {
+    eprintln(f"  CloudWatch, last {cw['minutes']} min ({cw['dimension']['value']}):")
+    for k in keys(cw["metrics"]) {
+      m = cw["metrics"][k]
+      if m["latest"] != null { eprintln(f"    {k}: now {round(m['latest'] * 100) / 100}, avg {round(m['avg'] * 100) / 100}, max {round(m['max'] * 100) / 100} {m['unit']}") }
+    }
+  }
+  for n in r["notes"] { eprintln("  note: " + n) }
+  eprintln(f"  checked in {r['ms']} ms")
+  return 0
+}
+
+fn cmd_pii(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  r = pii_scan(cfg, name, t, {"timeout_s": opts["timeout"]})
+  opts["_rows"] = len(r["findings"])
+  rows = []
+  for f in r["findings"] { push(rows, {"table": f["table"], "column": f["column"], "kind": f["kind"], "confidence": f["confidence"], "example (masked)": type(f["sample_masked"]) == "array" ? join(f["sample_masked"], ", ") : f["sample_masked"], "evidence": f["evidence"]}) }
+  if len(rows) == 0 { println(f"{name}: no personal data found") } else { println(format_result(["table", "column", "kind", "confidence", "example (masked)", "evidence"], rows, opts["format"])) }
+  eprintln(f"  scanned {r['tables_scanned']} of {r['tables_total']} tables, {r['rows_sampled']} sample rows, {r['ms']} ms")
+  for n in r["notes"] { eprintln("  note: " + n) }
+  return 0
+}
+
+fn cmd_replay(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  f = {"days": opts["days"], "type": t["type"]}
+  if opts["from"] != null { f["target"] = opts["from"] }
+  wl = rpl_collect(f)
+  if len(wl["groups"]) == 0 {
+    println("no recorded read queries to replay; run some queries first (they land in the activity log)")
+    return 0
+  }
+  r = rpl_run(cfg, name, t, wl, {"max_rows": opts["max_rows"], "timeout_s": opts["timeout"]})
+  opts["_rows"] = len(r["results"])
+  rows = []
+  for x in r["results"] {
+    q = x["query"]
+    if len(q) > 70 { q = slice(q, 0, 67) + "..." }
+    push(rows, {"status": x["status"], "runs": x["count"], "recorded p50": x["recorded_p50"], "now p50": x["replay_p50"], "now p95": x["replay_p95"], "change %": x["change_pct"], "query": x["error"] == null ? q : q + "  [" + x["error"] + "]"})
+  }
+  println(format_result(["status", "runs", "recorded p50", "now p50", "now p95", "change %", "query"], rows, opts["format"]))
+  s = r["summary"]
+  eprintln(f"  {s['replayed']} queries replayed x{s['repeats']}: {s['regressions']} slower, {s['faster']} faster, {s['same']} same, {s['new']} new, {s['errors']} errors (threshold {s['threshold_pct']}%)")
+  return 0
+}
 fn main(argv) {
   parsed = parse_args(argv)
   opts = parsed["opts"]
@@ -372,7 +617,7 @@ fn main(argv) {
     return 0
   }
   if cmd == "tunnel" || cmd == "tunnels" { return cmd_tunnel(opts, pos) }
-  if cmd == "connect" || cmd == "query" || cmd == "exec" || cmd == "snapshot" || cmd == "diff" { return cmd_logged(cmd, opts, pos) }
+  if cmd == "connect" || cmd == "query" || cmd == "exec" || cmd == "snapshot" || cmd == "diff" || cmd == "ask" || cmd == "fed" || cmd == "blast" || cmd == "indexlab" || cmd == "diagnose" || cmd == "pii" || cmd == "replay" { return cmd_logged(cmd, opts, pos) }
   if cmd == "snapshots" { return cmd_snapshots(opts, pos) }
   if cmd == "ui" { return run_ui(opts["config"], opts["port"], opts["open"], opts["max_rows"], opts["timeout"]) }
   throw "unknown command '" + cmd + "' (see `dbdoc help`)"
@@ -389,9 +634,16 @@ fn cmd_logged(cmd, opts, pos) {
     if cmd == "connect" { code = cmd_connect(opts, pos) }
     if cmd == "snapshot" { code = cmd_snapshot(opts, pos) }
     if cmd == "diff" { code = cmd_diff(opts, pos) }
+    if cmd == "ask" { code = cmd_ask(opts, pos) }
+    if cmd == "fed" { code = cmd_fed(opts, pos) }
+    if cmd == "blast" { code = cmd_blast(opts, pos) }
+    if cmd == "indexlab" { code = cmd_indexlab(opts, pos) }
+    if cmd == "diagnose" { code = cmd_diagnose(opts, pos) }
+    if cmd == "pii" { code = cmd_pii(opts, pos) }
+    if cmd == "replay" { code = cmd_replay(opts, pos) }
   } catch e { err = str(e) }
   target = null
-  if len(pos) > 1 { target = pos[1] }
+  if len(pos) > 1 && cmd != "fed" { target = pos[1] }
   text = opts["_text"]
   if text == null && cmd != "connect" { text = join(slice(pos, 2, len(pos)), " ") }
   action = cmd

@@ -1,0 +1,224 @@
+import "../lib/blast.killer"
+
+fn blastt_db(ty, ddl) {
+  base = env_get("TEMP")
+  if base == null { base = "." }
+  p = pathJoin(base, "dbdoc-test-blast-" + str(time_ms()) + "." + ty)
+  if fileExists(p) { deleteFile(p) }
+  c = conn_open(ty + ":" + p)
+  for s in ddl { conn_exec(c, s) }
+  conn_close(c)
+  return p
+}
+
+BLASTT_SHOP = [
+  "create table customers (id integer primary key, name text, city text)",
+  "create table orders (id integer primary key, customer_id integer references customers(id) on delete cascade, total real)",
+  "create table items (id integer primary key, order_id integer references orders(id) on delete cascade, sku text)",
+  "create table notes (id integer primary key, customer_id integer references customers(id) on delete set null, body text)",
+  "create table audit (id integer primary key, customer_id integer references customers(id))",
+  "create view v_city as select name, city from customers",
+  "insert into customers values (1, 'Ann', 'Oslo'), (2, 'Bob', 'Rome'), (3, 'O''Neil', null)",
+  "insert into orders values (10, 1, 9.5), (11, 1, 20), (12, 2, 3.25)",
+  "insert into items values (100, 10, 'a-1'), (101, 10, 'a-2'), (102, 11, 'b\\1'), (103, 12, 'c-1')",
+  "insert into notes values (1, 1, 'first'), (2, 2, 'second')",
+  "insert into audit values (1, 2)"
+]
+
+BLASTT_TABLES = ["customers", "orders", "items", "notes", "audit"]
+
+fn blastt_dump(ty, p) {
+  c = conn_open(ty + ":" + p + "?mode=ro")
+  out = {}
+  for t in BLASTT_TABLES { out[t] = json_stringify(conn_query(c, "select * from " + t + " order by id")) }
+  conn_close(c)
+  return out
+}
+
+# Runs the change with foreign keys enforced, then the rollback script, on a read-write connection.
+fn blastt_apply(ty, p, change, script) {
+  c = conn_open(ty + ":" + p)
+  if ty == "sqlite" { conn_exec(c, "pragma foreign_keys = on") }
+  for st in wsql_split(change, "file") { conn_exec(c, st) }
+  mid = conn_query(c, "select count(*) as n from orders")[0]["n"]
+  for st in wsql_split(script, "file") { conn_exec(c, st) }
+  conn_close(c)
+  return int(mid)
+}
+
+fn blastt_fk(r, table) {
+  for e in r["fk_cascades"] { if e["table"] == table { return e } }
+  return null
+}
+
+test "delete counts rows and the foreign key cascade chain" {
+  p = blastt_db("sqlite", BLASTT_SHOP)
+  t = {"type": "sqlite", "path": p}
+  a = blast_analyze({}, "db", t, "delete from customers where id = 1", {})
+  s = a["statements"][0]
+  assert_eq(s["kind"], "delete")
+  assert_eq(s["table"], "customers")
+  assert_eq(s["rows_affected"], 1)
+  assert_eq(blastt_fk(s, "orders")["rows"], 2)
+  assert_eq(blastt_fk(s, "orders")["depth"], 1)
+  assert_eq(blastt_fk(s, "items")["rows"], 3)
+  assert_eq(blastt_fk(s, "items")["depth"], 2)
+  assert_eq(blastt_fk(s, "notes")["effect"], "set to NULL")
+  assert_eq(blastt_fk(s, "notes")["rows"], 1)
+  assert_eq(blastt_fk(s, "audit")["effect"], "blocks")
+  assert_eq(blastt_fk(s, "audit")["rows"], 0)
+  assert_eq(s["lock"]["mode"], "database write lock")
+  assert_eq(a["risk"], "medium")
+  # a blocking foreign key and a depth cap
+  s2 = blast_analyze({}, "db", t, "delete from customers where id = 2", {"depth": 1})["statements"][0]
+  assert_eq(blastt_fk(s2, "audit")["rows"], 1)
+  assert_eq(blastt_fk(s2, "items"), null)
+  assert(index_of(join(s2["notes"], " "), "1 levels deep") >= 0)
+  assert(index_of(join(s2["reasons"], " "), "will fail") >= 0)
+  # no WHERE is high risk; a read stays low
+  a3 = blast_analyze({}, "db", t, "update customers set city = 'X'; select 1", {})
+  assert_eq(a3["statements"][0]["rows_affected"], 3)
+  assert_eq(a3["statements"][0]["risk"], "high")
+  assert_eq(a3["statements"][1]["risk"], "low")
+  assert_eq(a3["risk"], "high")
+  # DDL: dependent views and lock
+  d = blast_analyze({}, "db", t, "alter table customers drop column city", {})["statements"][0]
+  assert_eq(d["op"], "drop_column")
+  assert_eq(d["dependent_views"][0]["name"], "v_city")
+  assert_eq(d["risk"], "high")
+  assert_eq(blast_analyze({}, "db", t, "alter table orders drop column total", {})["statements"][0]["dependent_views"], [])
+  dt = blast_analyze({}, "db", t, "drop table orders", {})["statements"][0]
+  assert_eq(dt["rows_affected"], 3)
+  assert_eq(blastt_fk(dt, "items")["rows"], 4)
+  i = blast_analyze({}, "db", t, "insert into customers (id, name) values (7, 'x'), (8, 'y')", {})["statements"][0]
+  assert_eq(i["rows_affected"], 2)
+  assert_eq(i["risk"], "low")
+  deleteFile(p)
+}
+
+test "rollback scripts restore deleted, updated and inserted rows" {
+  p = blastt_db("sqlite", BLASTT_SHOP)
+  t = {"type": "sqlite", "path": p}
+  before = blastt_dump("sqlite", p)
+  # DELETE with a cascade chain and SET NULL: parents, children and nulled keys come back
+  del = "delete from customers where id = 1"
+  rb = blast_rollback_sql({}, "db", t, del, {})
+  assert_eq(rb["capped"], false)
+  assert_eq(rb["rows"], 7)
+  assert(index_of(rb["sql"], "INSERT INTO \"customers\"") >= 0)
+  assert(index_of(rb["sql"], "UPDATE \"notes\" SET \"customer_id\" = 1 WHERE \"id\" = 1") >= 0)
+  assert_eq(blastt_apply("sqlite", p, del, rb["sql"]), 1)
+  assert_eq(blastt_dump("sqlite", p), before)
+  # UPDATE with quotes, NULLs and backslashes in the old values
+  upd = "update customers set city = 'Lima', name = name || '!' where id in (1, 3); update items set sku = 'z' where id > 100"
+  rb = blast_rollback_sql({}, "db", t, upd, {})
+  assert(index_of(rb["sql"], "'O''Neil'") >= 0)
+  assert(index_of(rb["sql"], "\"city\" = NULL") >= 0)
+  blastt_apply("sqlite", p, upd, rb["sql"])
+  assert_eq(blastt_dump("sqlite", p), before)
+  # INSERT with literal keys -> DELETE by key
+  ins = "insert into customers (name, id) values ('Neo', 9), ('Tri', 8)"
+  rb = blast_rollback_sql({}, "db", t, ins, {})
+  assert(index_of(rb["sql"], "DELETE FROM \"customers\" WHERE \"id\" = 9") >= 0)
+  blastt_apply("sqlite", p, ins, rb["sql"])
+  assert_eq(blastt_dump("sqlite", p), before)
+  # DROP TABLE is recreated with its rows
+  rb = blast_rollback_sql({}, "db", t, "drop table items", {})
+  assert(index_of(lower(rb["sql"]), "create table items") >= 0)
+  blastt_apply("sqlite", p, "drop table items", rb["sql"])
+  assert_eq(blastt_dump("sqlite", p), before)
+  # DROP COLUMN comes back with its values
+  rb = blast_rollback_sql({}, "db", t, "alter table orders drop column total", {})
+  assert(index_of(rb["sql"], "data is lost") >= 0)
+  blastt_apply("sqlite", p, "alter table orders drop column total", rb["sql"])
+  assert_eq(blastt_dump("sqlite", p), before)
+  deleteFile(p)
+}
+
+test "rollback is capped and says so" {
+  p = blastt_db("sqlite", BLASTT_SHOP)
+  rb = blast_rollback_sql({}, "db", {"type": "sqlite", "path": p}, "delete from items where id > 0", {"max_rows": 2})
+  assert_eq(rb["capped"], true)
+  assert_eq(rb["rows"], 2)
+  assert_eq(len(rb["statements"][0]["statements"]), 2)
+  assert(index_of(rb["sql"], "capped") >= 0)
+  assert(index_of(join(rb["notes"], " "), "incomplete") >= 0)
+  deleteFile(p)
+}
+
+test "statements that are not parsed get a note instead of a guess" {
+  p = blastt_db("sqlite", BLASTT_SHOP)
+  t = {"type": "sqlite", "path": p}
+  text = "update customers set name = 'x' from orders where orders.customer_id = customers.id; delete from customers as c where c.id = 1; merge into customers using orders on 1 = 1 when matched then delete; insert into customers select * from customers where id = 1; update customers set id = 5 where id = 1"
+  a = blast_analyze({}, "db", t, text, {})
+  assert_eq(a["statements"][0]["op"], "unsupported")
+  assert(index_of(a["statements"][0]["notes"][0], "FROM") >= 0)
+  assert_eq(a["statements"][0]["risk"], "medium")
+  assert_eq(a["statements"][1]["op"], "unsupported")
+  assert_eq(a["statements"][2]["op"], "unsupported")
+  assert_eq(a["statements"][3]["rows_affected"], 1)
+  rb = blast_rollback_sql({}, "db", t, text, {})
+  for u in rb["statements"] { assert_eq(u["statements"], []) }
+  assert(index_of(rb["statements"][3]["notes"][0], "RETURNING") >= 0)
+  assert(index_of(rb["statements"][4]["notes"][0], "primary key") >= 0)
+  assert(index_of(rb["sql"], "no rollback generated") >= 0)
+  rb = blast_rollback_sql({}, "db", t, "insert into customers (id, name) values (abs(-4), 'x')", {})
+  assert(index_of(rb["sql"], "not written as a literal") >= 0)
+  deleteFile(p)
+}
+
+test "ddl inverses and parsing" {
+  p = blastt_db("sqlite", BLASTT_SHOP)
+  t = {"type": "sqlite", "path": p}
+  rb = blast_rollback_sql({}, "db", t, "alter table customers add column email text; create index ix_total on orders (total); create table if not exists extra (x int)", {})
+  assert(index_of(rb["sql"], "ALTER TABLE \"customers\" DROP COLUMN \"email\";") >= 0)
+  assert(index_of(rb["sql"], "DROP INDEX \"ix_total\";") >= 0)
+  assert(index_of(rb["sql"], "DROP TABLE \"extra\";") >= 0)
+  assert(index_of(rb["sql"], "undo statement 3") < index_of(rb["sql"], "undo statement 1"))
+  deleteFile(p)
+  u = blast_parse("UPDATE \"Sales\".\"Orders\" SET total = 1, \"Note\" = 'a, b' WHERE id = 3 RETURNING id", "postgres")
+  assert_eq(u["schema"], "Sales")
+  assert_eq(u["table"], "Orders")
+  assert_eq(u["set_cols"], ["total", "Note"])
+  assert_eq(u["cond"], "id = 3")
+  assert_eq(blast_parse("delete from Public.T", "postgres")["table"], "t")
+  assert_eq(blast_parse("delete from t where id = 1 limit 5", "mysql")["op"], "unsupported")
+  assert_eq(blast_parse("insert into t values (1, 'a'), (2, 'b') on conflict do nothing", "postgres")["conflict"], true)
+  assert_eq(len(blast_parse("insert into `t` (`a`) values ('x\\'y'), ('z')", "mysql")["tuples"]), 2)
+  assert_eq(blast_lock("postgres", blast_parse("alter table t add column x int", "postgres"))["mode"], "ACCESS EXCLUSIVE")
+  assert_eq(blast_lock("postgres", blast_parse("update t set a = 1 where id = 2", "postgres"))["mode"], "ROW EXCLUSIVE")
+  assert_eq(blast_lock("postgres", blast_parse("create index concurrently i on t (a)", "postgres"))["mode"], "SHARE UPDATE EXCLUSIVE")
+  assert_eq(blast_lock("postgres", blast_parse("truncate table t", "postgres"))["mode"], "ACCESS EXCLUSIVE")
+  assert_eq(blast_lock("mysql", blast_parse("drop table t", "mysql"))["mode"], "exclusive metadata lock")
+  assert_eq(blast_lit("mysql", "a\\b'c"), "'a\\\\b''c'")
+  assert_eq(blast_lit("postgres", "a\\b'c"), "'a\\b''c'")
+  assert_eq(blast_lit("postgres", true), "TRUE")
+  assert_eq(blast_lit("sqlite", false), "0")
+  assert_eq(blast_lit("duckdb", null), "NULL")
+  assert_eq(blast_lit("postgres", {"k": 1}), "'{\"k\":1}'")
+}
+
+test "duckdb delete and update rollbacks restore the data" {
+  p = blastt_db("duckdb", ["create table customers (id integer primary key, name varchar, city varchar)",
+    "insert into customers values (1, 'Ann', 'Oslo'), (2, 'Bob', null), (3, 'O''Neil', 'Rome')"])
+  t = {"type": "duckdb", "path": p}
+  dump = fn() {
+    c = conn_open("duckdb:" + p + "?mode=ro")
+    r = json_stringify(conn_query(c, "select * from customers order by id"))
+    conn_close(c)
+    return r
+  }
+  before = dump()
+  a = blast_analyze({}, "db", t, "delete from customers where id > 1", {})
+  assert_eq(a["statements"][0]["rows_affected"], 2)
+  assert_eq(a["statements"][0]["lock"]["mode"], "single writer")
+  for change in ["delete from customers where id > 1", "update customers set city = 'X', name = 'Y' where id <> 2"] {
+    rb = blast_rollback_sql({}, "db", t, change, {})
+    c = conn_open("duckdb:" + p)
+    conn_exec(c, change)
+    for st in wsql_split(rb["sql"], "file") { conn_exec(c, st) }
+    conn_close(c)
+    assert_eq(dump(), before)
+  }
+  deleteFile(p)
+}

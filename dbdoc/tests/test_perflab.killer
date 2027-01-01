@@ -1,0 +1,181 @@
+import "../lib/perflab.killer"
+
+PLAB_PG_PLAN = "[{\"Plan\": {\"Node Type\": \"Sort\", \"Total Cost\": 25000.5, \"Plan Rows\": 90, \"Sort Key\": [\"o.created_at DESC\"], \"Plans\": [{\"Node Type\": \"Hash Join\", \"Hash Cond\": \"(o.customer_id = c.id)\", \"Total Cost\": 24000.0, \"Plans\": [{\"Node Type\": \"Seq Scan\", \"Relation Name\": \"orders\", \"Alias\": \"o\", \"Plan Rows\": 2100000, \"Total Cost\": 20000.0, \"Filter\": \"(((status)::text = 'open'::text) AND (lower((note)::text) = 'x'::text))\"}, {\"Node Type\": \"Hash\", \"Plans\": [{\"Node Type\": \"Seq Scan\", \"Relation Name\": \"Customers\", \"Alias\": \"c\", \"Plan Rows\": 40, \"Total Cost\": 90.0, \"Filter\": \"((country)::text = 'NZ'::text)\"}]}]}]}}]"
+
+fn plab_fixture(rows) {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  p = pathJoin(base, "dbdoc-test-perflab-" + str(time_ms()) + ".db")
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table customers (id integer primary key, name text, country text)")
+  conn_exec(c, "create table orders (id integer primary key, customer_id integer, status text, created_at text, total real)")
+  conn_exec(c, "with recursive n(i) as (select 1 union all select i + 1 from n where i < 500) insert into customers (id, name, country) select i, 'c' || i, case when i % 5 = 0 then 'NZ' else 'AU' end from n")
+  conn_exec(c, f"with recursive n(i) as (select 1 union all select i + 1 from n where i < {rows}) insert into orders (customer_id, status, created_at, total) select i % 500 + 1, case when i % 97 = 0 then 'open' else 'done' end, '2026-01-' || (i % 28 + 10), i * 1.5 from n")
+  conn_close(c)
+  return p
+}
+
+fn plab_find(cands, table, cols) {
+  for c in cands { if c["table"] == table && join(c["columns"], ",") == cols { return c } }
+  return null
+}
+
+test "predicates: equality, ranges, joins; function-wrapped and negated columns are skipped" {
+  toks = plab_tokens("((customer_id = 42) AND (created_at >= '2024-01-01'::date) AND (lower((email)::text) = 'x'::text) AND (o.region_id = r.id) AND (kind IS NOT NULL) AND (code ~~ 'AB%'::text) AND (tag ~~ '%z'::text))")
+  got = []
+  for p in plab_predicates(toks, 0, len(toks)) {
+    names = []
+    for c in p["cols"] { push(names, c["v"]) }
+    push(got, p["kind"] + ":" + join(names, "="))
+  }
+  assert_eq(got, ["eq:customer_id", "range:created_at", "join:o.region_id=r.id", "range:code"])
+  t2 = plab_tokens("select * from t where 5 < amount and $1 = \"Mixed\"")
+  kinds = []
+  for p in plab_predicates(t2, 0, len(t2)) { push(kinds, p["kind"] + ":" + p["cols"][0]["v"]) }
+  assert_eq(kinds, ["range:amount", "eq:Mixed"])
+}
+
+test "postgres plan walk proposes filter+sort, join-key indexes with quoting, and skips covered ones" {
+  plan = json_parse(PLAB_PG_PLAN)
+  acc = plab_pg_accesses(plan)
+  assert_eq(len(acc), 2)
+  o = acc[0]
+  assert_eq(o["table"], "orders")
+  assert(o["scanned"])
+  assert_eq(o["eq"], ["status"])
+  assert_eq(o["join"], ["customer_id"])
+  assert(o["sort_needed"])
+  assert_eq(o["sort"][0]["desc"], true)
+  assert_eq(acc[1]["join"], ["id"])
+  assert_eq(plab_pg_cost(plan), 25000.5)
+  target = {"type": "postgres"}
+  r = plab_candidates(target, acc, {"customers": [{"name": "customers_pkey", "columns": ["id"]}]})
+  first = plab_find(r["candidates"], "orders", "status,created_at")
+  assert(first != null)
+  assert_eq(first["sql"], "CREATE INDEX \"ix_orders_status_created_at\" ON \"orders\" (\"status\", \"created_at\" DESC)")
+  assert(index_of(first["reason"], "2.1M rows") >= 0)
+  # orders drives the hash join, so its join key is not proposed; the customers join key is its primary key.
+  assert_eq(plab_find(r["candidates"], "orders", "customer_id"), null)
+  assert_eq(plab_find(r["candidates"], "Customers", "id"), null)
+  assert_eq(len(r["notes"]), 1)
+  cc = plab_find(r["candidates"], "Customers", "country")
+  assert_eq(cc["sql"], "CREATE INDEX \"ix_customers_country\" ON \"Customers\" (\"country\")")
+  assert_eq(plab_candidates({"type": "mysql"}, acc, {})["candidates"][0]["sql"], "CREATE INDEX `ix_orders_status_created_at` ON `orders` (`status`, `created_at` DESC)")
+}
+
+test "sqlite query plan rows: automatic indexes, scans and temp b-tree sorts" {
+  sql = "select c.name, o.total from customers as c join orders o on o.customer_id = c.id where c.country = 'NZ' order by c.name"
+  rows = [{"id": 3, "parent": 0, "notused": 0, "detail": "SCAN c"}, {"id": 8, "parent": 0, "notused": 0, "detail": "SEARCH o USING AUTOMATIC COVERING INDEX (customer_id=?)"}, {"id": 20, "parent": 0, "notused": 0, "detail": "USE TEMP B-TREE FOR ORDER BY"}]
+  acc = plab_sqlite_accesses(sql, rows)
+  assert_eq(acc[0]["table"], "customers")
+  assert_eq(acc[0]["eq"], ["country"])
+  assert(acc[0]["sort_needed"])
+  assert_eq(acc[1]["auto_index"], ["customer_id"])
+  r = plab_candidates({"type": "sqlite"}, acc, {})
+  assert(plab_find(r["candidates"], "orders", "customer_id") != null)
+  assert(plab_find(r["candidates"], "customers", "country,name") != null)
+  assert_eq(plab_find(r["candidates"], "customers", "id"), null)
+}
+
+test "sqlite suggest and measure on a local file: real timings, rolled back" {
+  p = plab_fixture(30000)
+  t = {"type": "sqlite", "path": p}
+  sql = "select o.id, c.name from orders o join customers c on c.id = o.customer_id where o.status = 'open' order by o.created_at"
+  s = plab_suggest({}, "local", t, sql)
+  assert(plab_find(s["candidates"], "orders", "status,created_at") != null)
+  est = plab_measure({}, "local", t, sql)
+  assert_eq(est["candidates"][0]["measured"], "estimate")
+  m = plab_measure({}, "local", t, sql, {"allow_local_index": true})
+  assert(m["baseline"]["ms"] > 0)
+  best = plab_find(m["candidates"], "orders", "status,created_at")
+  assert_eq(best["measured"], "real")
+  assert(best["cost_after"] < best["cost_before"])
+  assert(best["gain_pct"] > 0)
+  assert(index_of(join(best["plan_after"], " "), "ix_orders_status_created_at") >= 0)
+  c = conn_open("sqlite:" + p)
+  left = conn_query(c, "select name from sqlite_master where type = 'index'")
+  conn_close(c)
+  assert_eq(left, [])
+  refused = false
+  try { plab_suggest({}, "local", t, "delete from orders") } catch e { refused = index_of(str(e), "refused") >= 0 }
+  assert(refused)
+  deleteFile(p)
+}
+
+test "findings are ranked: lock chains first, then tables, bloat and cache" {
+  facts = {
+    "type": "postgres",
+    "activity": [
+      {"pid": 11, "user_name": "app", "state": "idle in transaction", "state_s": 900, "xact_s": 900, "query_s": 900, "query": "update orders set status = 'x' where id = 1"},
+      {"pid": 12, "user_name": "app", "state": "active", "wait_event_type": "Lock", "query_s": 95, "query": "update orders set status = 'y' where id = 1"},
+      {"pid": 13, "user_name": "report", "state": "active", "query_s": 75, "query": "select count(*) from orders"},
+      {"pid": 14, "user_name": "app", "state": "idle in transaction", "state_s": 45, "query": "select 1"}
+    ],
+    "blocking": [
+      {"waiting_pid": 12, "waiting_s": 95, "wants": "RowExclusiveLock on orders", "blocking_pid": 11, "blocking_user": "app", "blocking_state": "idle in transaction", "blocking_xact_s": 900, "blocking_query": "update orders set status = 'x' where id = 1"},
+      {"waiting_pid": 15, "waiting_s": 20, "blocking_pid": 12, "blocking_user": "app", "blocking_state": "active", "blocking_query": "update orders set status = 'y' where id = 1"}
+    ],
+    "statements": [{"query": "select * from orders where customer_id = $1", "calls": 52000, "total_ms": 450000, "mean_ms": 8.6}, {"query": "select 1", "calls": 10, "total_ms": 5, "mean_ms": 0.5}],
+    "statements_total_ms": 1000000,
+    "tables": [{"schema": "public", "table": "orders", "seq_scan": 4900, "idx_scan": 100, "rows": 2100000, "dead_rows": 5000, "suggest": ["customer_id"]},
+      {"schema": "public", "table": "events", "seq_scan": 50, "idx_scan": 5000, "rows": 300000, "dead_rows": 200000, "last_vacuum": null},
+      {"schema": "public", "table": "tiny", "seq_scan": 9000, "idx_scan": 0, "rows": 20, "dead_rows": 0}],
+    "cache": {"hit": 940000, "read": 60000},
+    "connections": {"used": 80, "max": 100, "reserved": 3}
+  }
+  f = plab_findings(facts)
+  assert_eq(f[0]["severity"], "critical")
+  assert_eq(f[0]["area"], "locks")
+  assert_eq(f[0]["evidence"]["root_pid"], "11")
+  assert_eq(len(f[0]["evidence"]["waiting_pids"]), 2)
+  texts = []
+  for x in f { push(texts, x["text"]) }
+  assert("orders: 98% sequential scans on 2.1M rows - index on (customer_id) suggested" in texts)
+  assert("events: 40% dead rows (200K), never vacuumed - run VACUUM or tune autovacuum for it" in texts)
+  assert_eq(len(f), 8)
+  i = 1
+  while i < len(f) {
+    assert(f[i - 1]["score"] >= f[i]["score"])
+    i = i + 1
+  }
+  areas = []
+  for x in f { push(areas, x["area"]) }
+  assert(!("tiny" in texts))
+  assert_eq(areas, ["locks", "connections", "queries", "tables", "bloat", "memory", "sessions", "sessions"])
+  assert_eq(plab_findings({"activity": [], "tables": []}), [])
+}
+
+test "cloudwatch: RDS dimensions, datapoint parsing and the aws call" {
+  assert_eq(plab_cw_dimension({"host": "shop-db.abc123xyz.us-east-1.rds.amazonaws.com"}), {"name": "DBInstanceIdentifier", "value": "shop-db"})
+  assert_eq(plab_cw_dimension({"host": "shop.cluster-ro-abc123xyz.us-east-1.rds.amazonaws.com"})["name"], "DBClusterIdentifier")
+  assert_eq(plab_cw_dimension({"host": "db.example.test"}), null)
+  assert_eq(plab_cw_dimension({"host": "x", "rds_cluster": "c1"})["value"], "c1")
+  res = json_parse("{\"Label\": \"CPUUtilization\", \"Datapoints\": [{\"Timestamp\": \"2027-01-01T09:10:00+00:00\", \"Average\": 91.5, \"Maximum\": 99.0, \"Minimum\": 80.0, \"Unit\": \"Percent\"}, {\"Timestamp\": \"2027-01-01T09:00:00+00:00\", \"Average\": 82.5, \"Maximum\": 90.0, \"Minimum\": 70.0, \"Unit\": \"Percent\"}]}")
+  m = plab_cw_parse("CPUUtilization", res)
+  assert_eq(m["unit"], "Percent")
+  assert_eq(m["points"][0]["ts"], "2027-01-01T09:00:00+00:00")
+  assert_eq(m["latest"], 91.5)
+  assert_eq(m["avg"], 87)
+  assert_eq(m["max"], 99)
+  assert_eq(m["min"], 70)
+  assert_eq(plab_cw_parse("ReadIOPS", {"Datapoints": []})["latest"], null)
+  calls = []
+  fake = fn(args) {
+    push(calls, args)
+    if args[5] == "CPUUtilization" { return res }
+    if args[5] == "WriteIOPS" { throw "AccessDenied" }
+    return {"Datapoints": [{"Timestamp": "2027-01-01T09:00:00+00:00", "Average": 100000000, "Maximum": 100000000, "Minimum": 100000000, "Unit": "Bytes"}]}
+  }
+  cw = plab_cloudwatch({}, {"type": "postgres", "host": "shop-db.abc123xyz.us-east-1.rds.amazonaws.com", "aws_profile": "dev"}, 180, fake)
+  assert_eq(len(calls), 5)
+  assert_eq(calls[0][7], "Name=DBInstanceIdentifier,Value=shop-db")
+  assert_eq(cw["period"], 180)
+  assert_eq(cw["notes"], ["WriteIOPS: AccessDenied"])
+  f = plab_findings({"cloudwatch": cw})
+  assert_eq(f[0]["area"], "cpu")
+  assert_eq(f[0]["severity"], "high")
+  assert_eq(f[1]["text"], "freeable memory dropped to 95 MB in the last 180 min")
+  failed = false
+  try { plab_cloudwatch({}, {"type": "postgres", "host": "db.example.test", "aws_profile": "dev"}, 60, fake) } catch e { failed = true }
+  assert(failed)
+}

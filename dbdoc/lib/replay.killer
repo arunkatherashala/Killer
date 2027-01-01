@@ -1,0 +1,287 @@
+# Workload replay: takes the read queries dbdoc already ran (the activity log), groups repeats of the
+# same query shape, and replays one real example of each on a target (the same one, or another such
+# as dev) to compare response times with what was recorded or with an earlier replay.
+#
+#   rpl_collect(filters)                               -> {since, until, scanned, considered, skipped, groups}
+#        filters: {target (name or list), type, days (7), since, until, text, top (50)}
+#        groups:  [{key, type, targets, query, normalized, count, recorded: {n, p50, p95, avg, max}, first_ts, last_ts}]
+#   rpl_run(cfg, target_name, target, workload, opts)  -> {summary, results}
+#        opts:    {repeats (3), threshold_pct (20), min_delta_ms (5), max_rows (1000), timeout_s (60), warmup (false), baseline}
+#        results: [{key, query, count, recorded_p50, baseline_p50, replay_p50, replay_p95, runs, rows, change_pct, compared_to, status, error}]
+#
+# Only successful `query` events are collected and every example passes the read-only guard again
+# before it runs, so writes are never replayed.
+
+import "monitor.killer"
+
+RPL_TOP = 50
+RPL_DAYS = 7
+RPL_REPEATS = 3
+RPL_THRESHOLD_PCT = 20
+RPL_MIN_DELTA_MS = 5
+RPL_WORD = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$"
+RPL_DIGITS = "0123456789"
+
+fn rpl_opt(o, k, d) {
+  if type(o) != "dict" || o[k] == null { return d }
+  return o[k]
+}
+
+fn rpl_lang(ty) {
+  try { return driver_info(ty)["lang"] } catch e { return null }
+}
+
+# The literal-free shape of a query: strings and numbers become ?, comments and extra spaces go,
+# IN lists collapse, keywords are lower-cased. In SQL "double quotes" are identifiers; in JSON-ish
+# languages (MongoDB, search) a quoted string is a value unless a ':' follows it.
+fn rpl_normalize(text, lang) {
+  s = str(text)
+  json_like = lang == "mongo" || lang == "search"
+  out = ""
+  i = 0
+  n = len(s)
+  pending_space = false
+  while i < n {
+    c = s[i]
+    nx = ""
+    if i + 1 < n { nx = s[i + 1] }
+    piece = null
+    if c == " " || c == "\t" || c == "\n" || c == "\r" {
+      pending_space = true
+      i = i + 1
+    } else if !json_like && c == "-" && nx == "-" {
+      while i < n && s[i] != "\n" { i = i + 1 }
+      pending_space = true
+    } else if c == "/" && nx == "*" {
+      i = i + 2
+      done = false
+      while i < n && !done {
+        if s[i] == "*" && i + 1 < n && s[i + 1] == "/" {
+          done = true
+        }
+        i = i + 1
+      }
+      i = i + 1
+      pending_space = true
+    } else if c == "'" || c == "\"" || c == "`" {
+      j = i + 1
+      closed = false
+      while j < n && !closed {
+        if s[j] == "\\" && json_like {
+          j = j + 2
+        } else if s[j] == c {
+          if j + 1 < n && s[j + 1] == c && !json_like { j = j + 2 } else { closed = true }
+        } else {
+          j = j + 1
+        }
+      }
+      lit_end = j + 1
+      if lit_end > n { lit_end = n }
+      lit = slice(s, i, lit_end)
+      i = j + 1
+      literal = c == "'"
+      if json_like && c != "`" {
+        k = i
+        while k < n && (s[k] == " " || s[k] == "\t" || s[k] == "\n" || s[k] == "\r") { k = k + 1 }
+        literal = !(k < n && s[k] == ":")
+      }
+      piece = literal ? "?" : lit
+    } else if index_of(RPL_DIGITS, c) >= 0 && (len(out) == 0 || index_of(RPL_WORD, out[len(out) - 1]) < 0 || pending_space) {
+      while i < n && index_of(RPL_DIGITS + ".", s[i]) >= 0 { i = i + 1 }
+      piece = "?"
+    } else {
+      piece = lower(c)
+      i = i + 1
+    }
+    if piece != null {
+      if pending_space && len(out) > 0 { out = out + " " }
+      pending_space = false
+      out = out + piece
+    }
+  }
+  out = trim(out)
+  while ends_with(out, ";") { out = trim(slice(out, 0, len(out) - 1)) }
+  changed = true
+  while changed {
+    nx2 = replace(replace(out, "?, ?", "?"), "?,?", "?")
+    changed = nx2 != out
+    out = nx2
+  }
+  return out
+}
+
+# null when the logged text may be replayed, otherwise why not.
+fn rpl_problem(ty, text) {
+  if rpl_lang(ty) == null { return f"cannot replay queries for target type '{ty}'" }
+  p = null
+  try { p = guard_problem({"type": ty}, text) } catch e { p = str(e) }
+  return p
+}
+
+fn rpl_target_match(f, t) {
+  if type(f) == "array" { return len(f) == 0 || t in f }
+  return blank(f) || f == t
+}
+
+fn rpl_collect(filters) {
+  until = rpl_opt(filters, "until", time_ms())
+  since = rpl_opt(filters, "since", until - rpl_opt(filters, "days", RPL_DAYS) * DAY_MS)
+  top = rpl_opt(filters, "top", RPL_TOP)
+  text_f = lower(str(rpl_opt(filters, "text", "")))
+  type_f = rpl_opt(filters, "type", "")
+  events = log_read(since, until)
+  skipped = {"writes": 0, "truncated": 0}
+  considered = 0
+  groups = {}
+  for ev in events {
+    if ev["action"] == "query" && ev["ok"] == true && !blank(ev["text"]) && rpl_target_match(rpl_opt(filters, "target", ""), ev["target"]) && (blank(type_f) || ev["type"] == type_f) && (text_f == "" || index_of(lower(ev["text"]), text_f) >= 0) {
+      q = ev["text"]
+      if len(q) > LOG_TEXT_MAX {
+        skipped["truncated"] = skipped["truncated"] + 1
+      } else if rpl_problem(ev["type"], q) != null {
+        skipped["writes"] = skipped["writes"] + 1
+      } else {
+        considered = considered + 1
+        norm = rpl_normalize(q, rpl_lang(ev["type"]))
+        key = str(ev["type"]) + "|" + norm
+        g = groups[key]
+        if g == null {
+          g = {"key": key, "type": ev["type"], "targets": [], "query": q, "normalized": norm, "count": 0, "ms": [], "first_ts": ev["ts"], "last_ts": ev["ts"]}
+          groups[key] = g
+        }
+        g["count"] = g["count"] + 1
+        if !(ev["target"] in g["targets"]) { push(g["targets"], ev["target"]) }
+        if ev["ms"] != null { push(g["ms"], ev["ms"]) }
+        if ev["ts"] >= g["last_ts"] {
+          g["last_ts"] = ev["ts"]
+          g["query"] = q
+        }
+        if ev["ts"] < g["first_ts"] { g["first_ts"] = ev["ts"] }
+      }
+    }
+  }
+  list = []
+  for k in keys(groups) {
+    g = groups[k]
+    rec = latency_summary(g["ms"])
+    rec["n"] = len(g["ms"])
+    push(list, {"key": g["key"], "type": g["type"], "targets": g["targets"], "query": g["query"], "normalized": g["normalized"], "count": g["count"], "recorded": rec, "first_ts": g["first_ts"], "last_ts": g["last_ts"]})
+  }
+  asc = sort_by(sort_by(list, "last_ts"), "count")
+  out = []
+  i = len(asc) - 1
+  while i >= 0 && len(out) < top {
+    push(out, asc[i])
+    i = i - 1
+  }
+  return {"since": since, "until": until, "scanned": len(events), "considered": considered, "skipped": skipped, "groups": out}
+}
+
+fn rpl_baseline_map(baseline) {
+  m = {}
+  if baseline == null { return m }
+  items = baseline
+  if type(baseline) == "dict" { items = baseline["results"] }
+  if type(items) != "array" { return m }
+  for r in items {
+    if r["key"] != null && r["replay_p50"] != null { m[r["key"]] = r["replay_p50"] }
+  }
+  return m
+}
+
+fn rpl_pct(now, ref) {
+  if now == null || ref == null { return null }
+  d = ref
+  if d < 1 { d = 1 }
+  return round((now - ref) * 1000 / d) / 10
+}
+
+fn rpl_run(cfg, target_name, target, workload, opts) {
+  started = time_ms()
+  groups = workload
+  if type(workload) == "dict" { groups = workload["groups"] }
+  if type(groups) != "array" { throw "the workload has no queries (run rpl_collect first)" }
+  repeats = rpl_opt(opts, "repeats", RPL_REPEATS)
+  if repeats < 1 { repeats = 1 }
+  if repeats > 50 { repeats = 50 }
+  threshold = rpl_opt(opts, "threshold_pct", RPL_THRESHOLD_PCT)
+  min_delta = rpl_opt(opts, "min_delta_ms", RPL_MIN_DELTA_MS)
+  max_rows = rpl_opt(opts, "max_rows", 1000)
+  timeout = rpl_opt(opts, "timeout_s", 60)
+  warmup = rpl_opt(opts, "warmup", false)
+  base = rpl_baseline_map(rpl_opt(opts, "baseline", null))
+  lang = rpl_lang(target["type"])
+  results = []
+  counts = {"regression": 0, "faster": 0, "same": 0, "new": 0, "error": 0}
+  replay_total = 0
+  for g in groups {
+    q = g["query"]
+    rec = g["recorded"]
+    if type(rec) != "dict" { rec = {} }
+    r = {"key": g["key"], "query": q, "normalized": g["normalized"], "count": g["count"], "recorded_p50": rec["p50"], "recorded_p95": rec["p95"],
+      "baseline_p50": base[g["key"]], "replay_p50": null, "replay_p95": null, "runs": [], "rows": null, "change_pct": null, "compared_to": null, "status": "error", "error": null}
+    if !blank(g["type"]) && rpl_lang(g["type"]) != lang {
+      r["error"] = f"recorded on {g['type']}; cannot replay on {target['type']}"
+    } else {
+      p = guard_problem(target, q)
+      if p != null { r["error"] = "refused: " + p }
+    }
+    if r["error"] == null && warmup {
+      try { run_query(cfg, target_name, target, q, max_rows, timeout) } catch e0 { r["error"] = first_line(str(e0)) }
+    }
+    i = 0
+    while r["error"] == null && i < repeats {
+      t0 = time_ms()
+      try {
+        res = run_query(cfg, target_name, target, q, max_rows, timeout)
+        ms = time_ms() - t0
+        push(r["runs"], ms)
+        replay_total = replay_total + ms
+        r["rows"] = res["total"]
+      } catch e {
+        r["error"] = first_line(str(e))
+      }
+      i = i + 1
+    }
+    if r["error"] == null {
+      l = latency_summary(r["runs"])
+      r["replay_p50"] = l["p50"]
+      r["replay_p95"] = l["p95"]
+      ref = r["recorded_p50"]
+      r["compared_to"] = "recorded"
+      if r["baseline_p50"] != null {
+        ref = r["baseline_p50"]
+        r["compared_to"] = "baseline"
+      }
+      if ref == null {
+        r["compared_to"] = null
+        r["status"] = "new"
+      } else {
+        r["change_pct"] = rpl_pct(r["replay_p50"], ref)
+        delta = r["replay_p50"] - ref
+        if r["change_pct"] > threshold && delta >= min_delta {
+          r["status"] = "regression"
+        } else if r["change_pct"] < 0 - threshold && 0 - delta >= min_delta {
+          r["status"] = "faster"
+        } else {
+          r["status"] = "same"
+        }
+      }
+    }
+    counts[r["status"]] = counts[r["status"]] + 1
+    push(results, r)
+  }
+  regs = []
+  for r in results { if r["status"] == "regression" { push(regs, r) } }
+  asc = sort_by(regs, "change_pct")
+  worst = []
+  k = len(asc) - 1
+  while k >= 0 && len(worst) < 10 {
+    push(worst, {"query": asc[k]["query"], "change_pct": asc[k]["change_pct"], "replay_p50": asc[k]["replay_p50"], "compared_to": asc[k]["compared_to"]})
+    k = k - 1
+  }
+  summary = {"target": target_name, "type": target["type"], "queries": len(results), "replayed": len(results) - counts["error"], "errors": counts["error"],
+    "regressions": counts["regression"], "faster": counts["faster"], "same": counts["same"], "new": counts["new"], "threshold_pct": threshold,
+    "repeats": repeats, "worst": worst, "replay_ms": replay_total, "ms": time_ms() - started}
+  return {"summary": summary, "results": results}
+}

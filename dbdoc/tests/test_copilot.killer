@@ -1,0 +1,187 @@
+import "../lib/copilot.killer"
+
+fn cop_fixture() {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  p = pathJoin(base, "dbdoc-test-copilot-" + str(time_ms()) + ".db")
+  c = conn_open("sqlite:" + p)
+  for s in ["create table customers (id integer primary key, name text, city text)",
+      "create table orders (id integer primary key, customer_id integer references customers(id), total real, created_at text)",
+      "create table products (id integer primary key, title text, price real)",
+      "create table audit_log (id integer primary key, msg text)",
+      "create table settings (k text primary key, v text)",
+      "insert into customers values (1, 'Ann Example', 'Springfield'), (2, 'Bob Sample', 'Shelbyville')",
+      "insert into orders values (1, 1, 10.5, '2024-01-02'), (2, 1, 3.0, '2024-02-03'), (3, 2, 7.25, '2024-03-04')"] {
+    conn_exec(c, s)
+  }
+  conn_close(c)
+  return p
+}
+
+COP_CTX = {"lang": "sql", "tables": [
+  {"schema": "main", "name": "customers", "columns": ["id", "name", "city"]},
+  {"schema": "main", "name": "orders", "columns": ["id", "customer_id", "total", "created_at"]}], "other_tables": ["products"]}
+
+test "context ranks tables by the question and includes keys, joins and row counts" {
+  p = cop_fixture()
+  ctx = cop_context({}, "shop", {"type": "sqlite", "path": p}, "total of orders per customer city")
+  assert_eq(ctx["tables"][0]["name"], "orders")
+  assert_eq(ctx["tables"][1]["name"], "customers")
+  assert_eq(ctx["lang"], "sql")
+  t = ctx["text"]
+  assert(index_of(t, "SQLite") >= 0)
+  assert(index_of(t, "table orders ~3 rows") >= 0)
+  assert(index_of(t, "customer_id INTEGER -> customers.id") >= 0)
+  assert(index_of(t, "id INTEGER PK") >= 0)
+  assert(index_of(t, "other tables (columns not shown)") >= 0)
+  assert(index_of(t, "sample:") < 0)
+  assert(index_of(t, "Ann Example") < 0)
+  assert(len(t) <= COP_CONTEXT_CHARS)
+  assert("settings" in ctx["other_tables"])
+  deleteFile(p)
+}
+
+test "sample rows are sent only when ai.send_samples is true" {
+  p = cop_fixture()
+  cfg = {"ai": {"provider": "ollama", "send_samples": true}}
+  ctx = cop_context(cfg, "shop", {"type": "sqlite", "path": p}, "customers by city")
+  assert_eq(ctx["tables"][0]["name"], "customers")
+  assert(index_of(ctx["text"], "Ann Example") >= 0)
+  deleteFile(p)
+}
+
+test "ranking without matching words keeps catalog order" {
+  ts = [{"name": "alpha", "columns": []}, {"name": "beta", "columns": [{"name": "price"}]}, {"name": "gamma_items", "columns": []}]
+  r = cop_rank(ts, "what is the price of items")
+  assert_eq(r[0]["name"], "gamma_items")
+  assert_eq(r[1]["name"], "beta")
+  assert_eq(r[2]["name"], "alpha")
+  assert_eq(cop_words("Show the categories of products"), ["categories", "category", "products", "product"])
+}
+
+test "messages carry the strict system prompt, context and request" {
+  ctx = {"text": "target: shop (SQLite)\ntable orders", "dialect": "SQLite SQL"}
+  m = cop_build_messages("ask", ctx, {"question": "how many orders?"})
+  assert_eq(len(m), 2)
+  assert_eq(m[0]["role"], "system")
+  assert(index_of(m[0]["content"], "ONLY the tables and columns") >= 0)
+  assert(index_of(m[0]["content"], "read-only") >= 0)
+  assert(index_of(m[0]["content"], "table orders") >= 0)
+  assert(index_of(m[0]["content"], "SQLite SQL") >= 0)
+  assert_eq(m[1]["content"], "Question: how many orders?")
+  w = cop_build_messages("ask", ctx, {"question": "x"}, true)
+  assert(index_of(w[0]["content"], "Data-changing statements are allowed only") >= 0)
+  e = cop_build_messages("explain", ctx, {"sql": "select 1", "plan": [{"plan": "SCAN orders"}]})
+  assert(index_of(e[1]["content"], "SCAN orders") >= 0)
+  f = cop_build_messages("fix", ctx, {"sql": "select nme from customers", "error": "no such column: nme"})
+  assert(index_of(f[1]["content"], "no such column: nme") >= 0)
+  bad = false
+  try { cop_build_messages("poem", ctx, {}) } catch err { bad = true }
+  assert(bad)
+}
+
+test "replies parse from plain JSON, code fences and chatter; malformed ones fail" {
+  r = cop_parse_reply("{\"sql\": \"select 1\", \"explanation\": \"one\"}")
+  assert_eq(r["sql"], "select 1")
+  assert_eq(r["explanation"], "one")
+  r2 = cop_parse_reply("Here you go:\n```json\n{\"sql\": \"select * from orders\", \"explanation\": \"all\"}\n```\nEnjoy")
+  assert_eq(r2["sql"], "select * from orders")
+  r3 = cop_parse_reply("Sure! {\"sql\": null, \"explanation\": \"the schema has no payments table\"} hope it helps")
+  assert_eq(r3["sql"], null)
+  r4 = cop_parse_reply("{\"sql\": \"```sql\\nselect 2\\n```\", \"explanation\": \"x\"}")
+  assert_eq(r4["sql"], "select 2")
+  for bad in ["", "no json here", "{\"sql\": ", "{\"answer\": 1}", "```\n[1, 2]\n```"] {
+    failed = false
+    try { cop_parse_reply(bad) } catch e { failed = true }
+    assert(failed)
+  }
+}
+
+test "sql check flags tables and columns the schema doesn't have" {
+  ok = cop_check_sql("select c.city, count(*) as n, sum(o.total) from orders o join customers c on c.id = o.customer_id where o.created_at >= '2024-01-01' group by c.city order by n desc", COP_CTX)
+  assert_eq(ok["warnings"], [])
+  bad = cop_check_sql("select o.amount, c.email from orders o join customers c on c.id = o.customer_id", COP_CTX)
+  assert_eq(bad["unknown_columns"], ["amount", "email"])
+  assert_eq(bad["unknown_tables"], [])
+  t = cop_check_sql("select * from payments", COP_CTX)
+  assert_eq(t["unknown_tables"], ["payments"])
+  assert_eq(len(t["warnings"]), 1)
+  cte = cop_check_sql("with recent as (select id, total from orders where created_at > '2024') select \"total\" from recent, customers", COP_CTX)
+  assert_eq(cte["warnings"], [])
+  ext = cop_check_sql("select extract(year from created_at) as y from main.orders", COP_CTX)
+  assert_eq(ext["warnings"], [])
+  # Columns of a table outside the context can't be checked, so they aren't reported.
+  other = cop_check_sql("select anything from products", COP_CTX)
+  assert_eq(other["warnings"], [])
+  assert_eq(cop_check_sql("db.orders.find({})", {"lang": "mongo", "tables": []})["warnings"], [])
+}
+
+test "config needs a provider and fills defaults; keys are never inline" {
+  assert(!cop_configured({}))
+  failed = false
+  try { cop_config({}) } catch e { failed = index_of(str(e), "not configured") >= 0 }
+  assert(failed)
+  ai = cop_config({"ai": {"provider": "ollama"}})
+  assert_eq(ai["url"], "http://localhost:11434")
+  assert_eq(ai["model"], "llama3.1")
+  assert_eq(ai["send_samples"], false)
+  assert_eq(ai["timeout"], 120)
+  assert(len(cop_config_problems({"provider": "openai", "api_key": "sk-fake"})) > 0)
+  assert(len(cop_config_problems({"provider": "anthropic", "model": "m"})) > 0)
+  assert(len(cop_config_problems({"provider": "azure", "model": "m", "api_key": {"type": "env", "var": "X"}})) > 0)
+  assert_eq(cop_config_problems({"provider": "anthropic", "model": "m", "api_key": {"type": "env", "var": "X"}}), [])
+  assert(len(cop_config_problems({"provider": "nope"})) > 0)
+  nokey = false
+  try { cop_api_key({}, {"api_key": {"type": "env", "var": "DBDOC_TEST_NO_SUCH_VAR_123"}}) } catch e2 { nokey = true }
+  assert(nokey)
+  asked = false
+  try { cop_ask({}, "shop", {"type": "sqlite", "path": "x.db"}, "anything") } catch e3 { asked = index_of(str(e3), "not configured") >= 0 }
+  assert(asked)
+  # A configured provider that isn't running: the whole ask path runs and fails with a clear message.
+  p = cop_fixture()
+  down = ""
+  try { cop_ask({"ai": {"provider": "ollama", "url": "http://127.0.0.1:" + str(free_port()), "timeout": 5}}, "shop", {"type": "sqlite", "path": p}, "orders") } catch e4 { down = str(e4) }
+  assert(index_of(down, "cannot reach the AI provider") >= 0)
+  deleteFile(p)
+}
+
+test "provider requests have the right url, headers and body" {
+  msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "q"}]
+  o = cop_request(cop_config({"ai": {"provider": "openai", "model": "gpt-test", "api_key": {"type": "env", "var": "K"}}}), msgs, "fake-key")
+  assert_eq(o["method"], "POST")
+  assert_eq(o["url"], "https://api.openai.com/v1/chat/completions")
+  assert_eq(o["headers"]["Authorization"], "Bearer fake-key")
+  b = json_parse(o["body"])
+  assert_eq(b["model"], "gpt-test")
+  assert_eq(len(b["messages"]), 2)
+  assert_eq(b["response_format"]["type"], "json_object")
+  lm = cop_request(cop_config({"ai": {"provider": "openai", "url": "http://localhost:1234/v1/", "model": "local"}}), msgs, null)
+  assert_eq(lm["url"], "http://localhost:1234/v1/chat/completions")
+  assert_eq(lm["headers"]["Authorization"], null)
+  az = cop_request(cop_config({"ai": {"provider": "azure", "url": "https://example.openai.azure.com", "model": "dep1", "api_key": {"type": "env", "var": "K"}}}), msgs, "fake-key")
+  assert_eq(az["url"], "https://example.openai.azure.com/openai/deployments/dep1/chat/completions?api-version=2024-06-01")
+  assert_eq(az["headers"]["api-key"], "fake-key")
+  ol = cop_request(cop_config({"ai": {"provider": "ollama", "timeout": 30}}), msgs, null)
+  assert_eq(ol["url"], "http://localhost:11434/api/chat")
+  assert_eq(ol["timeout"], 30)
+  ob = json_parse(ol["body"])
+  assert_eq(ob["stream"], false)
+  assert_eq(ob["format"], "json")
+  an = cop_request(cop_config({"ai": {"provider": "anthropic", "model": "claude-test", "api_key": {"type": "env", "var": "K"}}}), msgs, "fake-key")
+  assert_eq(an["url"], "https://api.anthropic.com/v1/messages")
+  assert_eq(an["headers"]["x-api-key"], "fake-key")
+  assert_eq(an["headers"]["anthropic-version"], "2023-06-01")
+  ab = json_parse(an["body"])
+  assert_eq(ab["system"], "sys")
+  assert_eq(ab["messages"], [{"role": "user", "content": "q"}])
+  assert_eq(ab["max_tokens"], 1500)
+}
+
+test "reply text comes out of each provider's response shape" {
+  assert_eq(cop_reply_text({"provider": "openai"}, {"choices": [{"message": {"content": "A"}}]}), "A")
+  assert_eq(cop_reply_text({"provider": "ollama"}, {"message": {"role": "assistant", "content": "B"}}), "B")
+  assert_eq(cop_reply_text({"provider": "anthropic"}, {"content": [{"type": "text", "text": "C"}, {"type": "text", "text": "D"}]}), "CD")
+  failed = false
+  try { cop_reply_text({"provider": "openai"}, {"error": {"message": "bad model"}}) } catch e { failed = index_of(str(e), "bad model") >= 0 }
+  assert(failed)
+}

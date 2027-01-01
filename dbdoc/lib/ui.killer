@@ -7,6 +7,12 @@ import "init.killer"
 import "inspect.killer"
 import "write.killer"
 import "schema.killer"
+import "copilot.killer"
+import "federate.killer"
+import "blast.killer"
+import "perflab.killer"
+import "pii.killer"
+import "replay.killer"
 import "ui_page.killer"
 
 # Settings for the running server (a dict, because functions cannot rebind globals).
@@ -106,7 +112,13 @@ fn ui_query(body) {
   ui_check_prod(t, body)
   started = time_ms()
   r = run_query(cfg, body["target"], t, sql, ui_max_rows(body), UI["timeout"])
+  masked = null
+  if body["mask_pii"] == true {
+    r = pii_mask_result(r, null)
+    masked = r["masked"]
+  }
   out = {"columns": r["columns"], "rows": rows_as_arrays(r["columns"], r["rows"]), "total": r["total"], "ms": time_ms() - started}
+  if masked != null { out["masked"] = masked }
   if t["type"] in ["mongodb", "dynamodb", "elasticsearch", "opensearch"] { out["docs"] = r["rows"] }
   if r["note"] != null { out["note"] = r["note"] }
   return out
@@ -336,14 +348,101 @@ fn ui_snapshots(q) {
   return {"timeline": schema_timeline(q["target"], ui_int(q["limit"], 50))}
 }
 
+# ---- AI assistant: answers only; the page puts the SQL in the editor and the user runs it ----------
+
+fn ui_ai_status() {
+  cfg = ui_config()["config"]
+  if !cop_configured(cfg) { return {"configured": false} }
+  try {
+    ai = cop_config(cfg)
+    return {"configured": true, "provider": ai["provider"], "model": ai["model"], "send_samples": ai["send_samples"]}
+  } catch e { return {"configured": false, "error": str(e)} }
+}
+
+fn ui_ai(body, kind) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  o = {"write": body["write"] == true}
+  if kind == "fix" { return cop_fix_error(cfg, body["target"], t, body["sql"], body["error"], o) }
+  if kind == "explain" {
+    plan = body["plan"]
+    if plan == null { plan = explain_query(cfg, body["target"], t, body["sql"], false) }
+    return cop_explain_plan(cfg, body["target"], t, body["sql"], plan, o)
+  }
+  if blank(body["question"]) { throw "type a question" }
+  return cop_ask(cfg, body["target"], t, body["question"], o)
+}
+
 fn ui_diff_label(side) {
   if type(side) != "dict" { return "?" }
   if blank(side["snapshot"]) { return str(side["target"]) }
   return str(side["target"]) + "@" + str(side["snapshot"])
 }
 
+# ---- wow features: federated query, blast radius, index lab, root cause, PII radar, replay --------
+
+fn ui_fed(body) {
+  cfg = ui_config()["config"]
+  sql = body["sql"]
+  if blank(sql) || blank(trim(sql)) { throw "type a federated query, e.g. select ... from @crm.customers c join @shop.orders o on ..." }
+  started = time_ms()
+  r = fed_run(cfg, [], sql, ui_max_rows(body), UI["timeout"])
+  return {"columns": r["columns"], "rows": rows_as_arrays(r["columns"], r["rows"]), "total": r["total"], "sources": r["sources"], "notes": r["notes"], "ms": time_ms() - started}
+}
+
+fn ui_blast(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  if blank(body["sql"]) { throw "type a statement first" }
+  ui_check_prod(t, body)
+  a = blast_analyze(cfg, body["target"], t, body["sql"], {"timeout_s": UI["timeout"]})
+  if body["rollback"] == true {
+    a["rollback"] = blast_rollback_sql(cfg, body["target"], t, body["sql"], {"timeout_s": UI["timeout"]})
+  }
+  return a
+}
+
+fn ui_indexlab(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  if blank(body["sql"]) { throw "type the slow query first" }
+  ui_check_prod(t, body)
+  o = {"analyze": body["analyze"] == true, "allow_local_index": body["allow_local_index"] == true, "timeout_s": UI["timeout"]}
+  if body["measure"] == true { return plab_measure(cfg, body["target"], t, body["sql"], o) }
+  return plab_suggest(cfg, body["target"], t, body["sql"], o)
+}
+
+fn ui_diagnose(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  o = {"timeout_s": UI["timeout"]}
+  if body["cloudwatch"] != null { o["cloudwatch_minutes"] = body["cloudwatch"] }
+  return plab_diagnose(cfg, body["target"], t, o)
+}
+
+fn ui_pii(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  o = {"timeout_s": UI["timeout"]}
+  if body["sample"] != null { o["sample"] = body["sample"] }
+  if body["tables"] != null { o["tables"] = body["tables"] }
+  return pii_scan(cfg, body["target"], t, o)
+}
+
+fn ui_replay(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  ui_check_prod(t, body)
+  f = {"type": t["type"], "days": body["days"] == null ? 7 : body["days"]}
+  if !blank(body["from"]) { f["target"] = body["from"] }
+  if !blank(body["text"]) { f["text"] = body["text"] }
+  wl = rpl_collect(f)
+  if len(wl["groups"]) == 0 { return {"summary": {"queries": 0}, "results": [], "note": "no recorded read queries match; run some queries first"} }
+  return rpl_run(cfg, body["target"], t, wl, {"max_rows": ui_max_rows(body), "timeout_s": UI["timeout"]})
+}
+
 # Which API calls go into the activity log, and under what action name.
-UI_LOGGED = {"/api/query": "query", "/api/export": "export", "/api/connect": "connect", "/api/tables": "tables", "/api/columns": "columns", "/api/tunnels/stop": "tunnel stop", "/api/table": "inspect", "/api/profile": "profile", "/api/explain": "explain", "/api/discover/apply": "discover", "/api/write": "write", "/api/snapshot": "snapshot", "/api/diff": "diff"}
+UI_LOGGED = {"/api/query": "query", "/api/export": "export", "/api/connect": "connect", "/api/tables": "tables", "/api/columns": "columns", "/api/tunnels/stop": "tunnel stop", "/api/table": "inspect", "/api/profile": "profile", "/api/explain": "explain", "/api/discover/apply": "discover", "/api/write": "write", "/api/snapshot": "snapshot", "/api/diff": "diff", "/api/ai/ask": "ask", "/api/ai/explain": "ask", "/api/ai/fix": "ask", "/api/fed": "fed", "/api/blast": "blast", "/api/indexlab": "indexlab", "/api/diagnose": "diagnose", "/api/pii": "pii", "/api/replay": "replay"}
 
 fn ui_log_call(path, args, res, err, started) {
   action = UI_LOGGED[path]
@@ -359,7 +458,7 @@ fn ui_log_call(path, args, res, err, started) {
     rows = res["rows"]
     if type(rows) != "int" && type(rows) != "number" { rows = len(rows) }
   }
-  if res != null && res["tables"] != null { rows = len(res["tables"]) }
+  if res != null && type(res["tables"]) == "array" { rows = len(res["tables"]) }
   if res != null && res["columns"] != null && path == "/api/columns" { rows = len(res["columns"]) }
   text = args["sql"]
   if path == "/api/columns" || path == "/api/table" || path == "/api/profile" { text = str(args["schema"]) + "." + str(args["table"]) }
@@ -369,10 +468,16 @@ fn ui_log_call(path, args, res, err, started) {
   if path == "/api/connect" && res != null { text = res["message"] }
   if path == "/api/discover/apply" { text = "added " + ui_names(args["targets"]) }
   if path == "/api/snapshot" && res != null { rows = res["tables"] }
+  if path == "/api/ai/ask" { text = "ai: " + str(args["question"]) }
+  if path == "/api/ai/explain" || path == "/api/ai/fix" { text = "ai " + replace(path, "/api/ai/", "") + ": " + str(args["sql"]) }
   if path == "/api/diff" {
     text = ui_diff_label(args["left"]) + " -> " + ui_diff_label(args["right"])
     if res != null { rows = len(res["changes"]) }
   }
+  if res != null && (path == "/api/diagnose" || path == "/api/pii") { rows = len(res["findings"]) }
+  if res != null && (path == "/api/blast" || path == "/api/indexlab") { rows = null }
+  if res != null && path == "/api/replay" { rows = len(res["results"]) }
+  if path == "/api/diagnose" || path == "/api/pii" || path == "/api/replay" { text = null }
   affected = null
   if path == "/api/write" && res != null {
     if res["affected"] != null { rows = res["affected"] }
@@ -396,10 +501,20 @@ fn ui_api(method, path, query, body) {
     if path == "/api/stats" { return log_stats(ui_log_filter(query)) }
     if path == "/api/discover/sources" { return ui_discover_sources() }
     if path == "/api/snapshots" { return ui_snapshots(query) }
+    if path == "/api/ai/status" { return ui_ai_status() }
   }
   if method == "POST" {
+    if path == "/api/ai/ask" { return ui_ai(body, "ask") }
+    if path == "/api/ai/explain" { return ui_ai(body, "explain") }
+    if path == "/api/ai/fix" { return ui_ai(body, "fix") }
     if path == "/api/snapshot" { return ui_snapshot(body) }
     if path == "/api/diff" { return ui_diff(body) }
+    if path == "/api/fed" { return ui_fed(body) }
+    if path == "/api/blast" { return ui_blast(body) }
+    if path == "/api/indexlab" { return ui_indexlab(body) }
+    if path == "/api/diagnose" { return ui_diagnose(body) }
+    if path == "/api/pii" { return ui_pii(body) }
+    if path == "/api/replay" { return ui_replay(body) }
     if path == "/api/discover" { return ui_discover(body) }
     if path == "/api/discover/apply" { return ui_discover_apply(body) }
     if path == "/api/query" { return ui_query(body) }

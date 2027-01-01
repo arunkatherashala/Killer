@@ -1,0 +1,666 @@
+# PII radar: finds columns that hold personal or secret data by their names and by sampled values,
+# and masks such values for display.
+#
+#   pii_classify_column(name, type, sample_values) -> {kind, confidence 0-1, evidence}
+#   pii_scan(cfg, name, target, opts)              -> {target, type, tables_total, tables_scanned, rows_sampled, findings, notes, ms}
+#        findings: [{table, column, kind, confidence, evidence, sample_masked}]  (never raw values)
+#   pii_mask(value, kind)                          -> masked text (e.g. ***-**-1234)
+#   pii_mask_result(result, spec, table=null)      -> copy of {columns, rows, ...} with PII cells masked
+#
+# Killer's regex builtins do not support {n} counts, so every format check below is written by hand.
+
+import "drivers.killer"
+
+PII_KINDS = ["ssn", "email", "phone", "credit_card", "iban", "ip", "dob", "name", "address", "account_no", "api_key", "password_hash"]
+PII_MIN_CONFIDENCE = 0.5
+PII_SAMPLE_ROWS = 200
+PII_MAX_TABLES = 50
+PII_DIGITS = "0123456789"
+PII_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+PII_HEX = "0123456789abcdefABCDEF"
+PII_KEY_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.+/="
+
+# Column-name hints: token-aligned names; strong hints give 1.0, weak ones 0.5.
+PII_HINTS = {
+  "ssn": {"strong": ["ssn", "social_security", "social_security_number", "sin", "tax_id", "taxpayer_id", "tin", "national_id"], "weak": []},
+  "email": {"strong": ["email", "e_mail", "emailaddress", "email_address"], "weak": ["mail"]},
+  "phone": {"strong": ["phone", "telephone", "tel", "mobile", "cell", "phonenumber", "fax", "msisdn"], "weak": []},
+  "credit_card": {"strong": ["card_number", "cardnumber", "credit_card", "creditcard", "cc_number", "ccnum", "cc_num", "pan", "card_no", "cc"], "weak": ["card"]},
+  "iban": {"strong": ["iban"], "weak": []},
+  "ip": {"strong": ["ip", "ip_address", "ipaddress", "ip_addr", "ipv4", "ipv6", "client_ip", "remote_ip"], "weak": []},
+  "dob": {"strong": ["dob", "date_of_birth", "birth_date", "birthdate", "birthday", "bday", "born"], "weak": ["birth"]},
+  "name": {"strong": ["first_name", "last_name", "full_name", "surname", "given_name", "family_name", "firstname", "lastname", "fullname", "middle_name", "maiden_name", "fname", "lname"], "weak": []},
+  "address": {"strong": ["address", "street", "addr", "address1", "address2", "address_line1", "address_line2", "streetaddress"], "weak": []},
+  "account_no": {"strong": ["account_no", "account_number", "accountnumber", "acct_no", "acct_num", "acct", "bank_account", "routing_number", "account_num", "acc_no"], "weak": []},
+  "api_key": {"strong": ["api_key", "apikey", "secret", "secret_key", "access_key", "access_token", "auth_token", "token", "private_key", "client_secret", "refresh_token", "api_token"], "weak": []},
+  "password_hash": {"strong": ["password", "passwd", "pwd", "password_hash", "pass_hash", "passhash", "hashed_password", "password_digest", "pw_hash"], "weak": []}
+}
+
+# A bare "name" column only counts when the table-ish word next to it is about a person.
+PII_PERSON_WORDS = ["user", "customer", "person", "contact", "owner", "holder", "patient", "employee", "member", "client", "cardholder", "account", "full", "display"]
+PII_RULE_NOTES = {
+  "ssn": "SSN format, valid area/group/serial", "credit_card": "card number, Luhn-valid", "iban": "IBAN, mod-97 checksum valid",
+  "email": "email address", "phone": "phone number", "ip": "IP address", "dob": "date of birth", "name": "person name",
+  "address": "street address", "account_no": "account number", "api_key": "API key / token", "password_hash": "password hash or password"
+}
+PII_KEY_PREFIXES = ["sk_live_", "sk_test_", "pk_live_", "rk_live_", "AKIA", "ASIA", "ghp_", "gho_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "AIza", "glpat-", "-----BEGIN"]
+PII_HASH_PREFIXES = ["$2a$", "$2b$", "$2y$", "$argon2", "$1$", "$5$", "$6$", "$pbkdf2", "pbkdf2_sha256$", "pbkdf2_sha1$", "bcrypt$", "scrypt$", "{SSHA}", "{SHA}"]
+
+fn pii_is_digit(c) {
+  return c != "" && index_of(PII_DIGITS, c) >= 0
+}
+
+fn pii_is_letter(c) {
+  return c != "" && index_of(PII_LETTERS, c) >= 0
+}
+
+fn pii_only(s, allowed) {
+  for c in s { if index_of(allowed, c) < 0 { return false } }
+  return true
+}
+
+fn pii_digits(s) {
+  out = ""
+  for c in s { if pii_is_digit(c) { out = out + c } }
+  return out
+}
+
+fn pii_text(v) {
+  if v == null { return null }
+  ty = type(v)
+  if ty == "dict" || ty == "array" || ty == "bool" { return null }
+  if ty == "number" {
+    if v == int(v) { return str(int(v)) }
+    return str(v)
+  }
+  return trim(str(v))
+}
+
+# Column name -> tokens joined by "_" ("billingAddress" -> "billing_address").
+fn pii_tokens(name) {
+  toks = []
+  cur = ""
+  prev_lower = false
+  for c in str(name) {
+    if pii_is_letter(c) || pii_is_digit(c) {
+      if prev_lower && index_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c) >= 0 && cur != "" {
+        push(toks, cur)
+        cur = ""
+      }
+      cur = cur + lower(c)
+      prev_lower = index_of("abcdefghijklmnopqrstuvwxyz", c) >= 0
+    } else {
+      if cur != "" { push(toks, cur) }
+      cur = ""
+      prev_lower = false
+    }
+  }
+  if cur != "" { push(toks, cur) }
+  return toks
+}
+
+fn pii_hint(kind, toks) {
+  joined = "_" + join(toks, "_") + "_"
+  h = PII_HINTS[kind]
+  for w in h["strong"] { if index_of(joined, "_" + w + "_") >= 0 { return 1.0 } }
+  for w in h["weak"] { if index_of(joined, "_" + w + "_") >= 0 { return 0.5 } }
+  if kind == "name" && "name" in toks {
+    if len(toks) == 1 { return 0.5 }
+    for t in toks { if t in PII_PERSON_WORDS { return 1.0 } }
+  }
+  return 0
+}
+
+fn pii_name_hints(name) {
+  toks = pii_tokens(name)
+  out = {}
+  for k in PII_KINDS { out[k] = pii_hint(k, toks) }
+  # "email_address" / "ip_address" / "mac_address" are not postal addresses.
+  for t in toks { if t in ["email", "mail", "ip", "mac", "url", "web", "wallet", "contract"] { out["address"] = 0 } }
+  if out["email"] > 0 || out["ip"] > 0 { out["address"] = 0 }
+  if out["password_hash"] > 0 || out["api_key"] > 0 { out["account_no"] = 0 }
+  return out
+}
+
+# ---- value checks --------------------------------------------------------------------------------
+
+# US SSN: area 001-899 except 666, group 01-99, serial 0001-9999. Without dashes only with a name hint.
+fn pii_ssn_rules(d) {
+  area = int(slice(d, 0, 3))
+  if area == 0 || area == 666 || area >= 900 { return false }
+  if int(slice(d, 3, 5)) == 0 { return false }
+  if int(slice(d, 5, 9)) == 0 { return false }
+  return true
+}
+
+fn pii_is_ssn(s, hint) {
+  if len(s) == 11 && (s[3] == "-" || s[3] == " ") && s[6] == s[3] {
+    d = slice(s, 0, 3) + slice(s, 4, 6) + slice(s, 7, 11)
+    return len(d) == 9 && pii_only(d, PII_DIGITS) && pii_ssn_rules(d)
+  }
+  if hint > 0 && len(s) == 9 && pii_only(s, PII_DIGITS) { return pii_ssn_rules(s) }
+  return false
+}
+
+fn pii_luhn(d) {
+  total = 0
+  alt = false
+  i = len(d) - 1
+  while i >= 0 {
+    n = int(d[i])
+    if alt {
+      n = n * 2
+      if n > 9 { n = n - 9 }
+    }
+    total = total + n
+    alt = !alt
+    i = i - 1
+  }
+  return total % 10 == 0
+}
+
+fn pii_is_card(s, hint) {
+  if !pii_only(s, PII_DIGITS + " -") { return false }
+  d = pii_digits(s)
+  if len(d) < 13 || len(d) > 19 { return false }
+  if index_of("23456", d[0]) < 0 { return false }
+  return pii_luhn(d)
+}
+
+fn pii_is_email(s, hint) {
+  if len(s) > 254 || index_of(s, " ") >= 0 { return false }
+  at = index_of(s, "@")
+  if at < 1 || index_of(slice(s, at + 1, len(s)), "@") >= 0 { return false }
+  loc = slice(s, 0, at)
+  dom = slice(s, at + 1, len(s))
+  if !pii_only(loc, PII_LETTERS + PII_DIGITS + ".!#$%&'*+/=?^_`{|}~-") { return false }
+  if starts_with(loc, ".") || ends_with(loc, ".") { return false }
+  labels = split(dom, ".")
+  if len(labels) < 2 { return false }
+  for l in labels {
+    if l == "" || !pii_only(l, PII_LETTERS + PII_DIGITS + "-") || starts_with(l, "-") || ends_with(l, "-") { return false }
+  }
+  tld = labels[len(labels) - 1]
+  return len(tld) >= 2 && pii_only(tld, PII_LETTERS)
+}
+
+fn pii_is_phone(s, hint) {
+  if !pii_only(s, PII_DIGITS + " -().+") { return false }
+  d = pii_digits(s)
+  lo = 10
+  if hint > 0 { lo = 7 }
+  if len(d) < lo || len(d) > 15 { return false }
+  if index_of(slice(s, 1, len(s)), "+") >= 0 { return false }
+  formatted = starts_with(s, "+") || index_of(s, " ") >= 0 || index_of(s, "-") >= 0 || index_of(s, "(") >= 0 || index_of(s, ".") >= 0
+  return formatted || hint > 0
+}
+
+fn pii_is_iban(s, hint) {
+  t = upper(replace(s, " ", ""))
+  if len(t) < 15 || len(t) > 34 { return false }
+  if !pii_is_letter(t[0]) || !pii_is_letter(t[1]) || !pii_is_digit(t[2]) || !pii_is_digit(t[3]) { return false }
+  if !pii_only(t, PII_DIGITS + "ABCDEFGHIJKLMNOPQRSTUVWXYZ") { return false }
+  r = slice(t, 4, len(t)) + slice(t, 0, 4)
+  rem = 0
+  for c in r {
+    if pii_is_digit(c) { rem = (rem * 10 + int(c)) % 97 } else { rem = (rem * 100 + ord(c) - 55) % 97 }
+  }
+  return rem == 1
+}
+
+fn pii_is_ipv4(s) {
+  parts = split(s, ".")
+  if len(parts) != 4 { return false }
+  for p in parts {
+    if p == "" || len(p) > 3 || !pii_only(p, PII_DIGITS) || int(p) > 255 { return false }
+    if len(p) > 1 && p[0] == "0" { return false }
+  }
+  return true
+}
+
+fn pii_is_ipv6(s) {
+  if index_of(s, ":") < 0 || len(s) < 3 || len(s) > 45 { return false }
+  if !pii_only(s, PII_HEX + ":.") { return false }
+  groups = split(s, ":")
+  if len(groups) < 3 || len(groups) > 8 { return false }
+  empties = 0
+  for g in groups {
+    if g == "" { empties = empties + 1 } else if len(g) > 4 && !pii_is_ipv4(g) { return false }
+  }
+  if empties == 0 && len(groups) != 8 { return false }
+  return index_of(s, ":::") < 0
+}
+
+fn pii_is_ip(s, hint) {
+  return pii_is_ipv4(s) || pii_is_ipv6(s)
+}
+
+fn pii_this_year() {
+  return 1970 + int(time_ms() / 31556952000)
+}
+
+# YYYY-MM-DD (optionally followed by a time) or MM/DD/YYYY -> [y, m, d] or null.
+fn pii_date_parts(s) {
+  if len(s) >= 10 && s[4] == "-" && s[7] == "-" {
+    y = slice(s, 0, 4)
+    m = slice(s, 5, 7)
+    d = slice(s, 8, 10)
+    if pii_only(y + m + d, PII_DIGITS) && (len(s) == 10 || s[10] == "T" || s[10] == " ") { return [int(y), int(m), int(d)] }
+    return null
+  }
+  if len(s) == 10 && s[2] == "/" && s[5] == "/" {
+    m = slice(s, 0, 2)
+    d = slice(s, 3, 5)
+    y = slice(s, 6, 10)
+    if pii_only(y + m + d, PII_DIGITS) { return [int(y), int(m), int(d)] }
+  }
+  return null
+}
+
+fn pii_is_dob(s, hint) {
+  if hint == 0 { return false }
+  p = pii_date_parts(s)
+  if p == null { return false }
+  return p[0] >= 1900 && p[0] <= pii_this_year() && p[1] >= 1 && p[1] <= 12 && p[2] >= 1 && p[2] <= 31
+}
+
+fn pii_is_name(s, hint) {
+  if hint == 0 || len(s) < 2 || len(s) > 60 { return false }
+  words = split(s, " ")
+  if len(words) > 4 { return false }
+  for w in words {
+    if w == "" || !pii_only(w, PII_LETTERS + "'-.") || !pii_is_letter(w[0]) { return false }
+    if upper(w[0]) != w[0] { return false }
+  }
+  return true
+}
+
+fn pii_is_address(s, hint) {
+  if hint == 0 || len(s) < 5 || len(s) > 200 { return false }
+  has_d = false
+  has_l = false
+  for c in s {
+    if pii_is_digit(c) { has_d = true }
+    if pii_is_letter(c) { has_l = true }
+  }
+  return has_d && has_l && index_of(trim(s), " ") > 0
+}
+
+fn pii_is_account(s, hint) {
+  if hint == 0 { return false }
+  t = replace(replace(s, " ", ""), "-", "")
+  if len(t) < 6 || len(t) > 20 || !pii_only(t, PII_DIGITS + PII_LETTERS) { return false }
+  return len(pii_digits(t)) >= 4
+}
+
+fn pii_is_uuid(s) {
+  return len(s) == 36 && s[8] == "-" && s[13] == "-" && s[18] == "-" && s[23] == "-" && pii_only(replace(s, "-", ""), PII_HEX)
+}
+
+fn pii_is_api_key(s, hint) {
+  for p in PII_KEY_PREFIXES { if starts_with(s, p) && len(s) >= 16 { return true } }
+  if hint == 0 || len(s) < 20 || !pii_only(s, PII_KEY_CHARS) || pii_is_uuid(s) { return false }
+  up = false
+  lo = false
+  dg = false
+  for c in s {
+    if index_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c) >= 0 { up = true }
+    if index_of("abcdefghijklmnopqrstuvwxyz", c) >= 0 { lo = true }
+    if pii_is_digit(c) { dg = true }
+  }
+  return dg && (up || lo)
+}
+
+fn pii_hash_format(s) {
+  for p in PII_HASH_PREFIXES { if starts_with(s, p) { return true } }
+  return false
+}
+
+fn pii_is_password_hash(s, hint) {
+  if pii_hash_format(s) && index_of(s, " ") < 0 && len(s) >= 20 { return true }
+  if hint == 0 { return false }
+  if len(s) in [32, 40, 64, 128] && pii_only(s, PII_HEX) { return true }
+  # With a password-like name anything non-trivial counts (plaintext passwords are worse than hashes).
+  return len(s) >= 4
+}
+
+fn pii_check(kind, s, hint) {
+  if kind == "ssn" { return pii_is_ssn(s, hint) }
+  if kind == "email" { return pii_is_email(s, hint) }
+  if kind == "phone" { return pii_is_phone(s, hint) }
+  if kind == "credit_card" { return pii_is_card(s, hint) }
+  if kind == "iban" { return pii_is_iban(s, hint) }
+  if kind == "ip" { return pii_is_ip(s, hint) }
+  if kind == "dob" { return pii_is_dob(s, hint) }
+  if kind == "name" { return pii_is_name(s, hint) }
+  if kind == "address" { return pii_is_address(s, hint) }
+  if kind == "account_no" { return pii_is_account(s, hint) }
+  if kind == "api_key" { return pii_is_api_key(s, hint) }
+  if kind == "password_hash" { return pii_is_password_hash(s, hint) }
+  return false
+}
+
+fn pii_round(x) {
+  return round(x * 100) / 100
+}
+
+# Scores every kind from the name hint and the share of sampled values that pass its check.
+fn pii_classify_column(name, type_, sample_values) {
+  hints = pii_name_hints(name)
+  vals = []
+  if type(sample_values) == "array" {
+    for v in sample_values {
+      t = pii_text(v)
+      if !blank(t) { push(vals, t) }
+    }
+  }
+  n = len(vals)
+  best = null
+  best_conf = 0
+  best_hits = 0
+  date_type = index_of(lower(str(type_)), "date") >= 0 || index_of(lower(str(type_)), "time") >= 0
+  for k in PII_KINDS {
+    h = hints[k]
+    conf = 0
+    hits = 0
+    if n == 0 {
+      conf = 0.6 * h
+      if k == "dob" && h > 0 && date_type { conf = 0.7 }
+    } else {
+      for s in vals { if pii_check(k, s, h) { hits = hits + 1 } }
+      ratio = hits / n
+      if h > 0 { conf = 0.3 * h + 0.7 * ratio } else { conf = 0.9 * ratio }
+      if k == "password_hash" && h > 0 && hits > 0 { conf = conf * 0.95 }
+    }
+    if conf > best_conf {
+      best = k
+      best_conf = conf
+      best_hits = hits
+    }
+  }
+  if best == null || best_conf < PII_MIN_CONFIDENCE {
+    ev = "no PII signal"
+    if best != null { ev = f"weak signal for {best} ({pii_round(best_conf)})" }
+    return {"kind": null, "confidence": 0, "evidence": ev}
+  }
+  parts = []
+  if hints[best] >= 1 { push(parts, f"column name suggests {best}") } else if hints[best] > 0 { push(parts, f"column name hints at {best}") }
+  if n > 0 {
+    note = PII_RULE_NOTES[best]
+    push(parts, f"{best_hits}/{n} sampled values look like {note}")
+  } else { push(parts, "no non-empty values sampled") }
+  if best == "password_hash" && n > 0 {
+    hashed = 0
+    for s in vals { if pii_hash_format(s) { hashed = hashed + 1 } }
+    if hashed < best_hits { push(parts, f"{best_hits - hashed} value(s) are not a known hash format (plaintext?)") }
+  }
+  return {"kind": best, "confidence": pii_round(best_conf), "evidence": join(parts, "; ")}
+}
+
+# ---- masking -------------------------------------------------------------------------------------
+
+# Replaces letters and digits with * except the last `keep` of them; punctuation stays.
+fn pii_mask_keep_last(s, keep) {
+  total = 0
+  for c in s { if pii_is_digit(c) || pii_is_letter(c) { total = total + 1 } }
+  out = ""
+  seen = 0
+  for c in s {
+    if pii_is_digit(c) || pii_is_letter(c) {
+      seen = seen + 1
+      if seen > total - keep { out = out + c } else { out = out + "*" }
+    } else {
+      out = out + c
+    }
+  }
+  return out
+}
+
+fn pii_mask_words(s) {
+  out = []
+  for w in split(s, " ") {
+    if w == "" { push(out, w) } else if pii_is_digit(w[0]) { push(out, repeat("*", len(w))) } else { push(out, w[0] + "***") }
+  }
+  return join(out, " ")
+}
+
+fn pii_mask(value, kind) {
+  if value == null { return null }
+  s = pii_text(value)
+  if s == null { s = json_stringify(value) }
+  if s == "" { return s }
+  if kind == "ssn" {
+    d = pii_digits(s)
+    if len(d) < 4 { return "***-**-****" }
+    return "***-**-" + slice(d, len(d) - 4, len(d))
+  }
+  if kind == "email" {
+    at = index_of(s, "@")
+    if at < 1 { return pii_mask_keep_last(s, 0) }
+    return s[0] + "***" + slice(s, at, len(s))
+  }
+  if kind == "credit_card" {
+    d = pii_digits(s)
+    if len(d) < 4 { return "**** **** **** ****" }
+    return "**** **** **** " + slice(d, len(d) - 4, len(d))
+  }
+  if kind == "phone" || kind == "account_no" { return pii_mask_keep_last(s, 4) }
+  if kind == "iban" {
+    t = replace(s, " ", "")
+    if len(t) < 8 { return repeat("*", len(t)) }
+    return slice(t, 0, 2) + repeat("*", len(t) - 6) + slice(t, len(t) - 4, len(t))
+  }
+  if kind == "ip" {
+    if pii_is_ipv4(s) { return split(s, ".")[0] + ".*.*.*" }
+    if index_of(s, ":") > 0 { return split(s, ":")[0] + ":****" }
+    return repeat("*", len(s))
+  }
+  if kind == "dob" {
+    p = pii_date_parts(s)
+    if p != null { return str(p[0]) + "-**-**" }
+    return pii_mask_keep_last(s, 0)
+  }
+  if kind == "name" || kind == "address" { return pii_mask_words(s) }
+  if kind == "api_key" {
+    if len(s) <= 8 { return "********" }
+    return slice(s, 0, 4) + "********"
+  }
+  if kind == "password_hash" { return "********" }
+  if len(s) <= 8 { return repeat("*", len(s)) }
+  return pii_mask_keep_last(s, 4)
+}
+
+# ---- result masking ------------------------------------------------------------------------------
+
+# Nested documents (MongoDB, DynamoDB) are flattened to dotted paths, three levels deep.
+fn pii_flatten(row, prefix, depth, out) {
+  for k in keys(row) {
+    v = row[k]
+    p = prefix == "" ? str(k) : prefix + "." + str(k)
+    if type(v) == "dict" && depth < 3 { pii_flatten(v, p, depth + 1, out) } else { out[p] = v }
+  }
+  return out
+}
+
+# {column: kind} from findings (optionally for one table), a {column: kind} dict, or, when spec is
+# null, by classifying the result's own columns.
+fn pii_kinds_of(result, spec, table) {
+  out = {}
+  if type(spec) == "dict" {
+    for k in keys(spec) { if spec[k] != null { out[k] = spec[k] } }
+    return out
+  }
+  if type(spec) == "array" {
+    for f in spec {
+      if f["kind"] != null && (blank(table) || blank(f["table"]) || f["table"] == table || ends_with(str(f["table"]), "." + table)) { out[f["column"]] = f["kind"] }
+    }
+    return out
+  }
+  cols = {}
+  for r in result["rows"] {
+    if type(r) == "dict" {
+      for k in keys(pii_flatten(r, "", 0, {})) { if !contains(cols, k) { cols[k] = [] } }
+    }
+  }
+  for r in result["rows"] {
+    if type(r) == "dict" {
+      flat = pii_flatten(r, "", 0, {})
+      for k in keys(flat) { push(cols[k], flat[k]) }
+    }
+  }
+  for k in keys(cols) {
+    c = pii_classify_column(k, null, cols[k])
+    if c["kind"] != null { out[k] = c["kind"] }
+  }
+  return out
+}
+
+fn pii_mask_result(result, spec, table=null) {
+  kinds = pii_kinds_of(result, spec, table)
+  lk = {}
+  for k in keys(kinds) { lk[lower(k)] = kinds[k] }
+  rows = []
+  masked = {}
+  for r in result["rows"] {
+    if type(r) != "dict" {
+      push(rows, r)
+      continue
+    }
+    nr = json_parse(json_stringify(r))
+    for col in keys(lk) {
+      parts = split(col, ".")
+      hit = null
+      for k in keys(nr) { if lower(k) == parts[0] { hit = k } }
+      if hit != null {
+        if len(parts) == 1 {
+          nr[hit] = pii_mask(nr[hit], lk[col])
+        } else if type(nr[hit]) == "dict" {
+          nr[hit] = pii_mask_nested(nr[hit], parts, 1, lk[col])
+        }
+        masked[col] = lk[col]
+      }
+    }
+    push(rows, nr)
+  }
+  out = {}
+  for k in keys(result) { out[k] = result[k] }
+  out["rows"] = rows
+  out["masked"] = masked
+  return out
+}
+
+# Case-insensitive walk for dotted paths.
+fn pii_mask_nested(v, parts, i, kind) {
+  if i >= len(parts) { return pii_mask(v, kind) }
+  if type(v) != "dict" { return v }
+  for k in keys(v) {
+    if lower(k) == parts[i] { v[k] = pii_mask_nested(v[k], parts, i + 1, kind) }
+  }
+  return v
+}
+
+# ---- scanning ------------------------------------------------------------------------------------
+
+# Rewrites the driver's "open this table" query to read `n` rows instead of 100.
+fn pii_sample_query(target, t, n) {
+  q = t["query"]
+  if blank(q) { return null }
+  ns = str(n)
+  if ends_with(q, " limit 100") { return slice(q, 0, len(q) - 3) + ns }
+  if starts_with(q, "select top 100 ") { return "select top " + ns + " " + slice(q, 15, len(q)) }
+  if ends_with(q, ".limit(100)") { return slice(q, 0, len(q) - 4) + ns + ")" }
+  if index_of(q, "\"size\": 100") >= 0 { return replace(q, "\"size\": 100", "\"size\": " + ns) }
+  return q
+}
+
+fn pii_table_key(t) {
+  if blank(t["schema"]) || t["schema"] == "main" { return str(t["name"]) }
+  return str(t["schema"]) + "." + str(t["name"])
+}
+
+fn pii_opt(opts, k, d) {
+  if type(opts) != "dict" || opts[k] == null { return d }
+  return opts[k]
+}
+
+fn pii_scan(cfg, name, target, opts) {
+  started = time_ms()
+  ty = target["type"]
+  if ty == "redis" { throw "PII scan is not available for Redis: keys have no columns to classify" }
+  sample = pii_opt(opts, "sample", PII_SAMPLE_ROWS)
+  max_tables = pii_opt(opts, "max_tables", PII_MAX_TABLES)
+  min_conf = pii_opt(opts, "min_confidence", PII_MIN_CONFIDENCE)
+  timeout = pii_opt(opts, "timeout_s", 60)
+  only = pii_opt(opts, "tables", null)
+  views = pii_opt(opts, "views", false)
+  notes = []
+  tables = []
+  for t in driver_tables(cfg, name, target) {
+    kind = lower(str(t["kind"]))
+    keep = views || index_of(kind, "view") < 0
+    if type(only) == "array" && len(only) > 0 { keep = t["name"] in only || pii_table_key(t) in only }
+    if keep { push(tables, t) }
+  }
+  total = len(tables)
+  if total > max_tables {
+    push(notes, f"only the first {max_tables} of {total} tables were scanned")
+    tables = slice(tables, 0, max_tables)
+  }
+  findings = []
+  rows_sampled = 0
+  scanned = 0
+  for t in tables {
+    key = pii_table_key(t)
+    try {
+      rows = run_query(cfg, name, target, pii_sample_query(target, t, sample), sample, timeout)["rows"]
+      rows_sampled = rows_sampled + len(rows)
+      cols = {}
+      order = []
+      for r in rows {
+        if type(r) == "dict" {
+          flat = pii_flatten(r, "", 0, {})
+          for k in keys(flat) {
+            if !contains(cols, k) {
+              cols[k] = []
+              push(order, k)
+            }
+            push(cols[k], flat[k])
+          }
+        }
+      }
+      types = {}
+      if len(rows) == 0 {
+        try {
+          for c in driver_columns(cfg, name, target, t["schema"], t["name"]) {
+            push(order, c["name"])
+            cols[c["name"]] = []
+            types[c["name"]] = c["type"]
+          }
+        } catch e0 { push(notes, key + ": no rows and no column list (" + first_line(str(e0)) + ")") }
+      }
+      for col in order {
+        c = pii_classify_column(col, types[col], cols[col])
+        if c["kind"] != null && c["confidence"] >= min_conf {
+          push(findings, {"table": key, "column": col, "kind": c["kind"], "confidence": c["confidence"], "evidence": c["evidence"], "sample_masked": pii_masked_samples(cols[col], c["kind"])})
+        }
+      }
+      scanned = scanned + 1
+    } catch e {
+      push(notes, key + ": " + first_line(str(e)))
+    }
+  }
+  return {"target": name, "type": ty, "tables_total": total, "tables_scanned": scanned, "rows_sampled": rows_sampled,
+    "findings": findings, "notes": notes, "ms": time_ms() - started}
+}
+
+fn pii_masked_samples(vals, kind) {
+  out = []
+  for v in vals {
+    t = pii_text(v)
+    if !blank(t) && len(out) < 3 {
+      m = pii_mask(t, kind)
+      if !(m in out) { push(out, m) }
+    }
+  }
+  return out
+}

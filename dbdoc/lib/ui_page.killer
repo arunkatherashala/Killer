@@ -200,6 +200,7 @@ table.grid td.rn { cursor: pointer; }
     <button id="tab_query" class="on">Query</button>
     <button id="tab_monitor">Monitor</button>
     <button id="tab_logs">Logs</button>
+    <button id="tab_schema" title="Compare schemas, save snapshots and see how a schema changed over time">Schema</button>
   </nav>
   <div class="cfg" id="cfg"></div>
   <button id="btnSnippets" title="Saved queries (Ctrl+S saves the current one)">Saved</button>
@@ -236,6 +237,12 @@ table.grid td.rn { cursor: pointer; }
         <button id="btnExplain" title="Show the query plan (EXPLAIN)">Explain</button>
         <label class="muted" title="EXPLAIN ANALYZE really runs the query (still read-only) to show real times and row counts"><input type="checkbox" id="exAnalyze"> analyze</label>
         <button id="btnFormat" title="Format the SQL (Ctrl+Shift+F)">Format</button>
+        <button id="btnAi" title="Ask the AI assistant: it sees only this target's schema, and every table and column it uses is checked">Ask AI</button>
+        <button id="btnIdx" title="Index lab: which index would make this query faster, and by how much (SQLite/DuckDB: really measured, then rolled back)">Index lab</button>
+        <button id="btnPii" title="PII radar: sample every table of this target and find SSNs, cards, emails, phones... (only masked values are shown)">PII scan</button>
+        <button id="btnReplay" title="Replay the read queries recorded in the activity log on this target and compare timings">Replay</button>
+        <label class="muted" title="Mask SSNs, cards, emails, phones... in the results before they reach the page"><input type="checkbox" id="maskPii"> mask PII</label>
+        <label class="muted" title="Federated: one SQL across targets. Write @target.table (or @target.schema.table) after FROM/JOIN"><input type="checkbox" id="fedMode"> across targets</label>
         <span class="muted" style="margin-left:8px">max rows</span><input type="number" id="maxRows" min="1" max="100000">
         <span class="grow"></span>
         <input id="filter" placeholder="filter results" style="padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);width:180px">
@@ -257,7 +264,11 @@ table.grid td.rn { cursor: pointer; }
         <select id="mEvery"><option value="5000">5 s</option><option value="10000" selected>10 s</option><option value="30000">30 s</option><option value="60000">1 min</option></select>
         <button class="primary" id="mStart">Start</button>
         <span class="muted" id="mInfo"></span>
+        <span class="grow" style="flex:1"></span>
+        <select id="mCw" title="Also pull RDS CloudWatch metrics for the last..."><option value="">no CloudWatch</option><option value="60">CloudWatch 1 h</option><option value="360">CloudWatch 6 h</option><option value="1440">CloudWatch 24 h</option></select>
+        <button id="mDiagBtn" title="Root cause: look at queries, locks, indexes, dead rows, cache and connections and rank what is wrong">Root cause</button>
       </div>
+      <div id="mDiag"></div>
       <div id="mNote"></div>
       <div class="panels" id="mPanels"></div>
       <div id="mSessions"></div>
@@ -278,7 +289,7 @@ table.grid td.rn { cursor: pointer; }
         <h2>Logs</h2>
         <select id="lRange"><option value="900000">last 15 min</option><option value="3600000">last 1 hour</option><option value="86400000" selected>last 24 hours</option><option value="604800000">last 7 days</option><option value="2592000000">last 30 days</option></select>
         <select id="lTarget"></select>
-        <select id="lAction"><option value="">all actions</option><option>query</option><option>export</option><option>connect</option><option>tables</option><option>columns</option><option>tunnel stop</option></select>
+        <select id="lAction"><option value="">all actions</option><option>query</option><option>export</option><option>connect</option><option>tables</option><option>columns</option><option>tunnel stop</option><option>write</option><option>snapshot</option><option>diff</option><option>ask</option><option>fed</option><option>blast</option><option>indexlab</option><option>diagnose</option><option>pii</option><option>replay</option></select>
         <select id="lStatus"><option value="">ok and errors</option><option value="error">errors only</option><option value="ok">ok only</option></select>
         <input type="text" id="lText" placeholder="search text, SQL or error" style="width:220px">
         <button class="primary" id="lSearch">Search</button>
@@ -289,6 +300,24 @@ table.grid td.rn { cursor: pointer; }
       </div>
       <div id="lInfo" class="muted"></div>
       <div class="results" id="lResults"></div>
+    </div>
+    <div class="view scroll" id="view_schema">
+      <div class="sect">
+        <h2>Schema diff</h2>
+        <select id="sLeft" title="Left side: the schema you have"></select>
+        <select id="sLeftSnap" title="Now, or a saved snapshot"></select>
+        <span class="muted">to</span>
+        <select id="sRight" title="Right side: the schema you want"></select>
+        <select id="sRightSnap" title="Now, or a saved snapshot"></select>
+        <button class="primary" id="sDiff">Compare</button>
+        <span class="grow" style="flex:1"></span>
+        <button id="sSnap" title="Save the left target's schema now, to compare against later">Save snapshot of left</button>
+      </div>
+      <div id="sInfo"></div>
+      <div class="tabs" id="sView" style="margin:6px 0"><button id="svChanges" class="on">Changes</button><button id="svSql" title="SQL that makes the left side match the right side">Migration SQL</button></div>
+      <div id="sOut" class="results"><div class="empty">Pick two targets, or a target and one of its saved snapshots, and press Compare. Only the catalog is read.</div></div>
+      <div class="sect" style="margin-top:14px"><h2>Timeline</h2><span class="muted" id="sTlInfo">saved snapshots of the left target, newest first</span></div>
+      <div id="sTimeline"></div>
     </div>
   </main>
 </div>
@@ -462,7 +491,7 @@ function currentSql() {
 }
 
 function body(extra) {
-  return Object.assign({ target: state.target.name, sql: currentSql(), max_rows: Number($("maxRows").value) || state.maxRows, confirm_prod: $("prodOk").checked }, extra || {});
+  return Object.assign({ target: state.target.name, sql: currentSql(), max_rows: Number($("maxRows").value) || state.maxRows, confirm_prod: $("prodOk").checked, mask_pii: $("maskPii").checked }, extra || {});
 }
 
 function needProdOk() {
@@ -524,10 +553,154 @@ function showWriteResult(r, sql, confirm) {
   else if (r.previewed) text = "PREVIEW: " + n + " row(s) would change. It was rolled back - nothing is saved yet." + note;
   state.pending = { sql, confirm };
   const s = $("status");
+  const blast = h("div", { class: "blast muted", text: "Checking blast radius (cascades, views, locks)..." });
+  const commitBtn = h("button", { class: "danger", text: "Commit", title: "Run it for real", onclick: () => {
+    if (blast.dataset.risk === "high" && !window.confirm("Blast radius is HIGH for this change. Commit anyway?")) return;
+    runWrite(true, confirm, sql);
+  } });
   s.replaceChildren(h("div", { class: "wbanner" },
     h("div", { class: "msg warn", text }),
-    h("button", { class: "danger", text: "Commit", title: "Run it for real", onclick: () => runWrite(true, confirm, sql) }),
-    h("button", { text: "Discard", onclick: () => { state.pending = null; showStatus("", "Discarded - nothing changed."); } })));
+    commitBtn,
+    h("button", { text: "Discard", onclick: () => { state.pending = null; showStatus("", "Discarded - nothing changed."); } })), blast);
+  loadBlast(blast, sql);
+}
+
+const RISK_CLS = { low: "ok", medium: "warn", high: "err" };
+async function loadBlast(box, sql) {
+  let a;
+  try { a = await api("POST", "/api/blast", body({ sql })); }
+  catch (e) { box.replaceChildren(h("span", { class: "muted", text: "blast radius: " + e.message })); return; }
+  box.dataset.risk = a.risk;
+  box.classList.remove("muted");
+  const kids = [h("div", { class: "msg " + (RISK_CLS[a.risk] || "warn"), text: "Blast radius: " + String(a.risk).toUpperCase() })];
+  for (const st of a.statements || []) {
+    const n = st.rows_affected != null ? st.rows_affected : "~" + st.rows_estimated;
+    const lines = [st.op + " " + (st.table || "") + ": " + n + " row(s)"];
+    for (const c of st.fk_cascades || []) lines.push("  ".repeat(c.depth || 1) + "-> " + c.table + " (" + c.action + "): " + c.rows + " rows " + (c.effect || ""));
+    for (const v of st.dependent_views || []) lines.push("  view depends on it: " + (v.schema ? v.schema + "." : "") + v.name);
+    if (st.lock) lines.push("  lock: " + st.lock.mode + " - " + st.lock.note);
+    for (const x of st.reasons || []) lines.push("  why: " + x);
+    kids.push(h("pre", { class: "code", style: "white-space:pre-wrap;margin:4px 0", text: lines.join(NL) }));
+  }
+  for (const x of a.notes || []) kids.push(h("div", { class: "muted", text: "note: " + x }));
+  kids.push(h("button", { text: "Download rollback script", title: "Saves the rows this change touches as SQL that puts them back", onclick: async (ev) => {
+    const b = ev.target; busy(b, true, "Building...");
+    let done = null;
+    try {
+      const r = await api("POST", "/api/blast", body({ sql, rollback: true }));
+      const blob = new Blob([r.rollback.sql], { type: "text/plain" });
+      const link = h("a", { href: URL.createObjectURL(blob), download: "dbdoc-rollback-" + state.target.name + ".sql" });
+      document.body.append(link); link.click(); link.remove();
+      done = "Rollback saved (" + r.rollback.rows + " rows" + (r.rollback.capped ? ", capped" : "") + ")";
+    } catch (e) { done = "Rollback failed: " + e.message; }
+    busy(b, false);
+    if (done) b.textContent = done;
+  } }));
+  box.replaceChildren(...kids);
+}
+
+function miniTable(cols, rows) {
+  return h("table", { class: "grid" }, h("thead", null, h("tr", null, ...cols.map((c) => h("th", { text: c })))),
+    h("tbody", null, ...rows.map((r) => h("tr", null, ...r.map(cell)))));
+}
+
+async function openIndexLab() {
+  if (!state.target || !currentSql().trim()) return;
+  if (needProdOk()) return;
+  openDrawer("Index lab - " + state.target.name, null);
+  $("drawer").classList.add("wide");
+  const b = $("dBody");
+  const local = ["sqlite", "duckdb"].includes(state.target.type);
+  const meas = h("input", { type: "checkbox" });
+  const go = h("button", { class: "primary", text: "Find indexes" });
+  const out = h("div");
+  b.append(h("div", { class: "muted", text: "dbdoc reads the plan of the query in the editor and suggests indexes. " + (local ? "Measure really builds each index inside a transaction, times the query, then rolls it back." : "On server databases Measure uses hypothetical indexes (hypopg) when available, otherwise planner estimates - nothing is created.") }),
+    h("label", { class: "muted" }, meas, " measure (before / after)"), h("div", { style: "padding:8px 0" }, go), out);
+  go.onclick = async () => {
+    busy(go, true, "Working...");
+    try {
+      const r = await api("POST", "/api/indexlab", body({ measure: meas.checked, allow_local_index: meas.checked && local, analyze: $("exAnalyze").checked }));
+      const c = r.candidates || [];
+      const kids = [];
+      if (!c.length) kids.push(h("div", { class: "msg ok", text: "No index suggestions: the plan already uses indexes, or the tables are too small to matter." }));
+      else if (meas.checked) kids.push(miniTable(["index", "before", "after", "gain %", "measured", "why"], c.map((x) => [x.sql, x.cost_before, x.cost_after, x.gain_pct, x.measured, x.error || x.reason])));
+      else kids.push(miniTable(["index", "why"], c.map((x) => [x.sql, x.reason])));
+      if (c.length) kids.push(h("button", { text: "Put the CREATE INDEX in a new query tab", onclick: () => { closeDrawer(); newQTab(c.map((x) => x.sql + ";").join(NL)); } }));
+      for (const x of r.notes || []) kids.push(h("div", { class: "muted", text: "note: " + x }));
+      out.replaceChildren(...kids);
+    } catch (e) { out.replaceChildren(h("div", { class: "msg err", text: e.message })); }
+    busy(go, false);
+  };
+}
+
+async function openPii() {
+  if (!state.target) return;
+  openDrawer("PII radar - " + state.target.name, null);
+  $("drawer").classList.add("wide");
+  const b = $("dBody");
+  b.append(h("div", { class: "muted", text: "Sampling up to 200 rows per table. Values never leave dbdoc unmasked." }));
+  try {
+    const r = await api("POST", "/api/pii", { target: state.target.name });
+    const f = r.findings || [];
+    b.replaceChildren(h("div", { class: "msg " + (f.length ? "warn" : "ok"), text: f.length ? f.length + " column(s) hold personal data" : "No personal data found" }),
+      h("div", { class: "muted", text: "scanned " + r.tables_scanned + " of " + r.tables_total + " tables, " + r.rows_sampled + " sample rows, " + r.ms + " ms" }));
+    if (f.length) b.append(miniTable(["table", "column", "kind", "confidence", "example (masked)", "evidence"], f.map((x) => [x.table, x.column, x.kind, x.confidence, Array.isArray(x.sample_masked) ? x.sample_masked.join(", ") : x.sample_masked, x.evidence])),
+      h("div", { class: "muted", text: "Tick 'mask PII' in the query bar to mask these in results." }));
+    for (const x of r.notes || []) b.append(h("div", { class: "muted", text: "note: " + x }));
+  } catch (e) { b.replaceChildren(h("div", { class: "msg err", text: e.message })); }
+}
+
+async function openReplay() {
+  if (!state.target) return;
+  if (needProdOk()) return;
+  openDrawer("Workload replay - " + state.target.name, null);
+  $("drawer").classList.add("wide");
+  const b = $("dBody");
+  const from = h("select", null, h("option", { value: "", text: "queries recorded on any target of this type" }), ...state.targets.map((t) => h("option", { value: t.name, text: "queries recorded on " + t.name })));
+  const days = h("select", null, ...[1, 7, 30].map((d) => h("option", { value: d, text: "last " + d + " day(s)" })));
+  days.value = "7";
+  const go = h("button", { class: "primary", text: "Replay" });
+  const out = h("div");
+  b.append(h("div", { class: "muted", text: "Read-only queries from the activity log are run 3 times each on " + state.target.name + " and compared with their recorded p50. Writes are never replayed." }),
+    h("div", { class: "bar" }, from, days, go), out);
+  go.onclick = async () => {
+    busy(go, true, "Replaying...");
+    try {
+      const r = await api("POST", "/api/replay", { target: state.target.name, from: from.value, days: Number(days.value), confirm_prod: $("prodOk").checked });
+      const s = r.summary || {};
+      const kids = [];
+      if (r.note) kids.push(h("div", { class: "msg warn", text: r.note }));
+      else kids.push(h("div", { class: "msg " + (s.regressions ? "err" : "ok"), text: s.replayed + " queries replayed: " + s.regressions + " slower, " + s.faster + " faster, " + s.same + " same, " + s.new + " new, " + s.errors + " errors" }));
+      if ((r.results || []).length) kids.push(miniTable(["status", "runs", "recorded p50", "now p50", "now p95", "change %", "query"], r.results.map((x) => [x.status, x.count, x.recorded_p50, x.replay_p50, x.replay_p95, x.change_pct, x.query + (x.error ? "  [" + x.error + "]" : "")])));
+      out.replaceChildren(...kids);
+    } catch (e) { out.replaceChildren(h("div", { class: "msg err", text: e.message })); }
+    busy(go, false);
+  };
+}
+
+const SEV_CLS = { critical: "err", high: "err", warning: "warn", medium: "warn", info: "ok", low: "ok" };
+async function runDiagnose() {
+  const name = $("mTarget").value;
+  if (!name) return;
+  const btn = $("mDiagBtn"), box = $("mDiag");
+  busy(btn, true, "Diagnosing...");
+  try {
+    const req = { target: name };
+    if ($("mCw").value) req.cloudwatch = Number($("mCw").value);
+    const r = await api("POST", "/api/diagnose", req);
+    const f = r.findings || [];
+    const kids = [h("div", { class: "msg " + (f.length ? "warn" : "ok"), text: "Root cause for " + name + ": " + (f.length ? f.length + " finding(s), worst first" : "nothing wrong found") + " (" + r.ms + " ms)" })];
+    for (const x of f) kids.push(h("div", { class: "msg " + (SEV_CLS[x.severity] || "warn"), style: "margin-top:4px" }, h("b", { text: String(x.severity).toUpperCase() + " " + x.area + ": " }), h("span", { text: x.text }),
+      x.evidence ? h("div", { class: "muted", text: typeof x.evidence === "string" ? x.evidence : JSON.stringify(x.evidence) }) : null));
+    for (const x of r.notes || []) kids.push(h("div", { class: "muted", text: "note: " + x }));
+    const cw = r.facts && r.facts.cloudwatch;
+    if (cw && cw.metrics) {
+      const rows = Object.keys(cw.metrics).filter((k) => cw.metrics[k].latest != null).map((k) => { const m = cw.metrics[k]; const f = (v) => (v == null ? null : Math.round(v * 100) / 100); return [k, f(m.latest), f(m.avg), f(m.max), m.unit]; });
+      if (rows.length) kids.push(h("h3", { text: "CloudWatch, last " + cw.minutes + " min" }), miniTable(["metric", "now", "avg", "max", "unit"], rows));
+    }
+    box.replaceChildren(...kids);
+  } catch (e) { box.replaceChildren(h("div", { class: "msg err", text: e.message })); }
+  busy(btn, false);
 }
 
 function askConfirm(danger, sql, commit) {
@@ -658,11 +831,14 @@ async function runQuery() {
   showStatus("", "");
   const started = performance.now();
   try {
-    const r = await api("POST", "/api/query", body());
+    const fed = $("fedMode").checked;
+    const r = await api("POST", fed ? "/api/fed" : "/api/query", body());
     r.sql = currentSql();
     state.result = r; state.sortCol = -1; state.edits = {};
     addHistory(state.target.name, currentSql());
     let text = r.rows.length + " row" + (r.rows.length === 1 ? "" : "s") + " in " + r.ms + " ms" + (r.note ? "  -  " + r.note : "");
+    if (r.masked && Object.keys(r.masked).length) text += "  -  masked: " + Object.keys(r.masked).map((k) => k + " (" + r.masked[k] + ")").join(", ");
+    if (fed) text += "  -  " + (r.sources || []).map((s) => "@" + s.target + " " + s.alias + ": " + s.rows + " rows " + s.ms + " ms" + (s.truncated ? " (cut)" : "")).join(", ") + ((r.notes || []).length ? "  -  " + r.notes.join("; ") : "");
     if (r.total != null && r.total > r.rows.length) {
       showStatus("warn", "Showing the first " + r.rows.length + " of " + r.total + " rows - raise max rows to see more (" + r.ms + " ms)");
     } else showStatus("ok", text);
@@ -1058,6 +1234,51 @@ function openDrawer(title, action) {
 }
 function closeDrawer() { $("drawer").classList.remove("open"); }
 
+// ---- AI assistant: answers go into the editor; nothing runs by itself ----
+async function openAi() {
+  if (!state.target) return;
+  openDrawer("Ask AI - " + state.target.name, null);
+  $("drawer").classList.add("wide");
+  const b = $("dBody");
+  let st;
+  try { st = await api("GET", "/api/ai/status"); } catch (e) { st = { configured: false, error: e.message }; }
+  if (!st.configured) {
+    b.append(h("div", { class: "msg warn", text: st.error || "The AI assistant is off. Add an ai section to the config, for example a local model: ai: provider ollama, model llama3.1. Nothing is sent anywhere until you do." }));
+    return;
+  }
+  const lastErr = $("status").querySelector(".msg.err");
+  const mode = h("select", null, h("option", { value: "ask", text: "Ask a question" }), h("option", { value: "explain", text: "Explain and speed up the query in the editor" }),
+    h("option", { value: "fix", text: "Fix the query in the editor (last error)" }));
+  if (lastErr) mode.value = "fix";
+  const q = h("textarea", { rows: "3", style: "width:100%;font:inherit;padding:6px", placeholder: "e.g. top 10 customers by number of orders this year" });
+  const wr = h("input", { type: "checkbox" });
+  const go = h("button", { class: "primary", text: "Ask" });
+  const out = h("div");
+  b.append(h("div", { class: "muted", text: "Model: " + st.provider + " / " + st.model + ". Sent: your question and this target's schema (names, types, keys, row counts)" + (st.send_samples ? " plus 3 sample rows per table." : "; never row data.") }),
+    h("div", { style: "padding:6px 0" }, mode), q, h("label", { class: "muted" }, wr, " allow a write statement (it still goes through preview)"), h("div", { style: "padding:8px 0" }, go), out);
+  q.focus();
+  go.onclick = async () => {
+    const m = mode.value, req = { target: state.target.name, write: wr.checked, confirm_prod: $("prodOk").checked };
+    if (m === "ask") { if (!q.value.trim()) return; req.question = q.value; }
+    else { req.sql = currentSql(); if (!req.sql.trim()) { out.replaceChildren(h("div", { class: "msg err", text: "Put a query in the editor first." })); return; } }
+    if (m === "fix") req.error = lastErr ? lastErr.textContent : q.value;
+    busy(go, true, "Thinking...");
+    try {
+      const r = await api("POST", "/api/ai/" + m, req);
+      const kids = [];
+      if (r.explanation) kids.push(h("div", { class: "msg ok", text: r.explanation }));
+      for (const w of r.warnings || []) kids.push(h("div", { class: "msg warn", text: "check: " + w }));
+      if (r.sql) {
+        kids.push(h("pre", { class: "disc-json", text: r.sql }));
+        kids.push(h("button", { class: "primary", text: "Put in a new query tab", onclick: () => { closeDrawer(); newQTab(r.sql); } }));
+      }
+      kids.push(h("div", { class: "muted", text: "grounded on: " + (r.grounded_tables || []).join(", ") }));
+      out.replaceChildren(...kids);
+    } catch (e) { out.replaceChildren(h("div", { class: "msg err", text: e.message })); }
+    busy(go, false);
+  };
+}
+
 async function openDoctor() {
   openDrawer("Doctor", { label: "Run again", run: openDoctor });
   const b = $("dBody");
@@ -1408,8 +1629,93 @@ function fillTargetSelects() {
     el.replaceChildren(...(all ? [h("option", { value: "", text: "all targets" })] : []), ...names.map((n) => h("option", { value: n, text: n })));
     if (cur && (names.includes(cur) || cur === "")) el.value = cur;
   };
-  fill("mTarget", false); fill("aTarget", true); fill("lTarget", true);
+  fill("mTarget", false); fill("aTarget", true); fill("lTarget", true); fill("sLeft", false); fill("sRight", false);
   if (state.mon.target) $("mTarget").value = state.mon.target;
+}
+
+// ---- schema: diff two sides, save snapshots, timeline ----
+const SCH = { inited: false, last: null, view: "changes" };
+const SCH_COLORS = { "+": "ok-t", "-": "bad-t", "~": "warn" };
+async function schemaSnaps(target, sel) {
+  const el = $(sel), cur = el.value;
+  el.replaceChildren(h("option", { value: "", text: "now (live)" }));
+  if (!target) return [];
+  let tl = [];
+  try { tl = (await api("GET", "/api/snapshots" + qs({ target, limit: 50 }))).timeline; } catch (e) { tl = []; }
+  for (const s of tl) el.append(h("option", { value: s.file, text: "snapshot " + s.taken }));
+  if (cur && tl.some((s) => s.file === cur)) el.value = cur;
+  return tl;
+}
+function schemaInit() {
+  if (!SCH.inited) {
+    SCH.inited = true;
+    const names = state.targets.map((t) => t.name);
+    if (state.target) $("sLeft").value = state.target.name;
+    if (names.length > 1 && $("sRight").value === $("sLeft").value) $("sRight").value = names.find((n) => n !== $("sLeft").value);
+  }
+  schemaLeftChanged(); schemaSnaps($("sRight").value, "sRightSnap");
+}
+async function schemaLeftChanged() {
+  const tl = await schemaSnaps($("sLeft").value, "sLeftSnap");
+  schemaTimeline(tl);
+}
+function schemaChangesTable(changes) {
+  if (!changes.length) return h("div", { class: "msg ok", text: "No differences." });
+  const tb = h("tbody");
+  for (const c of changes) tb.append(h("tr", null, h("td", { class: SCH_COLORS[c.change], text: c.change }), h("td", { text: c.object }), h("td", { text: c.table }),
+    h("td", { text: c.name }), h("td", { text: c.before }), h("td", { text: c.after })));
+  return h("table", { class: "grid" }, h("thead", null, h("tr", null, ...["", "object", "table", "name", "before", "after"].map((x) => h("th", { text: x })))), tb);
+}
+function schemaRender() {
+  const r = SCH.last, out = $("sOut");
+  $("svChanges").classList.toggle("on", SCH.view === "changes"); $("svSql").classList.toggle("on", SCH.view === "sql");
+  if (!r) return;
+  if (SCH.view === "sql") {
+    const pre = h("pre", { class: "disc-json", text: r.sql });
+    const copy = h("button", { text: "Copy SQL", onclick: () => navigator.clipboard.writeText(r.sql) });
+    const open = h("button", { text: "Open in a query tab", title: "Review it there; running it needs Write mode", onclick: () => { switchTab("query"); newQTab(r.sql); } });
+    out.replaceChildren(h("div", { class: "bar" }, copy, open, h("span", { class: "muted", text: "Review before running: DROP lines lose data." })), pre);
+  } else out.replaceChildren(schemaChangesTable(r.changes));
+}
+async function schemaDiff() {
+  const side = (t, s) => (s ? { target: t, snapshot: s } : { target: t });
+  const body = { left: side($("sLeft").value, $("sLeftSnap").value), right: side($("sRight").value, $("sRightSnap").value) };
+  if (!body.left.target || !body.right.target) return;
+  busy($("sDiff"), true, "Comparing...");
+  $("sInfo").replaceChildren(h("div", { class: "muted", text: "Reading both catalogs..." }));
+  try {
+    const r = await api("POST", "/api/diff", body);
+    SCH.last = r;
+    const kids = [h("div", { class: "msg " + (r.changes.length ? "warn" : "ok"), text: r.left + " (" + r.left_taken + ") -> " + r.right + " (" + r.right_taken + "): " + r.summary })];
+    for (const n of r.notes) kids.push(h("div", { class: "muted", text: "note: " + n }));
+    $("sInfo").replaceChildren(...kids);
+    schemaRender();
+  } catch (e) { $("sInfo").replaceChildren(h("div", { class: "msg err", text: e.message })); }
+  busy($("sDiff"), false);
+}
+async function schemaSave() {
+  const t = $("sLeft").value;
+  if (!t) return;
+  busy($("sSnap"), true, "Saving...");
+  try {
+    const r = await api("POST", "/api/snapshot", { target: t });
+    $("sInfo").replaceChildren(h("div", { class: "msg ok", text: "Saved " + r.tables + " tables of " + t + " to " + r.path }));
+    await schemaLeftChanged();
+  } catch (e) { $("sInfo").replaceChildren(h("div", { class: "msg err", text: e.message })); }
+  busy($("sSnap"), false);
+}
+function schemaTimeline(tl) {
+  const box = $("sTimeline");
+  if (!tl.length) { box.replaceChildren(h("div", { class: "muted", text: "No snapshots yet. Save one now and again after the next release to see what moved." })); return; }
+  const rows = tl.map((s) => {
+    const det = s.changes.length ? schemaChangesTable(s.changes) : null;
+    if (det) det.style.display = "none";
+    const sum = h("span", { class: s.changes.length ? "warn" : "muted", text: s.summary });
+    const head = h("div", { class: "snip" + (det ? " pt" : ""), onclick: () => { if (det) det.style.display = det.style.display ? "" : "none"; } },
+      h("span", { class: "sn", text: s.taken }), h("span", { class: "muted", text: s.tables + " tables" }), sum);
+    return h("div", { style: "margin:4px 0" }, head, det);
+  });
+  box.replaceChildren(...rows);
 }
 
 // ---- monitor: activity graphs from the log ----
@@ -1561,9 +1867,10 @@ function syncTimers() {
 
 function switchTab(tab) {
   state.tab = tab;
-  for (const t of ["query", "monitor", "logs"]) { $("view_" + t).classList.toggle("on", t === tab); $("tab_" + t).classList.toggle("on", t === tab); }
+  for (const t of ["query", "monitor", "logs", "schema"]) { $("view_" + t).classList.toggle("on", t === tab); $("tab_" + t).classList.toggle("on", t === tab); }
   localStorage.setItem("dbdoc.tab", tab);
   if (tab !== "query") fillTargetSelects();
+  if (tab === "schema") schemaInit();
   if (tab === "monitor") {
     if (!state.mon.target && (state.target || state.targets.length)) monSetTarget(state.target ? state.target.name : state.targets[0].name);
     if (state.mon.target && !state.mon.running) monStart(); else renderMon();
@@ -2008,6 +2315,11 @@ function acClose() { ac.open = false; $("ac").style.display = "none"; }
 // ---- wiring ----
 $("btnExplain").onclick = explainQuery;
 $("btnFormat").onclick = formatEditor;
+$("btnAi").onclick = openAi;
+$("btnIdx").onclick = openIndexLab;
+$("btnPii").onclick = openPii;
+$("btnReplay").onclick = openReplay;
+$("mDiagBtn").onclick = runDiagnose;
 $("sql").addEventListener("input", (e) => { if (e.inputType && e.inputType.startsWith("delete") && !ac.open) return; acUpdate(false); });
 $("sql").addEventListener("blur", () => setTimeout(acClose, 150));
 $("sql").addEventListener("click", acClose);
@@ -2028,6 +2340,13 @@ $("dClose").onclick = closeDrawer;
 $("tab_query").onclick = () => switchTab("query");
 $("tab_monitor").onclick = () => switchTab("monitor");
 $("tab_logs").onclick = () => switchTab("logs");
+$("tab_schema").onclick = () => switchTab("schema");
+$("sLeft").onchange = schemaLeftChanged;
+$("sRight").onchange = () => schemaSnaps($("sRight").value, "sRightSnap");
+$("sDiff").onclick = schemaDiff;
+$("sSnap").onclick = schemaSave;
+$("svChanges").onclick = () => { SCH.view = "changes"; schemaRender(); };
+$("svSql").onclick = () => { SCH.view = "sql"; schemaRender(); };
 $("mStart").onclick = () => (state.mon.running ? monStop() : monStart());
 $("mTarget").onchange = () => monSetTarget($("mTarget").value);
 $("mEvery").onchange = () => { if (state.mon.running) monStart(); };

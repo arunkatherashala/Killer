@@ -86,3 +86,33 @@ test "snapshots are saved per target and listed newest first" {
   assert_eq(schema_latest("nothing-here"), null)
   env_set("DBDOC_HOME", old_home == null ? "" : old_home)
 }
+
+test "timeline shows what changed between consecutive snapshots" {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  old_home = env_get("DBDOC_HOME")
+  env_set("DBDOC_HOME", pathJoin(base, "dbdoc-test-tl-" + str(time_ms())))
+  col = {"name": "id", "type": "int", "nullable": "YES", "default": null}
+  t1 = {"schema": "main", "name": "a", "kind": "table", "columns": [col], "indexes": []}
+  snap = {"format": SCHEMA_FORMAT, "target": "shop", "type": "sqlite", "taken_ms": 1700000000000, "tables": {"main.a": t1}, "notes": []}
+  schema_save(snap)
+  snap["taken_ms"] = 1700000100000
+  schema_save(snap)
+  snap["taken_ms"] = 1700000200000
+  snap["tables"]["main.b"] = {"schema": "main", "name": "b", "kind": "table", "columns": [col], "indexes": []}
+  schema_save(snap)
+  tl = schema_timeline("shop", null)
+  assert_eq(len(tl), 3)
+  assert_eq(tl[0]["tables"], 2)
+  assert_eq(tl[0]["changes"][0]["table"], "main.b")
+  assert_eq(tl[1]["summary"], "no differences")
+  assert_eq(tl[2]["summary"], "first snapshot")
+  short = schema_timeline("shop", 1)
+  assert_eq(len(short), 1)
+  assert_eq(len(short[0]["changes"]), 1)
+  assert_eq(schema_load(schema_pick("shop", tl[2]["file"]))["taken_ms"], 1700000000000)
+  bad = ""
+  try { schema_pick("shop", "..\\..\\x.json") } catch e { bad = str(e) }
+  assert(index_of(bad, "no snapshot") >= 0)
+  env_set("DBDOC_HOME", old_home == null ? "" : old_home)
+}

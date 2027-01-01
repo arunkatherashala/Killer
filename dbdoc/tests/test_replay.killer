@@ -1,0 +1,112 @@
+import "../lib/replay.killer"
+
+fn rpl_home() {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  d = pathJoin(base, "dbdoc-test-replay-" + str(time_ms()))
+  mkdir(d)
+  env_set("DBDOC_HOME", d)
+  return d
+}
+
+fn rpl_ev(ts, target, ty, action, ok, ms, text) {
+  return {"ts": ts, "source": "ui", "action": action, "target": target, "type": ty, "ok": ok, "ms": ms, "rows": 1, "error": ok ? null : "failed", "text": text}
+}
+
+fn rpl_fixture() {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  p = pathJoin(base, "dbdoc-test-replay-" + str(time_ms()) + ".db")
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table orders (id integer primary key, status text, total real)")
+  conn_exec(c, "insert into orders values (1, 'open', 10.5), (2, 'paid', 20), (3, 'open', 7)")
+  conn_close(c)
+  return p
+}
+
+test "normalize replaces literals and collapses lists" {
+  assert_eq(rpl_normalize("SELECT * FROM t1 WHERE id = 42 AND name = 'O''Neil'  -- note\n LIMIT 10;", "sql"), "select * from t1 where id = ? and name = ? limit ?")
+  assert_eq(rpl_normalize("select \"Col1\" from x where a in (1, 2, 3) /* c */", "sql"), "select \"Col1\" from x where a in (?)")
+  assert_eq(rpl_normalize("select 1.5", "sql"), rpl_normalize("select   7", "sql"))
+  assert_eq(rpl_normalize("db.orders.find({\"status\": \"open\", \"n\": {\"$in\": [1, 2]}})", "mongo"), "db.orders.find({\"status\": ?, \"n\": {\"$in\": [?]}})")
+}
+
+test "collect groups read queries from the activity log and skips writes and errors" {
+  rpl_home()
+  now = time_ms()
+  log_event(rpl_ev(now - 5000, "shop", "sqlite", "query", true, 10, "select * from orders where id = 1"))
+  log_event(rpl_ev(now - 4000, "shop", "sqlite", "query", true, 30, "select * from orders where id = 2"))
+  log_event(rpl_ev(now - 3000, "shop", "sqlite", "query", true, 20, "SELECT * FROM orders WHERE id = 3"))
+  log_event(rpl_ev(now - 2500, "shop", "sqlite", "query", true, 5, "select count(*) from orders"))
+  log_event(rpl_ev(now - 2000, "shop", "sqlite", "query", false, 5, "select * from nope"))
+  log_event(rpl_ev(now - 1500, "shop", "sqlite", "write", true, 5, "delete from orders"))
+  log_event(rpl_ev(now - 1200, "shop", "sqlite", "query", true, 5, "delete from orders where id = 1"))
+  log_event(rpl_ev(now - 1000, "other", "postgres", "query", true, 50, "select now()"))
+  w = rpl_collect({"target": "shop", "days": 1})
+  assert_eq(w["considered"], 4)
+  assert_eq(w["skipped"]["writes"], 1)
+  assert_eq(len(w["groups"]), 2)
+  g = w["groups"][0]
+  assert_eq(g["count"], 3)
+  assert_eq(g["normalized"], "select * from orders where id = ?")
+  assert_eq(g["query"], "SELECT * FROM orders WHERE id = 3")
+  assert_eq(g["recorded"]["p50"], 20)
+  assert_eq(g["recorded"]["n"], 3)
+  assert_eq(g["targets"], ["shop"])
+  assert_eq(len(rpl_collect({"days": 1})["groups"]), 3)
+  assert_eq(len(rpl_collect({"days": 1, "top": 1})["groups"]), 1)
+  assert_eq(rpl_collect({"days": 1, "text": "count("})["groups"][0]["normalized"], "select count(*) from orders")
+}
+
+test "replay runs read queries on a sqlite target and compares timings" {
+  rpl_home()
+  p = rpl_fixture()
+  target = {"type": "sqlite", "path": p}
+  wl = [
+    {"key": "sqlite|a", "type": "sqlite", "query": "select * from orders where status = 'open'", "normalized": "a", "count": 5, "recorded": {"p50": 1000, "p95": 1200}},
+    {"key": "sqlite|b", "type": "sqlite", "query": "select count(*) as n from orders", "normalized": "b", "count": 2, "recorded": {"p50": null, "p95": null}},
+    {"key": "sqlite|c", "type": "sqlite", "query": "delete from orders", "normalized": "c", "count": 1, "recorded": {"p50": 5, "p95": 5}},
+    {"key": "sqlite|d", "type": "sqlite", "query": "select * from missing_table", "normalized": "d", "count": 1, "recorded": {"p50": 5, "p95": 5}},
+    {"key": "mongodb|e", "type": "mongodb", "query": "db.orders.find({})", "normalized": "e", "count": 1, "recorded": {"p50": 5, "p95": 5}}
+  ]
+  r = rpl_run({}, "shop", target, wl, {"repeats": 2})
+  res = r["results"]
+  assert_eq(res[0]["status"], "faster")
+  assert_eq(res[0]["rows"], 2)
+  assert_eq(len(res[0]["runs"]), 2)
+  assert(res[0]["change_pct"] < 0)
+  assert_eq(res[0]["compared_to"], "recorded")
+  assert_eq(res[1]["status"], "new")
+  assert_eq(res[2]["status"], "error")
+  assert(starts_with(res[2]["error"], "refused:"))
+  assert_eq(res[2]["runs"], [])
+  assert_eq(res[3]["status"], "error")
+  assert(index_of(res[4]["error"], "recorded on mongodb") >= 0)
+  s = r["summary"]
+  assert_eq(s["queries"], 5)
+  assert_eq(s["errors"], 3)
+  assert_eq(s["faster"], 1)
+  assert_eq(s["new"], 1)
+  c = conn_open("sqlite:" + p)
+  assert_eq(conn_query(c, "select count(*) as n from orders")[0]["n"], 3)
+  conn_close(c)
+  base = {"results": [{"key": "sqlite|b", "replay_p50": 0}]}
+  b = rpl_run({}, "shop", target, [wl[1]], {"repeats": 1, "baseline": base})
+  assert_eq(b["results"][0]["compared_to"], "baseline")
+  assert_eq(b["results"][0]["baseline_p50"], 0)
+  assert(b["results"][0]["status"] == "same" || b["results"][0]["status"] == "regression")
+  deleteFile(p)
+}
+
+test "a query slower than recorded beyond the threshold is a regression" {
+  assert_eq(rpl_pct(150, 100), 50)
+  assert_eq(rpl_pct(null, 100), null)
+  p = rpl_fixture()
+  slow = "with recursive c(x) as (select 1 union all select x + 1 from c where x < 300000) select count(*) as n from c"
+  wl = [{"key": "sqlite|slow", "type": "sqlite", "query": slow, "normalized": "slow", "count": 1, "recorded": {"p50": 0, "p95": 0}}]
+  r = rpl_run({}, "shop", {"type": "sqlite", "path": p}, wl, {"repeats": 1, "min_delta_ms": 2})
+  assert_eq(r["results"][0]["status"], "regression")
+  assert_eq(r["summary"]["regressions"], 1)
+  assert_eq(r["summary"]["worst"][0]["query"], slow)
+  deleteFile(p)
+}

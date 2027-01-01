@@ -1,0 +1,1395 @@
+# Blast radius and rollback scripts for a write, before it is committed:
+#
+#   blast_analyze(cfg, name, target, text, opts)       opts = {timeout_s, depth}
+#     -> {type, risk, statements: [{index, sql, kind, op, schema, table, rows_affected, rows_estimated,
+#          table_rows, fk_cascades: [{depth, schema, table, columns, references, ref_columns, constraint,
+#          action, effect, rows}], dependent_views: [{schema, name, kind}], lock: {mode, note}, risk,
+#          reasons, notes}], notes}
+#   blast_rollback_sql(cfg, name, target, text, opts)  opts = {max_rows, timeout_s, depth}
+#     -> {sql, rows, capped, statements: [{index, sql, kind, op, table, statements, rows, capped, notes}], notes}
+#
+# PostgreSQL, MySQL, SQLite and DuckDB. Nothing here changes data: every query runs on the catalog
+# connection of inspect.killer (a READ ONLY transaction, or a read-only file). Only simple statements
+# are parsed (UPDATE t SET ... WHERE ..., DELETE FROM t WHERE ..., INSERT INTO t (...) VALUES / SELECT
+# and common DDL); anything else gets a note instead of a guess.
+
+import "write.killer"
+import "inspect.killer"
+
+BLAST_TYPES = ["postgres", "mysql", "sqlite", "duckdb"]
+BLAST_DEPTH = 5
+BLAST_MAX_ROWS = 10000
+BLAST_ROWS_MEDIUM = 100
+BLAST_ROWS_HIGH = 10000
+BLAST_BIG_TABLE = 100000
+BLAST_LEVELS = ["low", "medium", "high"]
+# Words that make a WHERE / SELECT taken from the statement unsafe to run, even read-only.
+BLAST_WRITE_WORDS = ["insert", "update", "delete", "merge", "upsert", "create", "alter", "drop", "truncate",
+  "grant", "revoke", "copy", "call", "do", "execute", "vacuum", "refresh", "reindex", "cluster", "into",
+  "notify", "prepare", "unload", "attach", "detach", "pragma", "load", "install"]
+BLAST_NOT_PARSED = "no rollback generated for this statement"
+
+# ---- parsing -------------------------------------------------------------------------------------
+
+fn blast_dialect(ty) {
+  if ty == "postgres" || ty == "mysql" { return ty }
+  return "file"
+}
+
+# A cursor over one statement: s = text, m = the same text with comments and quoted parts blanked.
+fn blast_p(st, ty) {
+  s = str(st)
+  return {"s": s, "m": wsql_mask(s, blast_dialect(ty)), "i": 0, "ty": ty}
+}
+
+fn blast_ws(p) {
+  m = p["m"]
+  n = len(m)
+  i = p["i"]
+  while i < n && (m[i] == " " || m[i] == "\t" || m[i] == "\n" || m[i] == "\r") { i = i + 1 }
+  p["i"] = i
+}
+
+fn blast_peek(p) {
+  blast_ws(p)
+  m = p["m"]
+  n = len(m)
+  j = p["i"]
+  while j < n && wsql_is_word_char(m[j]) { j = j + 1 }
+  return lower(slice(m, p["i"], j))
+}
+
+fn blast_kw(p, w) {
+  if blast_peek(p) != w { return false }
+  p["i"] = p["i"] + len(w)
+  return true
+}
+
+fn blast_at_end(p) {
+  blast_ws(p)
+  return p["i"] >= len(p["m"])
+}
+
+fn blast_ident(p) {
+  blast_ws(p)
+  s = p["s"]
+  m = p["m"]
+  n = len(m)
+  i = p["i"]
+  if i >= n { return null }
+  c = m[i]
+  if c == "\"" || c == "`" {
+    j = i + 1
+    while j < n && m[j] != c { j = j + 1 }
+    if j >= n { return null }
+    p["i"] = j + 1
+    return {"name": replace(slice(s, i + 1, j), c + c, c), "quoted": true}
+  }
+  j = i
+  while j < n && wsql_is_word_char(m[j]) { j = j + 1 }
+  if j == i { return null }
+  p["i"] = j
+  return {"name": slice(s, i, j), "quoted": false}
+}
+
+fn blast_fold(p, x) {
+  if !x["quoted"] && p["ty"] == "postgres" { return lower(x["name"]) }
+  return x["name"]
+}
+
+# [schema.]table (a leading catalog / database part is dropped) -> {schema, table}, or null.
+fn blast_name(p) {
+  first = blast_ident(p)
+  if first == null { return null }
+  parts = [first]
+  more = true
+  while more {
+    blast_ws(p)
+    if p["i"] < len(p["m"]) && p["m"][p["i"]] == "." {
+      p["i"] = p["i"] + 1
+      x = blast_ident(p)
+      if x == null { return null }
+      push(parts, x)
+    } else {
+      more = false
+    }
+  }
+  if len(parts) > 3 { return null }
+  names = []
+  for x in parts { push(names, blast_fold(p, x)) }
+  k = len(names)
+  return {"schema": k > 1 ? names[k - 2] : null, "table": names[k - 1]}
+}
+
+fn blast_col_name(p) {
+  x = blast_ident(p)
+  if x == null { return null }
+  return blast_fold(p, x)
+}
+
+# The first depth-0 token at or after position `from` whose word is in `words`.
+fn blast_find(toks, from, words) {
+  for t in toks {
+    if t["s"] >= from && t["d"] == 0 && t["w"] in words { return t }
+  }
+  return null
+}
+
+# ON CONFLICT / ON DUPLICATE KEY at depth 0 after `from`.
+fn blast_conflict_at(toks, from) {
+  k = 0
+  for t in toks {
+    if t["s"] >= from && t["d"] == 0 && t["w"] == "on" && k + 1 < len(toks) && toks[k + 1]["w"] in ["conflict", "duplicate"] { return t }
+    k = k + 1
+  }
+  return null
+}
+
+# Pieces of s separated by commas outside parentheses: [{s, m}].
+fn blast_split_commas(s, m) {
+  out = []
+  depth = 0
+  start = 0
+  i = 0
+  n = len(m)
+  while i < n {
+    c = m[i]
+    if c == "(" { depth = depth + 1 }
+    if c == ")" && depth > 0 { depth = depth - 1 }
+    if c == "," && depth == 0 {
+      push(out, {"s": trim(slice(s, start, i)), "m": trim(slice(m, start, i))})
+      start = i + 1
+    }
+    i = i + 1
+  }
+  push(out, {"s": trim(slice(s, start, n)), "m": trim(slice(m, start, n))})
+  return out
+}
+
+fn blast_close(m, i) {
+  depth = 0
+  j = i
+  while j < len(m) {
+    if m[j] == "(" { depth = depth + 1 }
+    if m[j] == ")" {
+      depth = depth - 1
+      if depth == 0 { return j }
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# A literal written in the statement: number, 'text', NULL, TRUE / FALSE.
+fn blast_is_literal(v) {
+  t = trim(v["s"])
+  if t == "" { return false }
+  l = lower(t)
+  if l in ["null", "true", "false"] { return true }
+  if starts_with(t, "'") && ends_with(t, "'") && len(t) >= 2 {
+    inner = slice(trim(v["m"]), 1, len(trim(v["m"])) - 1)
+    return index_of(inner, "'") < 0
+  }
+  return to_num(t) != null
+}
+
+fn blast_unsup(kind, why) {
+  return {"kind": kind, "op": "unsupported", "note": why, "schema": null, "table": null}
+}
+
+fn blast_parse(st, ty) {
+  p = blast_p(st, ty)
+  toks = wsql_tokens(p["m"])
+  if len(toks) == 0 { return blast_unsup("other", "no statement to analyze") }
+  f = toks[0]["w"]
+  if f == "update" { return blast_parse_update(p, toks) }
+  if f == "delete" { return blast_parse_delete(p, toks) }
+  if f == "insert" { return blast_parse_insert(p, toks) }
+  if f in ["create", "drop", "alter", "truncate"] { return blast_parse_ddl(p, toks, f) }
+  words = []
+  for t in toks { push(words, t["w"]) }
+  if f in ["rename", "comment", "grant", "revoke"] { return blast_unsup("ddl", upper(f) + " statements are not analyzed") }
+  if wsql_is_dml(words) { return blast_unsup("other", upper(f) + " statements are not analyzed (only plain INSERT, UPDATE, DELETE and DDL)") }
+  if wsql_returns_rows(words) { return blast_unsup("read", "reads nothing changes: nothing to analyze") }
+  return blast_unsup("other", upper(f) + " statements are not analyzed (only plain INSERT, UPDATE, DELETE and DDL)")
+}
+
+# The WHERE condition between `wh` and RETURNING (or the end); refuses ORDER BY / LIMIT / CURRENT OF.
+fn blast_where(p, toks, from) {
+  s = p["s"]
+  n = len(s)
+  wh = blast_find(toks, from, ["where"])
+  ret = blast_find(toks, from, ["returning"])
+  bad = blast_find(toks, from, ["order", "limit"])
+  if bad != null { return {"error": "ORDER BY / LIMIT in a change is not analyzed"} }
+  end = ret != null ? ret["s"] : n
+  if wh == null { return {"cond": null, "start": end} }
+  cond = trim(slice(s, wh["e"], end))
+  if starts_with(lower(cond), "current of") { return {"error": "WHERE CURRENT OF is not analyzed"} }
+  if cond == "" { return {"error": "empty WHERE"} }
+  return {"cond": cond, "start": wh["s"]}
+}
+
+fn blast_parse_update(p, toks) {
+  blast_kw(p, "update")
+  blast_kw(p, "only")
+  nm = blast_name(p)
+  only = "only UPDATE table SET ... WHERE ... is analyzed (no alias, joins or several tables)"
+  if nm == null || !blast_kw(p, "set") { return blast_unsup("update", only) }
+  at = p["i"]
+  bad = blast_find(toks, at, ["from", "join"])
+  if bad != null { return blast_unsup("update", f"UPDATE ... {upper(bad['w'])} is not analyzed; " + only) }
+  w = blast_where(p, toks, at)
+  if w["error"] != null { return blast_unsup("update", w["error"]) }
+  cols = []
+  for a in blast_split_commas(slice(p["s"], at, w["start"]), slice(p["m"], at, w["start"])) {
+    eq = index_of(a["m"], "=")
+    if eq < 0 { return blast_unsup("update", "cannot read the SET list") }
+    pp = blast_p(slice(a["s"], 0, eq), p["ty"])
+    c = blast_name(pp)
+    if c == null || !blast_at_end(pp) { return blast_unsup("update", "SET (a, b) = ... and other complex SET lists are not analyzed") }
+    push(cols, c["table"])
+  }
+  return {"kind": "update", "op": "update", "schema": nm["schema"], "table": nm["table"], "cond": w["cond"], "set_cols": cols}
+}
+
+fn blast_parse_delete(p, toks) {
+  blast_kw(p, "delete")
+  only = "only DELETE FROM table WHERE ... is analyzed (no alias, USING or joins)"
+  if !blast_kw(p, "from") { return blast_unsup("delete", only) }
+  blast_kw(p, "only")
+  nm = blast_name(p)
+  if nm == null { return blast_unsup("delete", only) }
+  nx = blast_peek(p)
+  if !(nx in ["where", "returning"]) && !blast_at_end(p) { return blast_unsup("delete", only) }
+  w = blast_where(p, toks, p["i"])
+  if w["error"] != null { return blast_unsup("delete", w["error"]) }
+  return {"kind": "delete", "op": "delete", "schema": nm["schema"], "table": nm["table"], "cond": w["cond"]}
+}
+
+fn blast_parse_insert(p, toks) {
+  blast_kw(p, "insert")
+  conflict = false
+  if blast_kw(p, "or") {
+    conflict = true
+    blast_kw(p, blast_peek(p))
+  }
+  if blast_kw(p, "ignore") { conflict = true }
+  only = "only INSERT INTO table [(columns)] VALUES / SELECT is analyzed"
+  if !blast_kw(p, "into") { return blast_unsup("insert", only) }
+  nm = blast_name(p)
+  if nm == null { return blast_unsup("insert", only) }
+  s = p["s"]
+  m = p["m"]
+  n = len(m)
+  cols = null
+  blast_ws(p)
+  nx = blast_peek(p)
+  if p["i"] < n && m[p["i"]] == "(" && nx == "" {
+    j = blast_close(m, p["i"])
+    if j < 0 { return blast_unsup("insert", only) }
+    inner_s = slice(s, p["i"] + 1, j)
+    inner_m = slice(m, p["i"] + 1, j)
+    cols = []
+    for a in blast_split_commas(inner_s, inner_m) {
+      pp = blast_p(a["s"], p["ty"])
+      c = blast_col_name(pp)
+      if c == null || !blast_at_end(pp) { return blast_unsup("insert", "cannot read the column list") }
+      push(cols, c)
+    }
+    p["i"] = j + 1
+    nx = blast_peek(p)
+  }
+  out = {"kind": "insert", "op": "insert", "schema": nm["schema"], "table": nm["table"], "columns": cols,
+    "tuples": null, "source": null, "default_values": false, "conflict": conflict}
+  if nx == "values" || nx == "value" {
+    blast_kw(p, nx)
+    tuples = []
+    more = true
+    while more {
+      blast_ws(p)
+      i = p["i"]
+      if i >= n || m[i] != "(" { return blast_unsup("insert", "cannot read the VALUES list") }
+      j = blast_close(m, i)
+      if j < 0 { return blast_unsup("insert", "cannot read the VALUES list") }
+      push(tuples, blast_split_commas(slice(s, i + 1, j), slice(m, i + 1, j)))
+      p["i"] = j + 1
+      blast_ws(p)
+      if p["i"] < n && m[p["i"]] == "," {
+        p["i"] = p["i"] + 1
+      } else {
+        more = false
+      }
+    }
+    rest = blast_peek(p)
+    if rest == "on" { out["conflict"] = true } else if rest != "returning" && !blast_at_end(p) { return blast_unsup("insert", "cannot read the text after VALUES") }
+    out["tuples"] = tuples
+    return out
+  }
+  if nx == "default" {
+    blast_kw(p, "default")
+    if !blast_kw(p, "values") { return blast_unsup("insert", only) }
+    out["default_values"] = true
+    return out
+  }
+  if nx in ["select", "with"] || (p["i"] < n && m[p["i"]] == "(") {
+    end = n
+    c = blast_conflict_at(toks, p["i"])
+    if c != null {
+      end = c["s"]
+      out["conflict"] = true
+    }
+    ret = blast_find(toks, p["i"], ["returning"])
+    if ret != null && ret["s"] < end { end = ret["s"] }
+    out["source"] = trim(slice(s, p["i"], end))
+    return out
+  }
+  return blast_unsup("insert", only)
+}
+
+fn blast_ddl(op, nm) {
+  return {"kind": "ddl", "op": op, "schema": nm["schema"], "table": nm["table"], "cascade": false, "col": null,
+    "col_def": null, "index_name": null, "index_schema": null, "if_not_exists": false, "concurrently": false, "view_kind": "view"}
+}
+
+fn blast_parse_ddl(p, toks, f) {
+  words = []
+  for t in toks { push(words, t["w"]) }
+  cascade = "cascade" in words
+  m = p["m"]
+  n = len(m)
+  if f == "truncate" {
+    blast_kw(p, "truncate")
+    blast_kw(p, "table")
+    blast_kw(p, "only")
+    nm = blast_name(p)
+    if nm == null { return blast_unsup("ddl", "cannot read the table of TRUNCATE") }
+    if wsql_top_comma(slice(m, p["i"], n)) { return blast_unsup("ddl", "TRUNCATE of several tables is not analyzed") }
+    out = blast_ddl("truncate", nm)
+    out["cascade"] = cascade
+    return out
+  }
+  if f == "drop" {
+    blast_kw(p, "drop")
+    obj = blast_peek(p)
+    vk = "view"
+    if obj == "materialized" {
+      blast_kw(p, "materialized")
+      obj = "view"
+      vk = "materialized view"
+    }
+    if !(obj in ["table", "view", "index"]) { return blast_unsup("ddl", f"DROP {upper(obj)} is not analyzed") }
+    blast_kw(p, obj)
+    conc = blast_kw(p, "concurrently")
+    if blast_kw(p, "if") { blast_kw(p, "exists") }
+    nm = blast_name(p)
+    if nm == null { return blast_unsup("ddl", "cannot read the name in DROP") }
+    blast_ws(p)
+    if p["i"] < n && m[p["i"]] == "," { return blast_unsup("ddl", "DROP of several objects is not analyzed") }
+    out = null
+    if obj == "index" {
+      out = blast_ddl("drop_index", {"schema": nm["schema"], "table": null})
+      out["index_name"] = nm["table"]
+      out["index_schema"] = nm["schema"]
+      if blast_kw(p, "on") {
+        t = blast_name(p)
+        if t != null {
+          out["schema"] = t["schema"]
+          out["table"] = t["table"]
+        }
+      }
+    } else {
+      out = blast_ddl("drop_" + obj, nm)
+      out["view_kind"] = vk
+    }
+    out["cascade"] = cascade
+    out["concurrently"] = conc
+    return out
+  }
+  if f == "create" {
+    blast_kw(p, "create")
+    if blast_kw(p, "or") { blast_kw(p, "replace") }
+    blast_kw(p, "unique")
+    if !blast_kw(p, "temporary") { blast_kw(p, "temp") }
+    blast_kw(p, "unlogged")
+    obj = blast_peek(p)
+    vk = "view"
+    if obj == "materialized" {
+      blast_kw(p, "materialized")
+      obj = "view"
+      vk = "materialized view"
+    }
+    if !(obj in ["table", "index", "view"]) { return blast_unsup("ddl", f"CREATE {upper(obj)} is not analyzed") }
+    blast_kw(p, obj)
+    conc = blast_kw(p, "concurrently")
+    ine = false
+    if blast_kw(p, "if") {
+      blast_kw(p, "not")
+      blast_kw(p, "exists")
+      ine = true
+    }
+    if obj == "index" {
+      iname = null
+      if blast_peek(p) != "on" {
+        iname = blast_name(p)
+        if iname == null { return blast_unsup("ddl", "cannot read the index name") }
+      }
+      if !blast_kw(p, "on") { return blast_unsup("ddl", "cannot read the table of CREATE INDEX") }
+      blast_kw(p, "only")
+      nm = blast_name(p)
+      if nm == null { return blast_unsup("ddl", "cannot read the table of CREATE INDEX") }
+      out = blast_ddl("create_index", nm)
+      if iname != null {
+        out["index_name"] = iname["table"]
+        out["index_schema"] = iname["schema"]
+      }
+      out["concurrently"] = conc
+      out["if_not_exists"] = ine
+      return out
+    }
+    nm = blast_name(p)
+    if nm == null { return blast_unsup("ddl", f"cannot read the name in CREATE {upper(obj)}") }
+    out = blast_ddl("create_" + obj, nm)
+    out["if_not_exists"] = ine
+    out["view_kind"] = vk
+    out["or_replace"] = "replace" in slice(words, 0, 3)
+    return out
+  }
+  # alter
+  blast_kw(p, "alter")
+  obj = blast_peek(p)
+  if obj != "table" { return blast_unsup("ddl", f"ALTER {upper(obj)} is not analyzed") }
+  blast_kw(p, "table")
+  if blast_kw(p, "if") { blast_kw(p, "exists") }
+  blast_kw(p, "only")
+  nm = blast_name(p)
+  if nm == null { return blast_unsup("ddl", "cannot read the table of ALTER TABLE") }
+  if wsql_top_comma(slice(m, p["i"], n)) { return blast_ddl("alter_other", nm) }
+  act = blast_peek(p)
+  blast_kw(p, act)
+  out = null
+  if act == "add" {
+    blast_kw(p, "column")
+    if blast_kw(p, "if") {
+      blast_kw(p, "not")
+      blast_kw(p, "exists")
+    }
+    if blast_peek(p) in ["constraint", "primary", "unique", "foreign", "index", "key", "check", "fulltext", "spatial", "partition", "exclude"] { return blast_ddl("add_constraint", nm) }
+    out = blast_ddl("add_column", nm)
+    out["col"] = blast_col_name(p)
+    out["col_def"] = trim(slice(p["s"], p["i"], len(p["s"])))
+  } else if act == "drop" {
+    blast_kw(p, "column")
+    if blast_kw(p, "if") { blast_kw(p, "exists") }
+    if blast_peek(p) in ["constraint", "primary", "foreign", "index", "key", "check", "partition"] { return blast_ddl("drop_constraint", nm) }
+    out = blast_ddl("drop_column", nm)
+    out["col"] = blast_col_name(p)
+    out["cascade"] = cascade
+  } else if act in ["alter", "modify", "change"] {
+    blast_kw(p, "column")
+    out = blast_ddl("alter_column", nm)
+    out["col"] = blast_col_name(p)
+    out["set_type"] = act != "alter" || "type" in words
+  } else if act == "rename" {
+    out = blast_ddl("rename", nm)
+  } else {
+    out = blast_ddl("alter_other", nm)
+  }
+  if out["col"] == null && (out["op"] == "add_column" || out["op"] == "drop_column" || out["op"] == "alter_column") { return blast_unsup("ddl", "cannot read the column name") }
+  return out
+}
+
+# ---- catalog (read-only) -------------------------------------------------------------------------
+
+fn blast_open(cfg, name, target, opts) {
+  ctx = inspect_open(cfg, name, target)
+  ctx["blast_cache"] = {}
+  ms = int((opts["timeout_s"] == null ? 60 : opts["timeout_s"]) * 1000)
+  ty = target["type"]
+  if ty == "postgres" { try { pg_exec(ctx["conn"], "SET LOCAL statement_timeout = " + str(ms)) } catch e { } }
+  if ty == "mysql" { try { mysql_exec(ctx["conn"], "SET SESSION max_execution_time = " + str(ms)) } catch e2 { } }
+  return ctx
+}
+
+fn blast_ty(ctx) {
+  return ctx["target"]["type"]
+}
+
+fn blast_qi(ctx, s) {
+  return quote_ident(ctx["target"], s)
+}
+
+fn blast_q(ctx, schema, table) {
+  return qualified(ctx["target"], schema, table)
+}
+
+fn blast_schema(ctx, schema) {
+  if !blank(schema) { return schema }
+  c = ctx["blast_cache"]
+  if c["schema"] == null {
+    ty = blast_ty(ctx)
+    s = "main"
+    q = null
+    if ty == "postgres" || ty == "duckdb" { q = "select current_schema() as s" }
+    if ty == "mysql" { q = "select database() as s" }
+    if q != null {
+      r = ctx_rows(ctx, q)
+      if len(r) > 0 && r[0]["s"] != null { s = str(r[0]["s"]) }
+    }
+    c["schema"] = s
+  }
+  return c["schema"]
+}
+
+fn blast_pg_rel(schema, table) {
+  return f"(select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = {sql_literal(schema)} and c.relname = {sql_literal(table)})"
+}
+
+fn blast_cached(ctx, key, f) {
+  c = ctx["blast_cache"]
+  if !contains(c, key) { c[key] = f() }
+  return c[key]
+}
+
+# [{name, type, pk, generated, always}] (empty when the table does not exist).
+fn blast_columns(ctx, schema, table) {
+  return blast_cached(ctx, "cols:" + schema + "." + table, fn() { return blast_columns_q(ctx, schema, table) })
+}
+
+fn blast_columns_q(ctx, schema, table) {
+  ty = blast_ty(ctx)
+  s = sql_literal(schema)
+  t = sql_literal(table)
+  rows = []
+  if ty == "postgres" {
+    rows = ctx_rows(ctx, "select a.attname as name, format_type(a.atttypid, a.atttypmod) as type, coalesce((select true from pg_index i where i.indrelid = a.attrelid and i.indisprimary and a.attnum = any(i.indkey)), false) as pk, a.attgenerated <> '' as generated, a.attidentity = 'a' as always from pg_attribute a where a.attrelid = " + blast_pg_rel(schema, table) + " and a.attnum > 0 and not a.attisdropped order by a.attnum")
+  } else if ty == "mysql" {
+    rows = ctx_rows(ctx, f"select column_name as name, column_type as type, column_key = 'PRI' as pk, (extra like '%VIRTUAL GENERATED%' or extra like '%STORED GENERATED%') as `generated`, false as `always` from information_schema.columns where table_schema = {s} and table_name = {t} order by ordinal_position")
+  } else if ty == "sqlite" {
+    rows = ctx_rows(ctx, f"select name, type, pk > 0 as pk, 0 as generated, 0 as always from pragma_table_info({t}) order by cid")
+  } else if ty == "duckdb" {
+    rows = ctx_rows(ctx, f"select column_name as name, data_type as type, false as pk, false as generated, false as always from duckdb_columns() where lower(schema_name) = lower({s}) and lower(table_name) = lower({t}) order by column_index")
+    for p in ctx_rows(ctx, f"select constraint_column_names as cols from duckdb_constraints() where lower(schema_name) = lower({s}) and lower(table_name) = lower({t}) and constraint_type = 'PRIMARY KEY'") {
+      for c in rows { if c["name"] in p["cols"] { c["pk"] = true } }
+    }
+  }
+  out = []
+  for r in rows {
+    push(out, {"name": str(r["name"]), "type": r["type"], "pk": truthy(r["pk"]), "generated": truthy(r["generated"]), "always": truthy(r["always"])})
+  }
+  return out
+}
+
+fn blast_pk(cols) {
+  out = []
+  for c in cols { if c["pk"] { push(out, c["name"]) } }
+  return out
+}
+
+# The catalog spelling of a column named in a statement, or null.
+fn blast_col(cols, name) {
+  for c in cols { if c["name"] == name { return c["name"] } }
+  for c in cols { if lower(c["name"]) == lower(name) { return c["name"] } }
+  return null
+}
+
+fn blast_rule(v) {
+  r = lower(str(v))
+  codes = {"a": "no action", "r": "restrict", "c": "cascade", "n": "set null", "d": "set default"}
+  if contains(codes, r) { return codes[r] }
+  return replace(r, "_", " ")
+}
+
+fn blast_list(v) {
+  if type(v) == "array" { return v }
+  out = []
+  for x in split(str(v), ",") { push(out, trim(x)) }
+  return out
+}
+
+# Foreign keys of other tables that point at this one: [{name, schema, table, columns, ref_columns,
+# on_delete, on_update}].
+fn blast_refs(ctx, schema, table, notes) {
+  return blast_cached(ctx, "refs:" + schema + "." + table, fn() { return blast_refs_q(ctx, schema, table, notes) })
+}
+
+fn blast_refs_q(ctx, schema, table, notes) {
+  ty = blast_ty(ctx)
+  s = sql_literal(schema)
+  t = sql_literal(table)
+  rows = []
+  if ty == "postgres" {
+    rel = blast_pg_rel(schema, table)
+    rows = ctx_rows(ctx, "select con.conname as name, sn.nspname as from_schema, sc.relname as from_table, array_to_string(array(select attname from pg_attribute where attrelid = con.conrelid and attnum = any(con.conkey) order by array_position(con.conkey, attnum)), ',') as columns, array_to_string(array(select attname from pg_attribute where attrelid = con.confrelid and attnum = any(con.confkey) order by array_position(con.confkey, attnum)), ',') as ref_columns, con.confdeltype as del, con.confupdtype as upd from pg_constraint con join pg_class sc on sc.oid = con.conrelid join pg_namespace sn on sn.oid = sc.relnamespace where con.contype = 'f' and con.confrelid = " + rel + " order by 2, 3, 1")
+  } else if ty == "mysql" {
+    rows = ctx_rows(ctx, f"select rc.constraint_name as name, k.table_schema as from_schema, k.table_name as from_table, group_concat(k.column_name order by k.ordinal_position) as columns, group_concat(k.referenced_column_name order by k.ordinal_position) as ref_columns, rc.delete_rule as del, rc.update_rule as upd from information_schema.referential_constraints rc join information_schema.key_column_usage k on k.constraint_schema = rc.constraint_schema and k.constraint_name = rc.constraint_name and k.table_name = rc.table_name where rc.unique_constraint_schema = {s} and rc.referenced_table_name = {t} group by rc.constraint_name, k.table_schema, k.table_name, rc.delete_rule, rc.update_rule order by 2, 3, 1")
+  } else if ty == "sqlite" {
+    raw = ctx_rows(ctx, f"select m.name as from_table, f.id as id, f.\"from\" as col, f.\"to\" as ref_col, f.on_delete as del, f.on_update as upd from sqlite_master m join pragma_foreign_key_list(m.name) f where m.type = 'table' and lower(f.\"table\") = lower({t}) order by m.name, f.id, f.seq")
+    by = {}
+    order = []
+    for r in raw {
+      k = r["from_table"] + "#" + str(r["id"])
+      if !contains(by, k) {
+        by[k] = {"name": "fk_" + r["from_table"] + "_" + str(r["id"]), "from_schema": "main", "from_table": r["from_table"], "columns": [], "ref_columns": [], "del": r["del"], "upd": r["upd"]}
+        push(order, k)
+      }
+      push(by[k]["columns"], r["col"])
+      push(by[k]["ref_columns"], r["ref_col"])
+    }
+    pk = blast_pk(blast_columns(ctx, schema, table))
+    for k in order {
+      e = by[k]
+      if e["ref_columns"][0] == null { e["ref_columns"] = pk }
+      push(rows, e)
+    }
+  } else if ty == "duckdb" {
+    try {
+      rows = ctx_rows(ctx, f"select constraint_name as name, schema_name as from_schema, table_name as from_table, constraint_column_names as columns, referenced_column_names as ref_columns, 'NO ACTION' as del, 'NO ACTION' as upd from duckdb_constraints() where constraint_type = 'FOREIGN KEY' and lower(referenced_table) = lower({t}) order by 2, 3")
+    } catch e {
+      push(notes, "foreign keys: " + first_line(str(e)))
+      rows = []
+    }
+  }
+  out = []
+  for r in rows {
+    push(out, {"name": r["name"], "schema": r["from_schema"], "table": r["from_table"], "columns": blast_list(r["columns"]),
+      "ref_columns": blast_list(r["ref_columns"]), "on_delete": blast_rule(r["del"]), "on_update": blast_rule(r["upd"])})
+  }
+  return out
+}
+
+fn blast_overlap(a, b) {
+  for x in a {
+    for y in b { if lower(x) == lower(y) { return true } }
+  }
+  return false
+}
+
+# Views (and materialized views) that use the table (or one column of it): [{schema, name, kind}].
+fn blast_views(ctx, schema, table, col, notes) {
+  ty = blast_ty(ctx)
+  s = sql_literal(schema)
+  t = sql_literal(table)
+  rows = []
+  if ty == "postgres" {
+    rel = blast_pg_rel(schema, table)
+    colf = ""
+    if col != null { colf = " and d.refobjsubid = (select attnum from pg_attribute where attrelid = " + rel + " and attname = " + sql_literal(col) + ")" }
+    rows = inspect_section(ctx, "select distinct vn.nspname as schema, v.relname as name, case v.relkind when 'm' then 'materialized view' else 'view' end as kind from pg_depend d join pg_rewrite r on r.oid = d.objid join pg_class v on v.oid = r.ev_class join pg_namespace vn on vn.oid = v.relnamespace where d.classid = 'pg_rewrite'::regclass and d.refclassid = 'pg_class'::regclass and d.refobjid = " + rel + " and v.oid <> " + rel + colf + " order by 1, 2", "dependent views", notes)
+  } else if ty == "mysql" {
+    try {
+      rows = ctx_rows(ctx, f"select distinct view_schema as `schema`, view_name as name, 'view' as kind from information_schema.view_table_usage where table_schema = {s} and table_name = {t} order by 1, 2")
+    } catch e {
+      for v in inspect_section(ctx, f"select table_schema as `schema`, table_name as name, view_definition as `sql` from information_schema.views where view_definition like {sql_literal('%' + table + '%')}", "dependent views", notes) {
+        if lower(table) in sql_words(str(v["sql"])) { push(rows, {"schema": v["schema"], "name": v["name"], "kind": "view"}) }
+      }
+    }
+    if col != null {
+      kept = []
+      for v in rows {
+        d = inspect_section(ctx, "select view_definition as `sql` from information_schema.views where table_schema = " + sql_literal(v["schema"]) + " and table_name = " + sql_literal(v["name"]), "dependent views", notes)
+        if len(d) == 0 || d[0]["sql"] == null || lower(col) in sql_words(str(d[0]["sql"])) { push(kept, v) }
+      }
+      rows = kept
+    }
+  } else {
+    q = "select 'main' as \"schema\", name, 'view' as kind, sql from sqlite_master where type = 'view' order by name"
+    if ty == "duckdb" { q = "select schema_name as \"schema\", view_name as name, 'view' as kind, sql from duckdb_views() where not internal order by 1, 2" }
+    for v in inspect_section(ctx, q, "dependent views", notes) {
+      w = sql_words(str(v["sql"]))
+      if lower(v["name"]) != lower(table) && lower(table) in w && (col == null || lower(col) in w) { push(rows, {"schema": v["schema"], "name": v["name"], "kind": "view"}) }
+    }
+  }
+  out = []
+  for r in rows { push(out, {"schema": r["schema"], "name": r["name"], "kind": r["kind"]}) }
+  return out
+}
+
+fn blast_read_problem(sql) {
+  if sql == null { return null }
+  st = sql_strip(sql)
+  if index_of(st, ";") >= 0 { return "it has a ';'" }
+  for w in sql_words(st) {
+    if w in BLAST_WRITE_WORDS { return f"it uses '{w}'" }
+  }
+  return null
+}
+
+fn blast_count(ctx, sql, notes) {
+  try {
+    r = ctx_rows(ctx, sql)
+    return int(r[0]["n"])
+  } catch e {
+    push(notes, "count failed: " + first_line(str(e)))
+    return null
+  }
+}
+
+# Rows in the table: {n, estimated}. PostgreSQL and MySQL use the planner's estimate (an exact count
+# of a big table can take minutes); an estimate of 0 is checked with a real count.
+fn blast_table_rows(ctx, schema, table, notes) {
+  ty = blast_ty(ctx)
+  est = null
+  if ty == "postgres" { est = blast_count(ctx, "select greatest(c.reltuples, 0)::bigint as n from pg_class c where c.oid = " + blast_pg_rel(schema, table), notes) }
+  if ty == "mysql" { est = blast_count(ctx, "select coalesce(table_rows, 0) as n from information_schema.tables where table_schema = " + sql_literal(schema) + " and table_name = " + sql_literal(table), notes) }
+  if est != null && est > 0 { return {"n": est, "estimated": true} }
+  return {"n": blast_count(ctx, "select count(*) as n from " + blast_q(ctx, schema, table), notes), "estimated": false}
+}
+
+fn blast_rowset(ctx, schema, table, cond) {
+  sql = "select * from " + blast_q(ctx, schema, table)
+  if cond != null { sql = sql + " where " + cond }
+  return sql
+}
+
+# Follows the foreign keys that point at the changed rows (rowset = SQL for them), depth first, so a
+# table always comes before the tables that reference it. count false skips the row counts.
+fn blast_cascade(ctx, schema, table, rowset, event, changed, depth, max_depth, out, notes, count) {
+  for fk in blast_refs(ctx, schema, table, notes) {
+    if event == "update" && !blast_overlap(fk["ref_columns"], changed) { continue }
+    action = event == "delete" ? fk["on_delete"] : fk["on_update"]
+    a = "c" + str(depth)
+    b = "p" + str(depth)
+    conds = []
+    k = 0
+    while k < len(fk["columns"]) && k < len(fk["ref_columns"]) {
+      push(conds, a + "." + blast_qi(ctx, fk["columns"][k]) + " = " + b + "." + blast_qi(ctx, fk["ref_columns"][k]))
+      k = k + 1
+    }
+    child = "select " + a + ".* from " + blast_q(ctx, fk["schema"], fk["table"]) + " " + a + " where exists (select 1 from (" + rowset + ") " + b + " where " + join(conds, " and ") + ")"
+    n = null
+    if count { n = blast_count(ctx, "select count(*) as n from (" + child + ") r", notes) }
+    effect = "blocks"
+    if action == "cascade" { effect = event == "delete" ? "deleted" : "updated" }
+    if action == "set null" { effect = "set to NULL" }
+    if action == "set default" { effect = "set to default" }
+    push(out, {"depth": depth, "schema": fk["schema"], "table": fk["table"], "columns": fk["columns"], "references": table,
+      "ref_columns": fk["ref_columns"], "constraint": fk["name"], "action": action, "event": event, "effect": effect, "rows": n, "rowset": child})
+    if effect != "blocks" && (n == null || n > 0) {
+      if depth >= max_depth {
+        msg = f"foreign keys followed {max_depth} levels deep; deeper tables are not counted"
+        if !(msg in notes) { push(notes, msg) }
+      } else {
+        nev = effect == "deleted" ? "delete" : "update"
+        blast_cascade(ctx, fk["schema"], fk["table"], child, nev, fk["columns"], depth + 1, max_depth, out, notes, count)
+      }
+    }
+  }
+}
+
+fn blast_public_fk(list) {
+  out = []
+  for e in list {
+    push(out, {"depth": e["depth"], "schema": e["schema"], "table": e["table"], "columns": e["columns"], "references": e["references"],
+      "ref_columns": e["ref_columns"], "constraint": e["constraint"], "action": e["action"], "effect": e["effect"], "rows": e["rows"]})
+  }
+  return out
+}
+
+# ---- locks and risk ------------------------------------------------------------------------------
+
+fn blast_lock(ty, ps) {
+  k = ps["kind"]
+  op = ps["op"]
+  dml = k == "insert" || k == "update" || k == "delete"
+  if ty == "postgres" {
+    if dml {
+      if k == "insert" { return {"mode": "ROW EXCLUSIVE", "note": "ROW EXCLUSIVE on the table: reads and other writes keep going; foreign keys take a KEY SHARE lock on the parent rows"} }
+      return {"mode": "ROW EXCLUSIVE", "note": "ROW EXCLUSIVE on the table (reads and other writes keep going) plus a lock on every changed row until commit: other writers of those rows wait"}
+    }
+    if op == "create_index" {
+      if ps["concurrently"] { return {"mode": "SHARE UPDATE EXCLUSIVE", "note": "CONCURRENTLY: reads and writes keep going while the index builds (slower, cannot run in a transaction)"} }
+      return {"mode": "SHARE", "note": "SHARE on the table: INSERT / UPDATE / DELETE wait until the index is built (reads keep going); CREATE INDEX CONCURRENTLY avoids this"}
+    }
+    if op == "create_table" || op == "create_view" { return {"mode": "none", "note": "creates a new object; existing tables are not locked"} }
+    if op == "drop_index" && ps["concurrently"] { return {"mode": "SHARE UPDATE EXCLUSIVE", "note": "CONCURRENTLY: reads and writes keep going"} }
+    if op == "add_constraint" { return {"mode": "ACCESS EXCLUSIVE / SHARE ROW EXCLUSIVE", "note": "most constraints take ACCESS EXCLUSIVE and check every row while holding it; a foreign key takes SHARE ROW EXCLUSIVE on both tables (writes wait). ADD ... NOT VALID then VALIDATE CONSTRAINT avoids the long lock"} }
+    note = "ACCESS EXCLUSIVE: blocks every read and write of the table until commit, and first waits for running queries on it (new queries queue behind it)"
+    if op == "add_column" { note = note + "; adding a column is quick (catalog only) unless its default is volatile" }
+    if op == "alter_column" && ps["set_type"] { note = note + "; changing the type may rewrite the whole table while holding the lock" }
+    return {"mode": "ACCESS EXCLUSIVE", "note": note}
+  }
+  if ty == "mysql" {
+    if dml { return {"mode": "row locks (InnoDB)", "note": "locks the matching rows and the index gaps around them until commit; without an index on the WHERE columns it locks every row it scans"} }
+    if op == "create_table" || op == "create_view" { return {"mode": "none", "note": "creates a new object; existing tables are not locked"} }
+    if op == "drop_table" || op == "truncate" || op == "drop_view" || op == "rename" { return {"mode": "exclusive metadata lock", "note": "waits for every open transaction on the table, and blocks new queries on it while it waits; commits implicitly"} }
+    return {"mode": "metadata lock", "note": "waits for an exclusive metadata lock (queued behind open transactions, blocking new queries while it waits); many ALTERs then run online (INSTANT / INPLACE), others copy the table and block writes; commits implicitly"}
+  }
+  if ty == "sqlite" { return {"mode": "database write lock", "note": "SQLite locks the whole database file for writing: other writers wait until commit (without WAL, readers are blocked while it commits)"} }
+  if ty == "duckdb" { return {"mode": "single writer", "note": "DuckDB allows one writing process per file; other connections in this process conflict on the same rows at commit"} }
+  return {"mode": "unknown", "note": "unknown"}
+}
+
+fn blast_raise(r, level, why) {
+  push(r["reasons"], why)
+  if blast_index(BLAST_LEVELS, level) > blast_index(BLAST_LEVELS, r["risk"]) { r["risk"] = level }
+}
+
+fn blast_index(list, v) {
+  i = 0
+  for x in list {
+    if x == v { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn blast_rows_risk(r, n, what) {
+  if n == null { return null }
+  if n >= BLAST_ROWS_HIGH { blast_raise(r, "high", f"{n} {what}") } else if n >= BLAST_ROWS_MEDIUM { blast_raise(r, "medium", f"{n} {what}") }
+}
+
+fn blast_risk(r, ps, ty) {
+  k = ps["kind"]
+  op = ps["op"]
+  if op == "unsupported" {
+    if k != "read" { blast_raise(r, "medium", "not analyzed: check this statement by hand") }
+    return null
+  }
+  if (k == "update" || k == "delete") && ps["cond"] == null { blast_raise(r, "high", f"no WHERE: {upper(k)} changes every row of the table") }
+  if k != "ddl" { blast_rows_risk(r, r["rows_affected"], "rows change") }
+  hit = 0
+  names = []
+  for e in r["fk_cascades"] {
+    if e["effect"] == "blocks" {
+      if e["rows"] != null && e["rows"] > 0 { blast_raise(r, "medium", f"the change will fail: {e['rows']} rows in {e['table']} still reference these rows ({upper(e['action'])})") }
+    } else if e["rows"] != null && e["rows"] > 0 {
+      hit = hit + e["rows"]
+      if !(e["table"] in names) { push(names, e["table"]) }
+    }
+  }
+  if hit > 0 {
+    level = hit >= BLAST_ROWS_HIGH ? "high" : "medium"
+    blast_raise(r, level, f"{hit} rows in other tables change through foreign keys ({join(names, ', ')})")
+  }
+  if op == "drop_table" { blast_raise(r, "high", "drops the table and its " + (r["rows_affected"] == null ? "" : str(r["rows_affected"]) + " ") + "rows") }
+  if op == "truncate" { blast_raise(r, "high", "removes every row" + (r["rows_affected"] == null ? "" : f" ({r['rows_affected']})")) }
+  if op == "drop_column" { blast_raise(r, "high", f"the data in column {ps['col']} is lost") }
+  if op == "drop_view" || op == "drop_index" { blast_raise(r, "medium", "drops " + (op == "drop_view" ? ps["view_kind"] : "an index") + " other queries may use") }
+  if len(r["dependent_views"]) > 0 {
+    vn = []
+    for v in r["dependent_views"] { push(vn, v["name"]) }
+    blast_raise(r, "medium", f"{len(vn)} view(s) depend on it: {join(vn, ', ')}")
+  }
+  mode = r["lock"]["mode"]
+  if k == "ddl" && (mode == "ACCESS EXCLUSIVE" || mode == "exclusive metadata lock" || mode == "metadata lock" || index_of(mode, "ACCESS EXCLUSIVE") == 0 || mode == "SHARE") {
+    n = r["table_rows"]
+    if n != null && n >= BLAST_BIG_TABLE {
+      blast_raise(r, "high", f"{mode} on a table of ~{n} rows blocks other sessions while it runs")
+    } else {
+      blast_raise(r, "medium", f"{mode} blocks other sessions on the table until commit")
+    }
+  }
+}
+
+# ---- analysis ------------------------------------------------------------------------------------
+
+fn blast_check(target) {
+  ty = target["type"]
+  if !(ty in BLAST_TYPES) { throw f"blast radius is only available for PostgreSQL, MySQL, SQLite and DuckDB, not {driver_info(ty)['label']}" }
+}
+
+fn blast_analyze(cfg, name, target, text, opts) {
+  if opts == null { opts = {} }
+  blast_check(target)
+  ty = target["type"]
+  stmts = wsql_statements(text, blast_dialect(ty))
+  ctx = blast_open(cfg, name, target, opts)
+  out = []
+  err = null
+  try {
+    i = 0
+    for st in stmts {
+      push(out, blast_stmt(ctx, st, i, opts))
+      i = i + 1
+    }
+  } catch e { err = e }
+  inspect_close(ctx)
+  if err != null { throw err }
+  risk = "low"
+  for r in out { if blast_index(BLAST_LEVELS, r["risk"]) > blast_index(BLAST_LEVELS, risk) { risk = r["risk"] } }
+  notes = []
+  if len(out) > 1 { push(notes, "each statement is measured against the data as it is now, before any of them runs") }
+  return {"type": ty, "risk": risk, "statements": out, "notes": notes}
+}
+
+fn blast_stmt(ctx, st, i, opts) {
+  ty = blast_ty(ctx)
+  ps = blast_parse(st, ty)
+  notes = []
+  r = {"index": i + 1, "sql": st, "kind": ps["kind"], "op": ps["op"], "schema": null, "table": ps["table"], "rows_affected": null,
+    "rows_estimated": false, "table_rows": null, "fk_cascades": [], "dependent_views": [], "lock": blast_lock(ty, ps), "risk": "low",
+    "reasons": [], "notes": notes}
+  if ps["op"] == "unsupported" {
+    push(notes, ps["note"])
+    if ps["kind"] == "read" || ps["kind"] == "other" { r["lock"] = {"mode": "unknown", "note": "not analyzed"} }
+    blast_risk(r, ps, ty)
+    return r
+  }
+  depth = opts["depth"] == null ? BLAST_DEPTH : opts["depth"]
+  schema = blast_schema(ctx, ps["schema"])
+  table = ps["table"]
+  r["schema"] = schema
+  op = ps["op"]
+  exists = table != null && len(blast_columns(ctx, schema, table)) > 0
+  if !exists && !(op in ["create_table", "create_view", "drop_index"]) {
+    push(notes, f"table {table} was not found in schema {schema}")
+    blast_risk(r, ps, ty)
+    return r
+  }
+  if op == "update" || op == "delete" {
+    bad = blast_read_problem(ps["cond"])
+    if bad != null {
+      push(notes, f"the WHERE was not run to count rows: {bad}")
+    } else {
+      rowset = blast_rowset(ctx, schema, table, ps["cond"])
+      r["rows_affected"] = blast_count(ctx, "select count(*) as n from (" + rowset + ") r", notes)
+      if r["rows_affected"] == null || r["rows_affected"] > 0 {
+        cas = []
+        blast_cascade(ctx, schema, table, rowset, op, op == "update" ? ps["set_cols"] : null, 1, depth, cas, notes, true)
+        r["fk_cascades"] = blast_public_fk(cas)
+      }
+    }
+  } else if op == "insert" {
+    if ps["tuples"] != null { r["rows_affected"] = len(ps["tuples"]) }
+    if ps["default_values"] { r["rows_affected"] = 1 }
+    if ps["source"] != null {
+      bad = blast_read_problem(ps["source"])
+      if bad != null { push(notes, f"the SELECT was not run to count rows: {bad}") } else { r["rows_affected"] = blast_count(ctx, "select count(*) as n from (" + ps["source"] + ") r", notes) }
+    }
+    if ps["conflict"] { push(notes, "ON CONFLICT / IGNORE / REPLACE: rows_affected is an upper bound; rows that clash with existing keys are skipped or replaced") }
+  } else if exists {
+    tr = {"n": null, "estimated": false}
+    if op != "drop_view" && op != "create_view" { tr = blast_table_rows(ctx, schema, table, notes) }
+    r["table_rows"] = tr["n"]
+    if op in ["drop_table", "truncate"] || (op == "alter_column" && ps["set_type"]) {
+      r["rows_affected"] = tr["n"]
+      r["rows_estimated"] = tr["estimated"]
+    }
+    if op in ["drop_table", "truncate"] { r["fk_cascades"] = blast_ddl_refs(ctx, ps, schema, table, depth, notes) }
+    if op in ["drop_table", "drop_view", "drop_column", "alter_column", "rename", "alter_other"] {
+      r["dependent_views"] = blast_views(ctx, schema, table, op == "drop_column" || op == "alter_column" ? ps["col"] : null, notes)
+      if len(r["dependent_views"]) > 0 && ty == "postgres" && !ps["cascade"] && (op == "drop_table" || op == "drop_view" || op == "drop_column") { push(notes, "PostgreSQL refuses this while views depend on it (unless CASCADE, which drops them too)") }
+      if len(r["dependent_views"]) > 0 && ty != "postgres" { push(notes, "the dependent views break (they fail when queried) until fixed") }
+    }
+  }
+  if ty == "sqlite" && len(r["fk_cascades"]) > 0 { push(notes, "SQLite applies foreign key actions only when PRAGMA foreign_keys = ON on the connection that runs the change") }
+  if ty == "duckdb" && len(r["fk_cascades"]) > 0 { push(notes, "DuckDB has no ON DELETE CASCADE: rows that still reference the changed rows make the change fail") }
+  blast_risk(r, ps, ty)
+  return r
+}
+
+# What happens to the tables that reference a table being truncated or dropped.
+fn blast_ddl_refs(ctx, ps, schema, table, depth, notes) {
+  ty = blast_ty(ctx)
+  op = ps["op"]
+  if ty == "sqlite" {
+    # DROP TABLE in SQLite deletes the rows first, so the ON DELETE actions run.
+    cas = []
+    blast_cascade(ctx, schema, table, blast_rowset(ctx, schema, table, null), "delete", null, 1, depth, cas, notes, true)
+    return blast_public_fk(cas)
+  }
+  out = []
+  for fk in blast_refs(ctx, schema, table, notes) {
+    if fk["schema"] == schema && fk["table"] == table { continue }
+    n = blast_count(ctx, "select count(*) as n from " + blast_q(ctx, fk["schema"], fk["table"]) + " where " + blast_not_null(ctx, fk["columns"]), notes)
+    effect = "blocks"
+    if ps["cascade"] && ty == "postgres" { effect = op == "truncate" ? "deleted" : "constraint dropped (rows stay)" }
+    push(out, {"depth": 1, "schema": fk["schema"], "table": fk["table"], "columns": fk["columns"], "references": table, "ref_columns": fk["ref_columns"],
+      "constraint": fk["name"], "action": ps["cascade"] ? "cascade" : fk["on_delete"], "effect": effect, "rows": n})
+  }
+  if len(out) > 0 && !ps["cascade"] { push(notes, upper(replace(op, "_", " ")) + " fails while other tables have foreign keys to this one" + (ty == "postgres" ? " (unless CASCADE)" : "")) }
+  return out
+}
+
+fn blast_not_null(ctx, cols) {
+  parts = []
+  for c in cols { push(parts, blast_qi(ctx, c) + " is not null") }
+  return join(parts, " and ")
+}
+
+# ---- rollback scripts ----------------------------------------------------------------------------
+
+fn blast_lit(ty, v) {
+  if v == null { return "NULL" }
+  t = type(v)
+  if t == "bool" || t == "boolean" {
+    if ty == "postgres" || ty == "duckdb" { return v ? "TRUE" : "FALSE" }
+    return v ? "1" : "0"
+  }
+  if t == "number" { return str(v) }
+  s = str(v)
+  if t == "dict" || t == "array" { s = json_stringify(v) }
+  if ty == "mysql" { s = replace(s, "\\", "\\\\") }
+  return "'" + replace(s, "'", "''") + "'"
+}
+
+fn blast_eq(ctx, col, v) {
+  if v == null { return blast_qi(ctx, col) + " IS NULL" }
+  return blast_qi(ctx, col) + " = " + blast_lit(blast_ty(ctx), v)
+}
+
+fn blast_set(ctx, col, v) {
+  return blast_qi(ctx, col) + " = " + blast_lit(blast_ty(ctx), v)
+}
+
+fn blast_key_where(ctx, pk, row) {
+  parts = []
+  for c in pk { push(parts, blast_eq(ctx, c, row[c])) }
+  return join(parts, " AND ")
+}
+
+# Reads rows for the script within the shared budget; marks the statement (u) capped when cut off.
+fn blast_read(ctx, sql, budget, u) {
+  left = budget["left"]
+  if left <= 0 {
+    blast_capped(budget, u)
+    return []
+  }
+  rows = ctx_rows(ctx, "select * from (" + sql + ") r limit " + str(left + 1))
+  if len(rows) > left {
+    rows = slice(rows, 0, left)
+    blast_capped(budget, u)
+  }
+  budget["left"] = left - len(rows)
+  u["rows"] = u["rows"] + len(rows)
+  return rows
+}
+
+fn blast_capped(budget, u) {
+  budget["capped"] = true
+  if !u["capped"] {
+    u["capped"] = true
+    push(u["notes"], f"capped: only the first {budget['max']} rows were read (max_rows), so the script does not restore the rest")
+  }
+}
+
+fn blast_insert_sql(ctx, schema, table, cols, row, skip_existing) {
+  ty = blast_ty(ctx)
+  names = []
+  vals = []
+  always = false
+  for c in cols {
+    if c["generated"] { continue }
+    if c["always"] { always = true }
+    push(names, blast_qi(ctx, c["name"]))
+    push(vals, blast_lit(ty, row[c["name"]]))
+  }
+  head = "INSERT INTO "
+  tail = ""
+  if skip_existing {
+    if ty == "mysql" { head = "INSERT IGNORE INTO " } else { tail = " ON CONFLICT DO NOTHING" }
+  }
+  mid = always ? " OVERRIDING SYSTEM VALUE" : ""
+  return head + blast_q(ctx, schema, table) + " (" + join(names, ", ") + ")" + mid + " VALUES (" + join(vals, ", ") + ")" + tail
+}
+
+fn blast_rollback_sql(cfg, name, target, text, opts) {
+  if opts == null { opts = {} }
+  blast_check(target)
+  ty = target["type"]
+  stmts = wsql_statements(text, blast_dialect(ty))
+  max_rows = opts["max_rows"] == null ? BLAST_MAX_ROWS : int(opts["max_rows"])
+  budget = {"left": max_rows, "max": max_rows, "capped": false}
+  ctx = blast_open(cfg, name, target, opts)
+  out = []
+  err = null
+  try {
+    i = 0
+    for st in stmts {
+      push(out, blast_undo(ctx, st, i, budget, opts))
+      i = i + 1
+    }
+  } catch e { err = e }
+  inspect_close(ctx)
+  if err != null { throw err }
+  notes = []
+  if len(stmts) > 1 { push(notes, "the rows were read before any statement ran; statements are undone in reverse order") }
+  if budget["capped"] { push(notes, f"capped at {max_rows} rows: the script is incomplete") }
+  lines = ["-- rollback generated by dbdoc before the change ran; run it after the change was committed to undo it"]
+  total = 0
+  k = len(out) - 1
+  while k >= 0 {
+    u = out[k]
+    total = total + u["rows"]
+    head = first_line(u["sql"])
+    if len(head) > 100 { head = slice(head, 0, 97) + "..." }
+    push(lines, f"-- undo statement {u['index']}: {head}")
+    for n in u["notes"] { push(lines, "-- note: " + replace(n, "\n", " ")) }
+    for s in u["statements"] { push(lines, s + ";") }
+    k = k - 1
+  }
+  return {"sql": join(lines, "\n") + "\n", "rows": total, "capped": budget["capped"], "statements": out, "notes": notes}
+}
+
+fn blast_undo(ctx, st, i, budget, opts) {
+  ty = blast_ty(ctx)
+  ps = blast_parse(st, ty)
+  u = {"index": i + 1, "sql": st, "kind": ps["kind"], "op": ps["op"], "table": ps["table"], "statements": [], "rows": 0, "capped": false, "notes": []}
+  if ps["op"] == "unsupported" {
+    push(u["notes"], ps["note"] + "; " + BLAST_NOT_PARSED)
+    return u
+  }
+  schema = blast_schema(ctx, ps["schema"])
+  table = ps["table"]
+  cols = table == null ? [] : blast_columns(ctx, schema, table)
+  op = ps["op"]
+  if len(cols) == 0 && !(op in ["create_table", "create_view", "drop_index"]) {
+    push(u["notes"], f"table {table} was not found in schema {schema}; " + BLAST_NOT_PARSED)
+    return u
+  }
+  depth = opts["depth"] == null ? BLAST_DEPTH : opts["depth"]
+  if op == "delete" || op == "truncate" {
+    blast_undo_delete(ctx, ps, schema, table, cols, budget, u, depth)
+  } else if op == "update" {
+    blast_undo_update(ctx, ps, schema, table, cols, budget, u)
+  } else if op == "insert" {
+    blast_undo_insert(ctx, ps, schema, table, cols, u)
+  } else {
+    blast_undo_ddl(ctx, ps, schema, table, cols, budget, u)
+  }
+  return u
+}
+
+fn blast_row_key(schema, table, pk, row) {
+  vals = []
+  if len(pk) == 0 { return schema + "." + table + json_stringify(row) }
+  for c in pk { push(vals, row[c]) }
+  return schema + "." + table + json_stringify(vals)
+}
+
+# DELETE / TRUNCATE -> INSERT the rows back, then the rows removed or changed through foreign keys
+# (parents before children).
+fn blast_undo_delete(ctx, ps, schema, table, cols, budget, u, depth) {
+  ty = blast_ty(ctx)
+  cond = ps["op"] == "truncate" ? null : ps["cond"]
+  bad = blast_read_problem(cond)
+  if bad != null {
+    push(u["notes"], f"the WHERE was not run: {bad}; " + BLAST_NOT_PARSED)
+    return null
+  }
+  pk = blast_pk(cols)
+  if len(pk) == 0 { push(u["notes"], f"{table} has no primary key: the INSERTs put the rows back but cannot tell if a row is already there") }
+  rowset = blast_rowset(ctx, schema, table, cond)
+  seen = {}
+  for row in blast_read(ctx, rowset, budget, u) {
+    seen[blast_row_key(schema, table, pk, row)] = true
+    push(u["statements"], blast_insert_sql(ctx, schema, table, cols, row, false))
+  }
+  if ps["op"] == "truncate" && ty != "postgres" { return null }
+  if ps["op"] == "truncate" && !ps["cascade"] { return null }
+  cas = []
+  if ps["op"] == "truncate" {
+    for fk in blast_refs(ctx, schema, table, u["notes"]) { push(cas, {"schema": fk["schema"], "table": fk["table"], "effect": "deleted", "columns": fk["columns"], "rowset": blast_rowset(ctx, fk["schema"], fk["table"], null)}) }
+  } else {
+    blast_cascade(ctx, schema, table, rowset, "delete", null, 1, depth, cas, u["notes"], false)
+  }
+  later = []
+  for e in cas {
+    if e["effect"] == "blocks" { continue }
+    ccols = blast_columns(ctx, e["schema"], e["table"])
+    cpk = blast_pk(ccols)
+    if e["effect"] == "deleted" {
+      for row in blast_read(ctx, e["rowset"], budget, u) {
+        key = blast_row_key(e["schema"], e["table"], cpk, row)
+        if !contains(seen, key) {
+          seen[key] = true
+          push(u["statements"], blast_insert_sql(ctx, e["schema"], e["table"], ccols, row, len(cpk) > 0))
+        }
+      }
+    } else if e["effect"] == "set to NULL" || e["effect"] == "set to default" {
+      if len(cpk) == 0 {
+        push(u["notes"], f"{e['table']} has no primary key: its {join(e['columns'], ', ')} values ({e['effect']} by the foreign key) are not restored")
+        continue
+      }
+      for row in blast_read(ctx, e["rowset"], budget, u) {
+        sets = []
+        for c in e["columns"] { push(sets, blast_set(ctx, c, row[c])) }
+        push(later, "UPDATE " + blast_q(ctx, e["schema"], e["table"]) + " SET " + join(sets, ", ") + " WHERE " + blast_key_where(ctx, cpk, row))
+      }
+    } else {
+      push(u["notes"], f"{e['table']} changes through ON UPDATE rules that are not restored")
+    }
+  }
+  for s in later { push(u["statements"], s) }
+  if len(cas) > 0 { push(u["notes"], "child rows are restored too (INSERT skips rows that are still there)") }
+}
+
+# UPDATE -> UPDATE the changed columns back to their old values, by primary key.
+fn blast_undo_update(ctx, ps, schema, table, cols, budget, u) {
+  pk = blast_pk(cols)
+  if len(pk) == 0 {
+    push(u["notes"], f"{table} has no primary key, so the changed rows cannot be found again; " + BLAST_NOT_PARSED)
+    return null
+  }
+  set_cols = []
+  for c in ps["set_cols"] {
+    n = blast_col(cols, c)
+    if n == null {
+      push(u["notes"], f"column {c} is not in {table}; " + BLAST_NOT_PARSED)
+      return null
+    }
+    if n in pk {
+      push(u["notes"], f"the statement changes the primary key ({n}), so the rows cannot be found by key afterwards; " + BLAST_NOT_PARSED)
+      return null
+    }
+    if !(n in set_cols) { push(set_cols, n) }
+  }
+  bad = blast_read_problem(ps["cond"])
+  if bad != null {
+    push(u["notes"], f"the WHERE was not run: {bad}; " + BLAST_NOT_PARSED)
+    return null
+  }
+  sel = []
+  for c in pk { push(sel, blast_qi(ctx, c)) }
+  for c in set_cols { push(sel, blast_qi(ctx, c)) }
+  sql = "select " + join(sel, ", ") + " from " + blast_q(ctx, schema, table)
+  if ps["cond"] != null { sql = sql + " where " + ps["cond"] }
+  for row in blast_read(ctx, sql, budget, u) {
+    sets = []
+    for c in set_cols { push(sets, blast_set(ctx, c, row[c])) }
+    push(u["statements"], "UPDATE " + blast_q(ctx, schema, table) + " SET " + join(sets, ", ") + " WHERE " + blast_key_where(ctx, pk, row))
+  }
+}
+
+# INSERT -> DELETE by primary key when the key values are written as literals.
+fn blast_undo_insert(ctx, ps, schema, table, cols, u) {
+  if ps["conflict"] {
+    push(u["notes"], "ON CONFLICT / IGNORE / REPLACE: deleting by key would also remove rows that were there before; " + BLAST_NOT_PARSED)
+    return null
+  }
+  pk = blast_pk(cols)
+  if len(pk) == 0 {
+    push(u["notes"], f"{table} has no primary key to delete the new rows by; " + BLAST_NOT_PARSED)
+    return null
+  }
+  after = "after the commit, find the new rows (e.g. with RETURNING) and delete them by key"
+  if ps["tuples"] == null {
+    push(u["notes"], "the key values are not written in the statement (INSERT ... SELECT / DEFAULT VALUES): " + after)
+    return null
+  }
+  names = []
+  if ps["columns"] != null {
+    for c in ps["columns"] { push(names, blast_col(cols, c)) }
+  } else {
+    for c in cols { push(names, c["name"]) }
+  }
+  out = []
+  for tup in ps["tuples"] {
+    parts = []
+    for k in pk {
+      at = blast_index(names, k)
+      if at < 0 || at >= len(tup) || !blast_is_literal(tup[at]) || lower(trim(tup[at]["s"])) == "null" {
+        push(u["notes"], f"the key ({join(pk, ', ')}) is not written as a literal in every row: " + after)
+        return null
+      }
+      push(parts, blast_qi(ctx, k) + " = " + trim(tup[at]["s"]))
+    }
+    push(out, "DELETE FROM " + blast_q(ctx, schema, table) + " WHERE " + join(parts, " AND "))
+  }
+  u["statements"] = out
+}
+
+fn blast_ddl_text(ddl) {
+  out = []
+  for s in wsql_split(ddl, "file") { push(out, s) }
+  return out
+}
+
+fn blast_index_sql(ctx, ps, schema) {
+  ty = blast_ty(ctx)
+  n = sql_literal(ps["index_name"])
+  if ty == "postgres" {
+    r = ctx_rows(ctx, f"select indexdef as def from pg_indexes where schemaname = {sql_literal(schema)} and indexname = {n}")
+    return len(r) > 0 ? r[0]["def"] : null
+  }
+  if ty == "sqlite" {
+    r = ctx_rows(ctx, f"select sql as def from sqlite_master where type = 'index' and lower(name) = lower({n})")
+    return len(r) > 0 ? r[0]["def"] : null
+  }
+  if ty == "duckdb" {
+    r = ctx_rows(ctx, f"select sql as def from duckdb_indexes() where lower(index_name) = lower({n})")
+    return len(r) > 0 ? r[0]["def"] : null
+  }
+  if ty == "mysql" && ps["table"] != null {
+    r = ctx_rows(ctx, f"select max(non_unique) as nu, group_concat(concat('`', replace(column_name, '`', '``'), '`') order by seq_in_index separator ', ') as cols from information_schema.statistics where table_schema = {sql_literal(schema)} and table_name = {sql_literal(ps['table'])} and index_name = {n}")
+    if len(r) > 0 && r[0]["cols"] != null {
+      u = truthy(r[0]["nu"]) ? "" : "UNIQUE "
+      return "CREATE " + u + "INDEX " + blast_qi(ctx, ps["index_name"]) + " ON " + blast_q(ctx, schema, ps["table"]) + " (" + r[0]["cols"] + ")"
+    }
+  }
+  return null
+}
+
+fn blast_undo_ddl(ctx, ps, schema, table, cols, budget, u) {
+  ty = blast_ty(ctx)
+  op = ps["op"]
+  q = blast_q(ctx, schema, table)
+  ss = u["statements"]
+  notes = u["notes"]
+  if op == "add_column" {
+    if blast_col(cols, ps["col"]) != null { push(notes, f"column {ps['col']} already exists: the ADD fails or is skipped, so do not run this") }
+    push(ss, "ALTER TABLE " + q + " DROP COLUMN " + blast_qi(ctx, ps["col"]))
+  } else if op == "drop_column" {
+    c = blast_col(cols, ps["col"])
+    if c == null {
+      push(notes, f"column {ps['col']} is not in {table}; " + BLAST_NOT_PARSED)
+      return null
+    }
+    ctype = null
+    for x in cols { if x["name"] == c { ctype = x["type"] } }
+    push(notes, "the column's data is lost when it is dropped: this re-adds the column (type only: NOT NULL, defaults, constraints and indexes are not restored)")
+    push(ss, "ALTER TABLE " + q + " ADD COLUMN " + blast_qi(ctx, c) + " " + str(ctype))
+    pk = blast_pk(cols)
+    if len(pk) == 0 || c in pk {
+      push(notes, "no primary key to put the old values back by")
+      return null
+    }
+    sel = []
+    for k in pk { push(sel, blast_qi(ctx, k)) }
+    for row in blast_read(ctx, "select " + join(sel, ", ") + ", " + blast_qi(ctx, c) + " from " + q + " where " + blast_qi(ctx, c) + " is not null", budget, u) {
+      push(ss, "UPDATE " + q + " SET " + blast_set(ctx, c, row[c]) + " WHERE " + blast_key_where(ctx, pk, row))
+    }
+    push(notes, "the UPDATEs put back the column's current values")
+  } else if op == "create_table" || op == "create_view" {
+    kw = op == "create_table" ? "TABLE" : upper(ps["view_kind"])
+    if len(cols) > 0 {
+      if ps["if_not_exists"] || ps["or_replace"] {
+        push(notes, f"{table} already exists, so this statement changes nothing (or replaces it); the DROP below would remove the existing object, so do not run it")
+      } else {
+        push(notes, f"{table} already exists, so the CREATE will fail")
+      }
+    }
+    push(ss, "DROP " + kw + " " + q)
+  } else if op == "create_index" {
+    if ps["index_name"] == null {
+      push(notes, "the index has no name in the statement (the database picks one): drop it by that name; " + BLAST_NOT_PARSED)
+      return null
+    }
+    iq = blast_qi(ctx, ps["index_name"])
+    if ty != "sqlite" && ty != "mysql" && !blank(ps["index_schema"]) { iq = blast_qi(ctx, ps["index_schema"]) + "." + iq } else if ty == "postgres" { iq = blast_qi(ctx, schema) + "." + iq }
+    if ty == "mysql" { push(ss, "DROP INDEX " + iq + " ON " + q) } else { push(ss, "DROP INDEX " + iq) }
+  } else if op == "drop_index" {
+    d = blast_index_sql(ctx, ps, schema)
+    if d == null {
+      push(notes, "the index definition was not found; " + BLAST_NOT_PARSED)
+      return null
+    }
+    push(ss, d)
+  } else if op == "drop_table" || op == "drop_view" {
+    info = table_info_ctx(ctx, schema, table)
+    if blank(info["ddl"]) {
+      push(notes, "the definition was not found; " + BLAST_NOT_PARSED)
+      return null
+    }
+    for s in blast_ddl_text(info["ddl"]) { push(ss, s) }
+    if op == "drop_table" {
+      for row in blast_read(ctx, blast_rowset(ctx, schema, table, null), budget, u) { push(ss, blast_insert_sql(ctx, schema, table, cols, row, false)) }
+      push(notes, "recreated from the catalog: grants, triggers, and foreign keys / views of other tables that pointed at it are not restored")
+    } else {
+      push(notes, "recreated from the catalog: grants and views built on it are not restored")
+    }
+  } else {
+    push(notes, "no automatic inverse for this change: keep the current DDL (dbdoc table info) to undo it by hand; " + BLAST_NOT_PARSED)
+  }
+}

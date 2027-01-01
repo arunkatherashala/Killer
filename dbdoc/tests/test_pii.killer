@@ -1,0 +1,133 @@
+import "../lib/pii.killer"
+
+fn pii_fixture() {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  p = pathJoin(base, "dbdoc-test-pii-" + str(time_ms()) + ".db")
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table customers (id integer primary key, first_name text, email text, phone text, ssn text, card_number text, birth_date text, notes text, created_at text)")
+  conn_exec(c, "insert into customers values (1, 'Alice', 'alice@example.com', '+1 555-010-0001', '123-45-6789', '4242 4242 4242 4242', '1980-04-01', 'likes tea', '2024-01-01')")
+  conn_exec(c, "insert into customers values (2, 'Bob', 'bob@example.org', '(555) 010-0002', '234-56-7890', '4111111111111111', '1975-12-31', 'none', '2024-01-02')")
+  conn_exec(c, "insert into customers values (3, 'Carol', 'carol.x@example.net', '555.010.0003', '345-67-8901', '5555555555554444', '1990-06-15', null, '2024-01-03')")
+  conn_exec(c, "create table events (id integer primary key, client_ip text, api_token text, kind text)")
+  conn_exec(c, "insert into events values (1, '192.0.2.10', 'sk_test_FAKEabc123DEF456ghi789', 'login')")
+  conn_exec(c, "insert into events values (2, '2001:db8::1', 'sk_test_FAKExyz987UVW654rst321', 'logout')")
+  conn_exec(c, "create table empty_users (id integer, password_hash text, iban text)")
+  conn_close(c)
+  return p
+}
+
+fn pii_find(findings, table, column) {
+  for f in findings { if f["table"] == table && f["column"] == column { return f } }
+  return null
+}
+
+test "card numbers need a valid Luhn checksum" {
+  assert(pii_luhn("4242424242424242"))
+  assert(!pii_luhn("4242424242424241"))
+  assert(pii_is_card("4111 1111 1111 1111", 0))
+  assert(!pii_is_card("1234 5678 9012 3456", 0))
+  c = pii_classify_column("value", "TEXT", ["4242424242424242", "5555555555554444", "4111111111111111"])
+  assert_eq(c["kind"], "credit_card")
+  assert(c["confidence"] >= 0.8)
+  assert_eq(pii_classify_column("value", "TEXT", ["4242424242424241", "5555555555554445"])["kind"], null)
+}
+
+test "SSN format and area, group and serial rules" {
+  assert(pii_is_ssn("123-45-6789", 0))
+  assert(!pii_is_ssn("000-45-6789", 0))
+  assert(!pii_is_ssn("666-45-6789", 0))
+  assert(!pii_is_ssn("912-45-6789", 0))
+  assert(!pii_is_ssn("123-00-6789", 0))
+  assert(!pii_is_ssn("123-45-0000", 0))
+  assert(!pii_is_ssn("123456789", 0))
+  assert(pii_is_ssn("123456789", 1))
+  assert_eq(pii_classify_column("ref", "TEXT", ["123-45-6789", "234-56-7890"])["kind"], "ssn")
+  assert_eq(pii_classify_column("tax_id", "TEXT", ["123456789", "234567890"])["kind"], "ssn")
+  assert_eq(pii_classify_column("order_total", "INTEGER", [123456789, 234567890])["kind"], null)
+}
+
+test "other kinds from names and values" {
+  assert_eq(pii_classify_column("contact", "TEXT", ["a@example.com", "b.c@example.org", null, ""])["kind"], "email")
+  assert_eq(pii_classify_column("x", "TEXT", ["GB82 WEST 1234 5698 7654 32", "DE89370400440532013000"])["kind"], "iban")
+  assert_eq(pii_classify_column("x", "TEXT", ["GB82 WEST 1234 5698 7654 33"])["kind"], null)
+  assert_eq(pii_classify_column("src", "TEXT", ["10.0.0.1", "192.0.2.44", "2001:db8::2"])["kind"], "ip")
+  assert_eq(pii_classify_column("x", "TEXT", ["10.0.0.256"])["kind"], null)
+  assert_eq(pii_classify_column("mobile", "TEXT", ["5550100001", "5550100002"])["kind"], "phone")
+  assert_eq(pii_classify_column("lastName", "TEXT", ["Smith", "Jones"])["kind"], "name")
+  assert_eq(pii_classify_column("product_name", "TEXT", ["Blue Widget", "Red Widget"])["kind"], null)
+  assert_eq(pii_classify_column("dateOfBirth", "TEXT", ["1980-04-01", "04/05/1991"])["kind"], "dob")
+  assert_eq(pii_classify_column("created_at", "TEXT", ["1980-04-01", "2001-05-09"])["kind"], null)
+  assert_eq(pii_classify_column("billing_address", "TEXT", ["1 Main St", "22 Oak Ave Apt 3"])["kind"], "address")
+  assert_eq(pii_classify_column("email_address", "TEXT", ["x@example.com"])["kind"], "email")
+  assert_eq(pii_classify_column("account_number", "TEXT", ["000123456789"])["kind"], "account_no")
+  assert_eq(pii_classify_column("cfg", "TEXT", ["AKIAFAKEFAKEFAKE1234", "ghp_FAKEfakeFAKEfake1234"])["kind"], "api_key")
+  h = pii_classify_column("password", "TEXT", ["$2b$12$FAKEFAKEFAKEFAKEFAKEFuFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE", "hunter2x"])
+  assert_eq(h["kind"], "password_hash")
+  assert(index_of(h["evidence"], "plaintext") >= 0)
+  e = pii_classify_column("email", "TEXT", [])
+  assert_eq(e["kind"], "email")
+  assert_eq(e["confidence"], 0.6)
+  assert_eq(pii_classify_column("status", "TEXT", ["open", "closed"])["kind"], null)
+}
+
+test "masking keeps only a small non-identifying part" {
+  assert_eq(pii_mask("123-45-6789", "ssn"), "***-**-6789")
+  assert_eq(pii_mask("jane.doe@example.com", "email"), "j***@example.com")
+  assert_eq(pii_mask("4242 4242 4242 4242", "credit_card"), "**** **** **** 4242")
+  assert_eq(pii_mask(4242424242424242, "credit_card"), "**** **** **** 4242")
+  assert_eq(pii_mask("(555) 010-0002", "phone"), "(***) ***-0002")
+  assert_eq(pii_mask("GB82 WEST 1234 5698 7654 32", "iban"), "GB****************5432")
+  assert_eq(pii_mask("192.0.2.10", "ip"), "192.*.*.*")
+  assert_eq(pii_mask("1980-04-01", "dob"), "1980-**-**")
+  assert_eq(pii_mask("Jane Doe", "name"), "J*** D***")
+  assert_eq(pii_mask("12 Oak St", "address"), "** O*** S***")
+  assert_eq(pii_mask("sk_test_FAKEabc123", "api_key"), "sk_t********")
+  assert_eq(pii_mask("$2b$12$abc", "password_hash"), "********")
+  assert_eq(pii_mask(null, "email"), null)
+  assert_eq(pii_mask("abcdefghijkl", null), "********ijkl")
+}
+
+test "query results are masked by findings, by kinds or automatically" {
+  res = {"columns": ["id", "email", "profile"], "rows": [{"id": 1, "email": "ann@example.com", "profile": {"ssn": "123-45-6789", "city": "X"}}], "total": 1}
+  m = pii_mask_result(res, [{"table": "main.customers", "column": "email", "kind": "email"}, {"table": "other", "column": "id", "kind": "ssn"}], "customers")
+  assert_eq(m["rows"][0]["email"], "a***@example.com")
+  assert_eq(m["rows"][0]["id"], 1)
+  assert_eq(res["rows"][0]["email"], "ann@example.com")
+  k = pii_mask_result(res, {"profile.ssn": "ssn"})
+  assert_eq(k["rows"][0]["profile"]["ssn"], "***-**-6789")
+  assert_eq(k["rows"][0]["profile"]["city"], "X")
+  a = pii_mask_result(res, null)
+  assert_eq(a["rows"][0]["email"], "a***@example.com")
+  assert_eq(a["rows"][0]["profile"]["ssn"], "***-**-6789")
+  assert_eq(a["columns"], ["id", "email", "profile"])
+}
+
+test "scan finds PII in a sqlite file and returns only masked samples" {
+  p = pii_fixture()
+  r = pii_scan({}, "fixture", {"type": "sqlite", "path": p}, {"sample": 50})
+  assert_eq(r["tables_scanned"], 3)
+  assert_eq(r["rows_sampled"], 5)
+  f = r["findings"]
+  assert_eq(pii_find(f, "customers", "email")["kind"], "email")
+  assert_eq(pii_find(f, "customers", "ssn")["kind"], "ssn")
+  assert_eq(pii_find(f, "customers", "card_number")["kind"], "credit_card")
+  assert_eq(pii_find(f, "customers", "phone")["kind"], "phone")
+  assert_eq(pii_find(f, "customers", "first_name")["kind"], "name")
+  assert_eq(pii_find(f, "customers", "birth_date")["kind"], "dob")
+  assert_eq(pii_find(f, "customers", "notes"), null)
+  assert_eq(pii_find(f, "customers", "created_at"), null)
+  assert_eq(pii_find(f, "customers", "id"), null)
+  assert_eq(pii_find(f, "events", "client_ip")["kind"], "ip")
+  assert_eq(pii_find(f, "events", "api_token")["kind"], "api_key")
+  assert_eq(pii_find(f, "empty_users", "password_hash")["kind"], "password_hash")
+  assert_eq(pii_find(f, "empty_users", "iban")["kind"], "iban")
+  assert_eq(pii_find(f, "customers", "ssn")["sample_masked"], ["***-**-6789", "***-**-7890", "***-**-8901"])
+  text = json_stringify(f)
+  for raw in ["alice@example.com", "123-45-6789", "4242 4242 4242 4242", "192.0.2.10", "sk_test_FAKEabc123DEF456ghi789"] {
+    assert_eq(index_of(text, raw), -1)
+  }
+  only = pii_scan({}, "fixture", {"type": "sqlite", "path": p}, {"tables": ["events"]})
+  assert_eq(only["tables_scanned"], 1)
+  deleteFile(p)
+}

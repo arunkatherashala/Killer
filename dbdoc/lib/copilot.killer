@@ -1,0 +1,784 @@
+# An AI assistant grounded in the real database: it only sees the tables and columns dbdoc reads
+# from the target, and every table or column in its answer is checked against them.
+#
+#   cop_config(cfg)                                    -> the "ai" section with defaults filled (throws if unusable)
+#   cop_context(cfg, name, target, question)           -> {text, type, dialect, lang, tables, other_tables, notes}
+#   cop_ask(cfg, name, target, question, opts)         -> {answer, sql, explanation, grounded_tables, warnings, model}
+#   cop_explain_plan(cfg, name, target, sql, plan)     -> same shape; sql is an improved query or null
+#   cop_fix_error(cfg, name, target, sql, error_text)  -> same shape; sql is the corrected query
+#
+# Privacy: nothing leaves this machine unless the config has an "ai" section with a provider. What is
+# sent is the question plus the schema (table/column names, types, keys) and row-count estimates;
+# never row data. Sample rows (3 per table, top tables only) are added only when ai.send_samples is
+# true. An "ollama" provider on localhost keeps everything local. Nothing here executes the SQL
+# the model returns: the caller previews it and runs it through the usual read-only paths.
+
+import "schema.killer"
+
+COP_PROVIDERS = {
+  "openai": {"url": "https://api.openai.com", "model": null, "needs_key": true},
+  "azure": {"url": null, "model": null, "needs_key": true},
+  "anthropic": {"url": "https://api.anthropic.com", "model": null, "needs_key": true},
+  "ollama": {"url": "http://localhost:11434", "model": "llama3.1", "needs_key": false}
+}
+COP_KEY_TYPES = ["none", "env", "secret"]
+COP_CONTEXT_CHARS = 6000
+COP_MAX_DETAIL = 12
+COP_SAMPLE_ROWS = 3
+COP_AZURE_VERSION = "2024-06-01"
+COP_ANTHROPIC_VERSION = "2023-06-01"
+
+COP_STOP = ["the", "a", "an", "of", "for", "in", "on", "to", "by", "and", "or", "with", "from", "what", "which",
+  "who", "how", "many", "much", "is", "are", "was", "were", "do", "does", "did", "show", "me", "list", "all",
+  "each", "per", "get", "find", "give", "top", "most", "least", "last", "first", "that", "this", "their", "have",
+  "has", "than", "more", "less", "count", "number", "total", "average", "sum", "between", "where", "when", "it",
+  "be", "as", "at", "my", "our", "i", "we", "any", "some", "not", "no", "there", "they", "them", "its", "into"]
+
+# ---- config --------------------------------------------------------------------------------------
+
+fn cop_configured(cfg) {
+  return !blank(section(cfg, "ai")["provider"])
+}
+
+fn cop_config_problems(ai) {
+  problems = []
+  p = ai["provider"]
+  if blank(p) { return ["ai.provider is required (openai, azure, anthropic or ollama)"] }
+  if COP_PROVIDERS[p] == null { return [f"ai.provider must be one of {join(sorted(keys(COP_PROVIDERS)), ', ')}"] }
+  d = COP_PROVIDERS[p]
+  if blank(ai["url"]) && blank(d["url"]) { push(problems, f"ai.url is required for provider {p}") }
+  if blank(ai["model"]) && blank(d["model"]) { push(problems, f"ai.model is required for provider {p}") }
+  if ai["timeout"] != null && type(ai["timeout"]) != "number" { push(problems, "ai.timeout must be a number of seconds") }
+  k = ai["api_key"]
+  if type(k) == "string" {
+    push(problems, "ai.api_key must not hold the key itself: use {\"type\": \"env\", \"var\": \"...\"} or {\"type\": \"secret\", \"secret_id\": \"...\"}")
+  } else if k != null && type(k) != "dict" {
+    push(problems, "ai.api_key must be an object")
+  } else {
+    kt = cop_key_type(ai)
+    if !(kt in COP_KEY_TYPES) {
+      push(problems, f"ai.api_key.type must be one of {join(COP_KEY_TYPES, ', ')}")
+    } else if kt == "env" && blank(k["var"]) {
+      push(problems, "ai.api_key.var is required for type env")
+    } else if kt == "secret" && blank(k["secret_id"]) {
+      push(problems, "ai.api_key.secret_id is required for type secret")
+    } else if kt == "none" && d["needs_key"] && p != "openai" {
+      push(problems, f"ai.api_key is required for provider {p}")
+    }
+  }
+  return problems
+}
+
+fn cop_key_type(ai) {
+  k = ai["api_key"]
+  if type(k) == "dict" && !blank(k["type"]) { return k["type"] }
+  return "none"
+}
+
+fn cop_config(cfg) {
+  ai = json_parse(json_stringify(section(cfg, "ai")))
+  if blank(ai["provider"]) { throw "the AI assistant is not configured: add an \"ai\" section ({\"provider\": \"ollama\", \"model\": \"...\"}) to the dbdoc config" }
+  problems = cop_config_problems(ai)
+  if len(problems) > 0 { throw "ai config: " + join(problems, "; ") }
+  d = COP_PROVIDERS[ai["provider"]]
+  if blank(ai["url"]) { ai["url"] = d["url"] }
+  if blank(ai["model"]) { ai["model"] = d["model"] }
+  while ends_with(ai["url"], "/") { ai["url"] = slice(ai["url"], 0, len(ai["url"]) - 1) }
+  if ai["timeout"] == null { ai["timeout"] = 120 }
+  if ai["send_samples"] != true { ai["send_samples"] = false }
+  if ai["max_tokens"] == null { ai["max_tokens"] = 1500 }
+  return ai
+}
+
+# The key stays in memory only; it is never logged or put in an error message.
+fn cop_api_key(cfg, ai) {
+  kt = cop_key_type(ai)
+  k = ai["api_key"]
+  if kt == "none" { return null }
+  if kt == "env" {
+    v = env_get(k["var"])
+    if blank(v) { throw f"environment variable {k['var']} (ai.api_key) is not set" }
+    return v
+  }
+  res = aws_run(cfg, ai, ["secretsmanager", "get-secret-value", "--secret-id", k["secret_id"]])
+  text = res["SecretString"]
+  if blank(text) { throw f"secret {k['secret_id']} has no SecretString" }
+  s = null
+  try { s = json_parse(text) } catch e { s = null }
+  if type(s) != "dict" { return trim(text) }
+  f = blank(k["key"]) ? "api_key" : k["key"]
+  if blank(s[f]) { throw f"secret {k['secret_id']} has no '{f}' field" }
+  return s[f]
+}
+
+# ---- grounding context ---------------------------------------------------------------------------
+
+fn cop_dialect(target) {
+  ty = target["type"]
+  lang = driver_info(ty)["lang"]
+  if lang == "sql" { return driver_info(ty)["label"] + " SQL" }
+  if lang == "mongo" { return "MongoDB shell query (db.collection.find / aggregate)" }
+  if lang == "redis" { return "Redis commands" }
+  if lang == "partiql" { return "DynamoDB PartiQL" }
+  if lang == "search" { return "Elasticsearch / OpenSearch query DSL" }
+  return driver_info(ty)["label"]
+}
+
+# Lowercase words of a question, minus filler words; "customers" also matches "customer".
+fn cop_words(text) {
+  out = []
+  for w in sql_words(str(text)) {
+    if len(w) >= 2 && !(w in COP_STOP) && !(w in out) {
+      push(out, w)
+      if len(w) > 3 && ends_with(w, "s") {
+        s = slice(w, 0, len(w) - 1)
+        if ends_with(w, "ies") { s = slice(w, 0, len(w) - 3) + "y" }
+        if !(s in out) { push(out, s) }
+      }
+    }
+  }
+  return out
+}
+
+fn cop_name_parts(name) {
+  return sql_words(replace(str(name), "_", " "))
+}
+
+fn cop_score(t, words) {
+  score = 0
+  tn = lower(str(t["name"]))
+  parts = cop_name_parts(tn)
+  for w in words {
+    if w == tn || (w + "s") == tn || (w + "es") == tn {
+      score = score + 10
+    } else if w in parts || (w + "s") in parts {
+      score = score + 5
+    } else if len(w) >= 4 && index_of(tn, w) >= 0 {
+      score = score + 2
+    }
+    for c in t["columns"] {
+      cn = lower(str(c["name"]))
+      if cn == w || w in cop_name_parts(cn) { score = score + 1 }
+    }
+  }
+  return score
+}
+
+# Tables ordered by relevance to the question (stable for ties: the catalog order).
+fn cop_rank(tables, question) {
+  words = cop_words(question)
+  scored = []
+  i = 0
+  for t in tables {
+    push(scored, {"t": t, "s": cop_score(t, words), "i": i})
+    i = i + 1
+  }
+  n = len(scored)
+  a = 1
+  while a < n {
+    cur = scored[a]
+    b = a - 1
+    moving = true
+    while b >= 0 && moving {
+      o = scored[b]
+      if o["s"] < cur["s"] {
+        scored[b + 1] = o
+        b = b - 1
+      } else {
+        moving = false
+      }
+    }
+    scored[b + 1] = cur
+    a = a + 1
+  }
+  out = []
+  for x in scored {
+    x["t"]["score"] = x["s"]
+    push(out, x["t"])
+  }
+  return out
+}
+
+fn cop_catalog(cfg, name, target, notes) {
+  out = []
+  if target["type"] in SCHEMA_SQL_TYPES {
+    snap = schema_snapshot(cfg, name, target)
+    for n in snap["notes"] { push(notes, n) }
+    for k in keys(snap["tables"]) {
+      t = snap["tables"][k]
+      push(out, {"schema": t["schema"], "name": t["name"], "kind": t["kind"], "columns": t["columns"], "detail": false})
+    }
+    return out
+  }
+  for t in driver_tables(cfg, name, target) {
+    push(out, {"schema": t["schema"], "name": t["name"], "kind": t["kind"], "columns": [], "detail": false})
+  }
+  return out
+}
+
+# Keys, foreign keys and row estimates for the most relevant tables (one connection for SQL types).
+fn cop_details(cfg, name, target, tables, notes) {
+  ty = target["type"]
+  if ty in INSPECT_SQL_TYPES {
+    ctx = inspect_open(cfg, name, target)
+    err = null
+    try {
+      for t in tables {
+        try {
+          info = table_info_ctx(ctx, t["schema"], t["name"])
+          cop_apply_info(t, info)
+        } catch e { push(notes, t["name"] + ": " + first_line(str(e))) }
+      }
+    } catch e2 { err = e2 }
+    inspect_close(ctx)
+    if err != null { throw err }
+    return null
+  }
+  for t in tables {
+    try {
+      if len(t["columns"]) == 0 {
+        t["columns"] = []
+        for c in driver_columns(cfg, name, target, t["schema"], t["name"]) { push(t["columns"], {"name": c["name"], "type": c["type"]}) }
+      }
+      t["detail"] = true
+    } catch e3 { push(notes, t["name"] + ": " + first_line(str(e3))) }
+  }
+  return null
+}
+
+fn cop_apply_info(t, info) {
+  cols = []
+  for c in info["columns"] { push(cols, {"name": c["name"], "type": c["type"], "pk": c["pk"] == true}) }
+  if len(cols) > 0 { t["columns"] = cols }
+  t["fks"] = []
+  for f in info["foreign_keys"] {
+    ref = str(f["ref_table"])
+    if !blank(f["ref_schema"]) && f["ref_schema"] != t["schema"] { ref = f["ref_schema"] + "." + ref }
+    push(t["fks"], {"columns": str(f["columns"]), "ref": ref, "ref_columns": f["ref_columns"]})
+  }
+  st = info["stats"]
+  rows = st["rows_exact"]
+  if rows == null { rows = st["rows_estimate"] }
+  if rows == null { rows = st["live_rows"] }
+  t["rows"] = rows
+  t["detail"] = true
+}
+
+# Only when ai.send_samples is true (see the privacy note at the top).
+fn cop_samples(cfg, name, target, t) {
+  if driver_info(target["type"])["lang"] != "sql" { return null }
+  q = "select * from " + qualified(target, t["schema"], t["name"]) + " limit " + str(COP_SAMPLE_ROWS)
+  if target["type"] == "sqlserver" { q = "select top " + str(COP_SAMPLE_ROWS) + " * from " + qualified(target, t["schema"], t["name"]) }
+  return run_query(cfg, name, target, q, COP_SAMPLE_ROWS, 30)["rows"]
+}
+
+fn cop_table_label(t) {
+  if blank(t["schema"]) || t["schema"] == "main" { return str(t["name"]) }
+  return t["schema"] + "." + t["name"]
+}
+
+fn cop_table_text(t) {
+  head = "table " + cop_table_label(t)
+  if !blank(t["kind"]) && t["kind"] != "table" && t["kind"] != "BASE TABLE" { head = head + " (" + lower(str(t["kind"])) + ")" }
+  if t["rows"] != null { head = head + f" ~{t['rows']} rows" }
+  fkmap = {}
+  for f in t["fks"] == null ? [] : t["fks"] {
+    cs = split(f["columns"], ", ")
+    rs = f["ref_columns"] == null ? [] : split(str(f["ref_columns"]), ", ")
+    i = 0
+    for c in cs {
+      rc = i < len(rs) ? rs[i] : ""
+      fkmap[c] = f["ref"] + (blank(rc) ? "" : "." + rc)
+      i = i + 1
+    }
+  }
+  parts = []
+  for c in t["columns"] {
+    s = str(c["name"]) + " " + str(c["type"])
+    if c["pk"] == true { s = s + " PK" }
+    if fkmap[c["name"]] != null { s = s + " -> " + fkmap[c["name"]] }
+    push(parts, s)
+  }
+  lines = [head]
+  if len(parts) > 0 { push(lines, "  " + join(parts, ", ")) }
+  if t["samples"] != null && len(t["samples"]) > 0 {
+    for r in t["samples"] { push(lines, "  sample: " + cell_text(r, 300)) }
+  }
+  return join(lines, "\n")
+}
+
+fn cop_context(cfg, name, target, question) {
+  ai = cop_configured(cfg) ? cop_config(cfg) : {"send_samples": false}
+  notes = []
+  ranked = cop_rank(cop_catalog(cfg, name, target, notes), question)
+  top = []
+  for t in ranked {
+    if len(top) < COP_MAX_DETAIL && (t["score"] > 0 || len(top) < 3) {
+      t["picked"] = true
+      push(top, t)
+    }
+  }
+  # Tables the chosen ones point at (foreign keys) are needed to write the joins.
+  cop_details(cfg, name, target, top, notes)
+  extra = []
+  for t in top {
+    for f in t["fks"] == null ? [] : t["fks"] {
+      for o in ranked {
+        if o["picked"] != true && (cop_table_label(o) == f["ref"] || o["name"] == f["ref"]) && len(top) + len(extra) < COP_MAX_DETAIL + 4 {
+          o["picked"] = true
+          push(extra, o)
+        }
+      }
+    }
+  }
+  if len(extra) > 0 { cop_details(cfg, name, target, extra, notes) }
+  chosen = top + extra
+  if ai["send_samples"] == true {
+    for t in chosen {
+      try { t["samples"] = cop_samples(cfg, name, target, t) } catch e { push(notes, t["name"] + " samples: " + first_line(str(e))) }
+    }
+  }
+  head = f"target: {name} ({driver_info(target['type'])['label']}); write queries in {cop_dialect(target)}"
+  text = head
+  grounded = []
+  for t in chosen {
+    block = cop_table_text(t)
+    if len(text) + len(block) + 1 <= COP_CONTEXT_CHARS || len(grounded) == 0 {
+      text = text + "\n" + block
+      t["shown"] = true
+      push(grounded, t)
+    }
+  }
+  others = []
+  for t in ranked {
+    if t["shown"] != true { push(others, cop_table_label(t)) }
+  }
+  if len(others) > 0 {
+    line = "other tables (columns not shown): "
+    shown = []
+    for o in others {
+      if len(text) + len(line) + len(join(shown, ", ")) + len(o) + 2 < COP_CONTEXT_CHARS { push(shown, o) }
+    }
+    if len(shown) > 0 { text = text + "\n" + line + join(shown, ", ") }
+    if len(shown) < len(others) { text = text + f" (+{len(others) - len(shown)} more)" }
+  }
+  tables = []
+  for t in grounded { push(tables, {"schema": t["schema"], "name": t["name"], "columns": map(t["columns"], cop_col_name), "rows": t["rows"], "score": t["score"]}) }
+  return {"text": text, "type": target["type"], "dialect": cop_dialect(target), "lang": driver_info(target["type"])["lang"],
+    "tables": tables, "other_tables": others, "notes": notes}
+}
+
+fn cop_col_name(c) {
+  return str(c["name"])
+}
+
+# ---- prompts -------------------------------------------------------------------------------------
+
+fn cop_system_prompt(context, write) {
+  rules = [
+    "You are dbdoc's database assistant. You answer questions about ONE database, described below.",
+    "Use ONLY the tables and columns listed in the context. Never invent table or column names.",
+    "If the question cannot be answered from the listed schema, set sql to null and say what is missing.",
+    "Write queries in " + context["dialect"] + ".",
+    write ? "Data-changing statements are allowed only if the user explicitly asks for them." : "Write read-only queries only (no INSERT, UPDATE, DELETE, DDL or other changes).",
+    "Reply with ONE JSON object and nothing else: {\"sql\": \"<query or null>\", \"explanation\": \"<short explanation>\"}."
+  ]
+  return join(rules, "\n") + "\n\nDatabase context:\n" + context["text"]
+}
+
+# kind: "ask" (payload.question), "explain" (payload.sql, payload.plan), "fix" (payload.sql, payload.error).
+fn cop_build_messages(kind, context, payload, write=false) {
+  user = null
+  if kind == "ask" {
+    user = "Question: " + str(payload["question"])
+  } else if kind == "explain" {
+    plan = payload["plan"]
+    if type(plan) != "string" { plan = json_pretty(plan) }
+    if len(plan) > COP_CONTEXT_CHARS { plan = slice(plan, 0, COP_CONTEXT_CHARS) + "\n... (plan truncated)" }
+    user = "Explain this query plan in plain language: what is slow and why. If an index or a rewrite would help, put the improved query (or the CREATE INDEX statement) in sql, otherwise set sql to null.\n\nQuery:\n" + str(payload["sql"]) + "\n\nPlan:\n" + plan
+  } else if kind == "fix" {
+    user = "This query failed. Explain the error and put the corrected query in sql.\n\nQuery:\n" + str(payload["sql"]) + "\n\nError:\n" + str(payload["error"])
+  } else {
+    throw f"unknown assistant request kind {kind}"
+  }
+  return [{"role": "system", "content": cop_system_prompt(context, write)}, {"role": "user", "content": user}]
+}
+
+# ---- providers -----------------------------------------------------------------------------------
+
+# The HTTP request for one chat call, not sent. ai is the output of cop_config; key may be null.
+fn cop_request(ai, messages, key) {
+  p = ai["provider"]
+  headers = {"Content-Type": "application/json"}
+  url = ai["url"]
+  body = null
+  if p == "openai" || p == "azure" {
+    body = {"messages": messages, "temperature": 0, "max_tokens": ai["max_tokens"], "response_format": {"type": "json_object"}}
+    if p == "openai" {
+      body["model"] = ai["model"]
+      if index_of(url, "/chat/completions") < 0 { url = ends_with(url, "/v1") ? url + "/chat/completions" : url + "/v1/chat/completions" }
+      if !blank(key) { headers["Authorization"] = "Bearer " + key }
+    } else {
+      v = blank(ai["api_version"]) ? COP_AZURE_VERSION : ai["api_version"]
+      if index_of(url, "/chat/completions") < 0 { url = url + "/openai/deployments/" + ai["model"] + "/chat/completions?api-version=" + v }
+      if !blank(key) { headers["api-key"] = key }
+    }
+  } else if p == "ollama" {
+    body = {"model": ai["model"], "messages": messages, "stream": false, "format": "json", "options": {"temperature": 0}}
+    if index_of(url, "/api/chat") < 0 { url = url + "/api/chat" }
+    if !blank(key) { headers["Authorization"] = "Bearer " + key }
+  } else if p == "anthropic" {
+    system = ""
+    rest = []
+    for m in messages {
+      if m["role"] == "system" { system = m["content"] } else { push(rest, m) }
+    }
+    body = {"model": ai["model"], "max_tokens": ai["max_tokens"], "temperature": 0, "system": system, "messages": rest}
+    if index_of(url, "/v1/messages") < 0 { url = url + "/v1/messages" }
+    headers["anthropic-version"] = COP_ANTHROPIC_VERSION
+    if !blank(key) { headers["x-api-key"] = key }
+  } else {
+    throw f"unknown AI provider {p}"
+  }
+  # The URL comes from the user's own config, and local models (ollama) live on localhost.
+  return {"method": "POST", "url": url, "headers": headers, "body": json_stringify(body), "timeout": ai["timeout"], "allow_private": true}
+}
+
+# The model's text out of a provider's JSON response.
+fn cop_reply_text(ai, resp) {
+  p = ai["provider"]
+  if type(resp) != "dict" { throw "the AI provider returned an unexpected response" }
+  if resp["error"] != null {
+    e = resp["error"]
+    throw "the AI provider returned an error: " + first_line(type(e) == "dict" ? str(e["message"]) : str(e))
+  }
+  if p == "openai" || p == "azure" {
+    ch = resp["choices"]
+    if type(ch) != "array" || len(ch) == 0 { throw "the AI provider returned no choices" }
+    return str(ch[0]["message"]["content"])
+  }
+  if p == "ollama" {
+    if type(resp["message"]) != "dict" { throw "the AI provider returned no message" }
+    return str(resp["message"]["content"])
+  }
+  out = ""
+  for c in resp["content"] == null ? [] : resp["content"] {
+    if c["type"] == "text" { out = out + c["text"] }
+  }
+  if out == "" { throw "the AI provider returned no text" }
+  return out
+}
+
+fn cop_call(cfg, ai, messages) {
+  req = cop_request(ai, messages, cop_api_key(cfg, ai))
+  resp = null
+  try { resp = http_request(req) } catch e { throw f"cannot reach the AI provider at {ai['url']}: " + first_line(str(e)) }
+  parsed = null
+  try { parsed = json_parse(resp["body"]) } catch e2 { parsed = null }
+  if resp["status"] < 200 || resp["status"] >= 300 {
+    msg = ""
+    if type(parsed) == "dict" && parsed["error"] != null {
+      e = parsed["error"]
+      msg = type(e) == "dict" ? str(e["message"]) : str(e)
+    } else {
+      msg = str(resp["body"])
+    }
+    msg = first_line(msg)
+    if len(msg) > 300 { msg = slice(msg, 0, 300) }
+    throw f"the AI provider answered HTTP {resp['status']}: {msg}"
+  }
+  return cop_reply_text(ai, parsed)
+}
+
+# ---- replies -------------------------------------------------------------------------------------
+
+fn cop_unfence(text) {
+  t = trim(str(text))
+  i = index_of(t, "```")
+  if i < 0 { return t }
+  rest = slice(t, i + 3, len(t))
+  nl = index_of(rest, "\n")
+  if nl >= 0 && index_of(trim(slice(rest, 0, nl)), " ") < 0 { rest = slice(rest, nl + 1, len(rest)) }
+  j = index_of(rest, "```")
+  if j >= 0 { rest = slice(rest, 0, j) }
+  return trim(rest)
+}
+
+fn cop_json_object(t) {
+  a = index_of(t, "{")
+  b = -1
+  i = len(t) - 1
+  while i >= 0 && b < 0 {
+    if t[i] == "}" { b = i }
+    i = i - 1
+  }
+  if a < 0 || b < a { return null }
+  obj = null
+  try { obj = json_parse(slice(t, a, b + 1)) } catch e { obj = null }
+  return type(obj) == "dict" ? obj : null
+}
+
+# {sql, explanation} from the model's text: plain JSON, JSON in a code fence, or JSON with chatter
+# around it. Throws when there is no usable JSON object.
+fn cop_parse_reply(text) {
+  if blank(text) { throw "the AI reply was empty" }
+  obj = cop_json_object(cop_unfence(text))
+  if obj == null { obj = cop_json_object(trim(str(text))) }
+  if obj == null { throw "the AI reply is not a JSON object: " + first_line(text) }
+  if !contains(obj, "sql") && !contains(obj, "explanation") { throw "the AI reply has no sql or explanation field" }
+  sql = obj["sql"]
+  if type(sql) == "string" {
+    sql = cop_unfence(sql)
+    if sql == "" || lower(sql) == "null" { sql = null }
+  } else if sql != null {
+    sql = str(sql)
+  }
+  ex = obj["explanation"]
+  if ex == null { ex = "" }
+  return {"sql": sql, "explanation": str(ex)}
+}
+
+# ---- checking the SQL against the schema ---------------------------------------------------------
+
+COP_SQL_KEYWORDS = ["select", "from", "where", "and", "or", "not", "in", "is", "null", "like", "ilike", "between",
+  "join", "inner", "left", "right", "full", "outer", "cross", "on", "using", "group", "by", "order", "having",
+  "limit", "offset", "as", "distinct", "all", "union", "intersect", "except", "case", "when", "then", "else", "end",
+  "asc", "desc", "nulls", "first", "last", "with", "recursive", "over", "partition", "rows", "range", "preceding",
+  "following", "current", "row", "unbounded", "interval", "true", "false", "exists", "any", "some", "filter",
+  "within", "lateral", "natural", "fetch", "next", "only", "top", "percent", "ties", "window", "escape", "collate",
+  "date", "time", "timestamp", "year", "month", "week", "day", "hour", "minute", "second", "epoch", "at", "zone",
+  "values", "insert", "into", "update", "set", "delete", "returning", "explain", "analyze", "default", "similar",
+  "to", "current_date", "current_time", "current_timestamp", "localtime", "localtimestamp", "unknown", "varchar",
+  "text", "integer", "int", "bigint", "numeric", "decimal", "real", "float", "double", "precision", "boolean",
+  "char", "character", "varying", "without", "ignore", "respect", "qualify", "straight_join", "show", "describe",
+  "create", "table", "index", "view", "drop", "alter", "add", "column", "primary", "key", "references", "unique",
+  "if", "do", "nothing", "conflict", "replace", "returning", "asof", "semi", "anti", "positional", "pivot", "unpivot",
+  "rollup", "cube", "grouping", "sets", "materialized", "temp", "temporary", "ordinality", "tablesample"]
+
+COP_TABLE_AFTER = ["from", "join", "into", "update", "table"]
+COP_DATE_PARTS = ["year", "month", "week", "day", "hour", "minute", "second", "epoch", "quarter", "dow", "doy", "both", "leading", "trailing"]
+
+# Tokens with identifiers kept (quoted ones too); strings and comments dropped.
+fn cop_tokens(sql) {
+  out = []
+  s = str(sql)
+  n = len(s)
+  i = 0
+  wc = WORD_CHARS + "$"
+  while i < n {
+    c = s[i]
+    nx = i + 1 < n ? s[i + 1] : ""
+    if c == "-" && nx == "-" {
+      while i < n && s[i] != "\n" { i = i + 1 }
+    } else if c == "/" && nx == "*" {
+      i = i + 2
+      while i < n && !(s[i] == "*" && i + 1 < n && s[i + 1] == "/") { i = i + 1 }
+      i = i + 2
+    } else if c == "'" {
+      i = i + 1
+      closed = false
+      while i < n && !closed {
+        if s[i] == "'" && i + 1 < n && s[i + 1] == "'" {
+          i = i + 2
+        } else if s[i] == "'" {
+          closed = true
+          i = i + 1
+        } else {
+          i = i + 1
+        }
+      }
+      push(out, {"k": "str", "v": ""})
+    } else if c == "\"" || c == "`" || (c == "[" && nx != "" && index_of("abcdefghijklmnopqrstuvwxyz_", lower(nx)) >= 0) {
+      q = c == "[" ? "]" : c
+      j = i + 1
+      v = ""
+      while j < n && s[j] != q {
+        v = v + s[j]
+        j = j + 1
+      }
+      i = j + 1
+      push(out, {"k": "id", "v": v, "quoted": true})
+    } else if index_of(wc, lower(c)) >= 0 {
+      v = ""
+      while i < n && index_of(wc, lower(s[i])) >= 0 {
+        v = v + s[i]
+        i = i + 1
+      }
+      isnum = index_of("0123456789", v[0]) >= 0
+      push(out, {"k": isnum ? "num" : "id", "v": v, "quoted": false})
+    } else if c == ":" && nx == ":" {
+      push(out, {"k": "sym", "v": "::"})
+      i = i + 2
+    } else {
+      if c != " " && c != "\n" && c != "\r" && c != "\t" { push(out, {"k": "sym", "v": c}) }
+      i = i + 1
+    }
+  }
+  return out
+}
+
+fn cop_tok(toks, i) {
+  if i < 0 || i >= len(toks) { return {"k": "eof", "v": ""} }
+  return toks[i]
+}
+
+fn cop_is_word(t, w) {
+  return t["k"] == "id" && !t["quoted"] && lower(t["v"]) == w
+}
+
+fn cop_is_name(t) {
+  return t["k"] == "id" && (t["quoted"] || !(lower(t["v"]) in COP_SQL_KEYWORDS))
+}
+
+# {tables, columns, aliases}: the names a SQL statement uses (lowercased). Simple on purpose: it
+# reads FROM/JOIN lists, aliases, CTE names and qualified a.b references.
+fn cop_sql_names(sql) {
+  toks = cop_tokens(sql)
+  tables = []
+  aliases = []
+  columns = []
+  used = {}
+  n = len(toks)
+  i = 0
+  while i < n {
+    t = toks[i]
+    nx = cop_tok(toks, i + 1)
+    # CTE: name AS (   /   name (cols) AS (
+    if cop_is_name(t) && cop_is_word(nx, "as") && cop_tok(toks, i + 2)["v"] == "(" {
+      push(aliases, lower(t["v"]))
+      used[i] = true
+    }
+    if cop_is_word(t, "as") && cop_tok(toks, i + 1)["k"] == "id" {
+      push(aliases, lower(cop_tok(toks, i + 1)["v"]))
+      used[i + 1] = true
+    }
+    if t["k"] == "sym" && t["v"] == "::" { used[i + 1] = true }
+    pv = cop_tok(toks, i - 1)
+    # extract(year from x), trim('x' from y): not a table list.
+    func_from = pv["k"] == "str" || (pv["k"] == "id" && lower(pv["v"]) in COP_DATE_PARTS)
+    if t["k"] == "id" && !t["quoted"] && lower(t["v"]) in COP_TABLE_AFTER && !func_from {
+      j = i + 1
+      more = true
+      while more {
+        more = false
+        if cop_is_name(cop_tok(toks, j)) {
+          last = j
+          while cop_tok(toks, last + 1)["v"] == "." && cop_tok(toks, last + 2)["k"] == "id" {
+            used[last] = true
+            last = last + 2
+          }
+          used[last] = true
+          if cop_tok(toks, last + 1)["v"] != "(" {
+            push(tables, lower(cop_tok(toks, last)["v"]))
+          }
+          j = last + 1
+          if cop_is_word(cop_tok(toks, j), "as") { j = j + 1 }
+          if cop_is_name(cop_tok(toks, j)) && cop_tok(toks, j + 1)["v"] != "." {
+            push(aliases, lower(cop_tok(toks, j)["v"]))
+            used[j] = true
+            j = j + 1
+          }
+          if cop_tok(toks, j)["v"] == "," && lower(t["v"]) == "from" {
+            j = j + 1
+            more = true
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    t = toks[i]
+    if used[i] != true && cop_is_name(t) && cop_tok(toks, i + 1)["v"] != "(" {
+      if cop_tok(toks, i + 1)["v"] == "." {
+        # qualifier: skip; the part after the last dot is the column (or *).
+        i = i + 1
+      } else {
+        push(columns, lower(t["v"]))
+      }
+    }
+    i = i + 1
+  }
+  return {"tables": tables, "columns": columns, "aliases": aliases}
+}
+
+# Tables and columns the SQL uses that the grounding context doesn't know.
+# context: {lang, tables: [{schema, name, columns}], other_tables: [names]} (cop_context's output).
+fn cop_check_sql(sql, context) {
+  out = {"unknown_tables": [], "unknown_columns": [], "warnings": []}
+  if blank(sql) { return out }
+  if !blank(context["lang"]) && context["lang"] != "sql" { return out }
+  names = cop_sql_names(sql)
+  known_t = []
+  known_c = []
+  for t in context["tables"] {
+    push(known_t, lower(str(t["name"])))
+    if !blank(t["schema"]) { push(known_t, lower(t["schema"] + "." + t["name"])) }
+    for c in t["columns"] { push(known_c, lower(str(c))) }
+  }
+  partial = false
+  for o in context["other_tables"] == null ? [] : context["other_tables"] {
+    parts = split(lower(str(o)), ".")
+    push(known_t, parts[len(parts) - 1])
+  }
+  for t in names["tables"] {
+    if !(t in known_t) && !(t in names["aliases"]) && !(t in out["unknown_tables"]) { push(out["unknown_tables"], t) }
+  }
+  # Columns of tables outside the context can't be checked; don't guess about them.
+  grounded = []
+  for t in context["tables"] { push(grounded, lower(str(t["name"]))) }
+  for t in names["tables"] {
+    if !(t in grounded) && !(t in names["aliases"]) { partial = true }
+  }
+  if !partial {
+    for c in names["columns"] {
+      if !(c in known_c) && !(c in names["aliases"]) && !(c in known_t) && !(c in out["unknown_columns"]) { push(out["unknown_columns"], c) }
+    }
+  }
+  for t in out["unknown_tables"] { push(out["warnings"], f"table '{t}' is not in the database schema") }
+  for c in out["unknown_columns"] { push(out["warnings"], f"column '{c}' is not in the tables the assistant was shown") }
+  return out
+}
+
+# ---- the assistant -------------------------------------------------------------------------------
+
+fn cop_run(cfg, name, target, kind, question, payload, opts) {
+  ai = cop_config(cfg)
+  o = opts == null ? {} : opts
+  write = o["write"] == true
+  context = cop_context(cfg, name, target, question)
+  text = cop_call(cfg, ai, cop_build_messages(kind, context, payload, write))
+  r = cop_parse_reply(text)
+  warnings = []
+  if r["sql"] != null {
+    for w in cop_check_sql(r["sql"], context)["warnings"] { push(warnings, w) }
+    if !write {
+      p = null
+      # An index suggestion from explain is advice, not a query to run.
+      if kind == "explain" && starts_with(lower(trim(r["sql"])), "create index") {
+        push(warnings, "this is a DDL suggestion: review it and apply it with your own tools")
+      } else {
+        p = guard_problem(target, r["sql"])
+      }
+      if p != null { push(warnings, "not read-only: " + p) }
+    }
+  }
+  grounded = []
+  for t in context["tables"] { push(grounded, cop_table_label(t)) }
+  return {"answer": r["explanation"], "sql": r["sql"], "explanation": r["explanation"], "grounded_tables": grounded,
+    "warnings": warnings, "model": ai["provider"] + ":" + ai["model"]}
+}
+
+fn cop_ask(cfg, name, target, question, opts=null) {
+  if blank(question) { throw "ask needs a question" }
+  return cop_run(cfg, name, target, "ask", question, {"question": question}, opts)
+}
+
+fn cop_explain_plan(cfg, name, target, sql, plan, opts=null) {
+  return cop_run(cfg, name, target, "explain", sql, {"sql": sql, "plan": plan}, opts)
+}
+
+fn cop_fix_error(cfg, name, target, sql, error_text, opts=null) {
+  return cop_run(cfg, name, target, "fix", str(sql) + " " + str(error_text), {"sql": sql, "error": error_text}, opts)
+}
