@@ -502,3 +502,20 @@ test "runner lock, --watch for dbdoc ui, and the API routes" {
   assert_eq(sv["saved"], ["interval"])
   assert_eq(wt_api("GET", "/api/nothing", {}, null, p), null)
 }
+
+test "bench jobs take sql from the job itself or from options" {
+  d = wtt_dir("benchopts")
+  home = wtt_home("benchopts-home")
+  db = wtt_sqlite(d)
+  seen = []
+  old = WT_FNS["bench"]
+  WT_FNS["bench"] = fn(cfg, name, opts) { push(seen, opts["sql"]); return {"ok": true, "p50": 1, "p95": 2, "qps": 3, "errors": 0} }
+  cfg = {"targets": {"shop": {"type": "sqlite", "path": db}}, "watch": {"jobs": [
+    {"name": "top", "kind": "bench", "target": "shop", "every": "1d", "sql": "select 1"},
+    {"name": "inner", "kind": "bench", "target": "shop", "every": "1d", "sql": "select 2", "options": {"sql": "select 3"}}]}}
+  wt_job_run(cfg, "top", {})
+  wt_job_run(cfg, "inner", {})
+  WT_FNS["bench"] = old
+  assert_eq(seen, ["select 1", "select 3"])
+  assert_eq(cfg["watch"]["jobs"][0]["options"], null)
+}

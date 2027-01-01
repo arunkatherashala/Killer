@@ -833,6 +833,15 @@ fn wt_job_work(cfg, job) {
   name = job["target"]
   t = get_target(cfg, name)
   opts = type(job["options"]) == "dict" ? job["options"] : {}
+  if k == "bench" {
+    # Accept "sql"/"queries" on the job itself, like query jobs, as well as under "options".
+    o2 = {}
+    for key in keys(opts) { o2[key] = opts[key] }
+    for key in ["sql", "queries", "params", "n", "c"] {
+      if o2[key] == null && job[key] != null { o2[key] = job[key] }
+    }
+    opts = o2
+  }
   if k == "query" {
     r = run_query(cfg, name, t, job["sql"], int(wt_num(job["max_rows"]) ?? 10000), int(wt_num(job["timeout"]) ?? 300))
     n = len(r["rows"])

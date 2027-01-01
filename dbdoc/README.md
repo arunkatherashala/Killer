@@ -310,7 +310,7 @@ Add a `watch` section to your config:
     {"name": "nightly-snapshot", "kind": "snapshot", "target": "prod", "cron": "0 3 * * *"},
     {"name": "nightly-backup", "kind": "backup", "target": "prod", "cron": "30 2 * * *"},
     {"name": "weekly-quality", "kind": "quality", "target": "prod", "cron": "0 6 * * 1"},
-    {"name": "bench", "kind": "bench", "target": "prod", "every": "1d", "enabled": false},
+    {"name": "bench", "kind": "bench", "target": "prod", "sql": "select count(*) from orders", "every": "1d", "enabled": false},
     {"name": "security", "kind": "security", "target": "prod", "every": "1d"}
   ]
 }
@@ -323,12 +323,86 @@ Add a `watch` section to your config:
   secrets out of the file. Email supports implicit TLS (port 465) or a plain relay only; STARTTLS is not
   supported, so use a webhook or `command` channel instead.
 - **Jobs** use `cron` (5 fields) or `every` (`30s`, `15m`, `1d`). Query job results are saved under
-  `DBDOC_HOME/jobs`, with a notification when rows > 0.
+  `DBDOC_HOME/jobs`, with a notification when rows > 0. Backup, quality, bench and security jobs take their
+  settings under `"options"` (bench also accepts `sql` / `queries` on the job itself).
 - `dbdoc ui --watch` (or `watch.in_ui: true`) runs rules and jobs inside the UI server.
 
 In the UI, the **Alerts** view shows firing and pending alerts and lets you manage rules (enable/disable, edit,
 add, test now, anomaly sensitivity). It also has a history timeline, notifier setup with "Send test", and a
 Jobs tab (next run, last status, run now). Saving writes the config and keeps a `.bak`.
+
+### Benchmark queries (Perf lab)
+
+`dbdoc bench <target> "<sql>" [-n 100] [-c 4] [--duration 30s] [--warmup 5] [--save name]` runs a read-only
+query many times, optionally with several connections at once, and reports latency percentiles and throughput.
+- `--baseline name --fail-if-slower 10%` exits 1 on a real slowdown, for CI.
+- `--workload file.kore` runs weighted queries with `{{param}}` lists (CSV or list, safely quoted).
+- `dbdoc bench compare <a> <b>` gives the % change, a Mann-Whitney p-value, a bootstrap confidence interval and
+  a verdict (faster, slower, or no real change). `dbdoc bench list` shows saved runs (in `DBDOC_HOME/bench`).
+
+The UI **Perf lab** tab does the same, with latency histograms, a throughput timeline and A/B compare; the
+palette has "Benchmark this query".
+
+### Security center
+
+`dbdoc security <target> [--json]` runs a read-only security scan and gives a 0–100 score and grade (A–F). Each
+finding has a severity, evidence and a concrete fix. The scan covers:
+- superusers and admins, and logins without expiry;
+- any-host (`'%'`) accounts and PUBLIC grants;
+- default or test accounts;
+- TLS not enforced, and weak auth (md5 vs scram);
+- logging and audit turned off;
+- idle-in-transaction sessions from unknown apps;
+- personal-data columns readable by broad roles;
+- file permissions for SQLite and DuckDB;
+- your dbdoc config: inline credentials, `"access": "write"` on prod targets, and no `*.local.json` overlay.
+
+`--all` scans every target. The command exits 1 when there are critical or high findings.
+`dbdoc access <target> [--user X] [--table T]` shows who can read or write what, as an access matrix, plus the
+grant chain (user → role → privilege). `dbdoc audit [--target T] [--since 7d] [--kind write|export|restore] [--grep TEXT]`
+shows dbdoc's own activity log as an audit trail, live sessions by user, app and client, and the database's audit setup.
+
+In the UI, the **Security** tab has a score gauge and findings with Copy fix and Open fix in Query (the fix is
+shown, never run), an access heat grid (click a cell for its grant chain), sessions by user, and an audit
+timeline. Home cards show each target's last grade. Scheduled scans use `dbdoc watch` jobs of kind `security`.
+
+### Data quality
+
+Read-only checks per target. Rules live in the target's `quality` section:
+
+```json
+"shop": {"type": "postgres", "...": "...", "quality": {
+  "rules": [
+    {"check": "not_null", "table": "orders", "column": "customer_id"},
+    {"check": "unique", "table": "orders", "columns": ["id", "line_no"]},
+    {"check": "accepted_values", "table": "orders", "column": "status", "values": ["new", "paid"], "severity": "warn"},
+    {"check": "range", "table": "orders", "column": "amount", "min": 0, "max": 100000},
+    {"check": "regex", "table": "customers", "column": "code", "pattern": "^[A-Z]+$"},
+    {"check": "like", "table": "customers", "column": "email", "pattern": "%@%.%"},
+    {"check": "exists_in", "table": "orders", "column": "customer_id", "ref_table": "customers", "ref_column": "id"},
+    {"check": "row_count", "table": "orders", "min": 1000, "max": 5000000},
+    {"check": "freshness", "table": "orders", "column": "created_at", "max_age_hours": 24},
+    {"check": "custom_sql", "name": "no negative paid orders", "table": "orders", "sql": "select * from orders where status = 'paid' and amount < 0"}
+  ],
+  "auto": {"tables": ["orders", "customers"]}
+}}
+```
+
+Severity is `error` (default) or `warn`. Rules on one table share one aggregate scan. Each failure includes up to
+5 sample failing rows and the SQL that lists them. Works with PostgreSQL, MySQL, SQLite, DuckDB, SQL Server,
+ClickHouse, Trino, Snowflake, BigQuery and Databricks; MongoDB runs the rules as aggregate pipelines.
+
+Automatic checks (no setup; `"auto": false` turns them off): duplicate rows and keys, numeric outliers (Tukey
+fences, 3 x IQR), drift against a stored baseline (null %, distinct %, mean/stddev, top values with PSI), null-rate
+spikes, and row-count change since the last run.
+
+Freshness uses the database's own clock: SQLite's `now` is UTC, so timestamps stored in local time are off by
+the UTC offset.
+
+In the UI, the **Quality** tab has health cards per table, results with pass/warn/fail chips and trend sparklines,
+failure details with sample rows and "Open SQL in Query", drift bars (baseline vs now), and a rule editor with
+one-click Accept of suggestions (saves the config, keeps a `.bak`). Expanded sidebar tables get a **Quality**
+link. Baselines and run history are stored in `$DBDOC_HOME/quality/<target>/`.
 
 ### Backup, restore and import
 
@@ -453,6 +527,13 @@ dbdoc estimate bigquery "select ..."  bytes a BigQuery query would scan (dry run
 dbdoc watch [--once]                  run alert rules and scheduled jobs (or a single cycle)
 dbdoc alerts list | test <rule> | history | check
 dbdoc jobs list | run <job>
+dbdoc bench <target> "<sql>" [-n 100] [-c 4] [--save name] [--baseline name --fail-if-slower 10%]
+dbdoc bench compare <a> <b> | list
+dbdoc security <target> [--json] [--all]   security score, findings and fixes (exit 1 on critical/high)
+dbdoc access <target> [--user X] [--table T]
+dbdoc audit [--target T] [--since 7d] [--kind write|export|restore] [--grep TEXT]
+dbdoc quality <target> [--table T] [--json] [--no-auto]   data quality checks (exit 1 when an error check fails)
+dbdoc quality suggest <target> <table> | baseline <target> <table> | history <target> [--limit N]
 dbdoc backup <target> [--tables a,b] [--exclude c] [--compress] [--keep N] [--days D] [--out DIR]
 dbdoc backups [target] [--json]       list backups; also backups rm <backup>, backups prune <target> --keep N|--days D
 dbdoc verify <backup>                 manifest, SHA-256, row counts, SQLite integrity_check

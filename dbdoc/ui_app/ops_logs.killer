@@ -1,7 +1,8 @@
 # Logs view: search the activity log, filter, live tail and export.
 
 OPS_LOG_ACTIONS = ["query", "export", "connect", "tables", "columns", "tunnel stop", "write", "snapshot", "diff", "ask", "fed", "blast",
-                   "indexlab", "diagnose", "pii", "replay", "inspect", "profile", "explain", "discover"]
+                   "indexlab", "diagnose", "pii", "replay", "inspect", "profile", "explain", "discover",
+                   "backup", "restore", "backup delete", "import", "quality", "security", "bench", "top", "saved query"]
 OPS_EXPORT_FORMATS = [["kore", "KORE"], ["csv", "CSV"], ["json", "JSON"], ["xlsx", "Excel"], ["parquet", "Parquet"], ["sql", "SQL INSERTs"]]
 
 fn ops_log_filter() {
