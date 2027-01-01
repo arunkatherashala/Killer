@@ -8,6 +8,7 @@
 //! provider; AWS S3 is the first real provider (next milestone).
 //! Architecture: DOCS/KIE_ARCHITECTURE.md
 pub mod aws;
+pub mod creds;
 pub mod graph;
 pub mod ir;
 pub mod plan;

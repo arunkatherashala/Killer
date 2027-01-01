@@ -1,0 +1,13 @@
+system "data-platform" {
+    resource aws.s3.bucket archive {
+        bucket_name = "analytics-archive-demo-0142"
+        versioning = true
+        protected = true
+        tags = { env = "dev" team = "data" }
+    }
+    resource aws.s3.bucket staging {
+        bucket_name = "analytics-staging-demo-0142"
+        versioning = false
+        tags = { env = "dev" }
+    }
+}
