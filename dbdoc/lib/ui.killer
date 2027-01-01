@@ -1,0 +1,486 @@
+# `dbdoc ui`: a local web page for the same work as the CLI (targets, doctor, tunnels, tables,
+# read-only queries, export). It listens on 127.0.0.1 only. Every API call must carry the session
+# token and a localhost Host header, so other web sites (including DNS rebinding) cannot use it.
+
+import "doctor.killer"
+import "init.killer"
+import "inspect.killer"
+import "write.killer"
+import "schema.killer"
+import "ui_page.killer"
+
+# Settings for the running server (a dict, because functions cannot rebind globals).
+UI = {"token": "", "port": 0, "config": null, "max_rows": 500, "timeout": 300}
+
+UI_MAX_ROWS_LIMIT = 100000
+
+fn ui_json(status, value) {
+  return {"status": status, "headers": {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"}, "body": json_stringify(value)}
+}
+
+fn ui_html(status, html) {
+  h = {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer"
+  }
+  return {"status": status, "headers": h, "body": html}
+}
+
+# One row per target, as data (used by `dbdoc targets` and the UI).
+fn target_summary(cfg) {
+  rows = []
+  for name in target_names(cfg) {
+    t = cfg["targets"][name]
+    ep = target_endpoint(t)
+    where = ""
+    kind = DRIVERS[t["type"]]["kind"]
+    if t["type"] == "athena" {
+      where = "workgroup " + str(t["workgroup"])
+    } else if t["type"] == "dynamodb" {
+      where = "region " + str(aws_region_for(cfg, t))
+      if !blank(t["endpoint"]) { where = t["endpoint"] }
+    } else if kind == "file" {
+      where = t["path"]
+      if blank(where) && t["type"] == "kore" { where = str(len(t["tables"])) + " KORE tables" }
+      if blank(where) { where = "in memory (" + str(len(t["views"])) + " file views)" }
+    } else if ep["tunnel"] {
+      where = f"tunnel {t['via']['kube']}:{t['via']['resource']} -> 127.0.0.1:{ep['port']}"
+    } else {
+      where = f"{ep['host']}:{ep['port']}"
+    }
+    push(rows, {"name": name, "type": t["type"], "label": DRIVERS[t["type"]]["label"], "lang": DRIVERS[t["type"]]["lang"], "prod": t["prod"] == true, "database": t["database"], "where": where, "tunnel": ep["tunnel"] == true, "access": target_access(t)})
+  }
+  return rows
+}
+
+fn rows_as_arrays(columns, rows) {
+  out = []
+  for r in rows {
+    a = []
+    for c in columns { push(a, r[c]) }
+    push(out, a)
+  }
+  return out
+}
+
+fn ui_config() {
+  loaded = load_config(UI["config"])
+  problems = validate_config(loaded["config"])
+  if len(problems) > 0 { throw "config problems in " + loaded["path"] + ": " + join(problems, "; ") + " (open Doctor for details)" }
+  return loaded
+}
+
+fn ui_target(cfg, body) {
+  name = body["target"]
+  if blank(name) { throw "choose a target first" }
+  return get_target(cfg, name)
+}
+
+fn ui_max_rows(body) {
+  n = UI["max_rows"]
+  v = body["max_rows"]
+  if v != null {
+    try { n = int(v) } catch e { throw "max rows must be a number" }
+  }
+  if n < 1 { n = 1 }
+  if n > UI_MAX_ROWS_LIMIT { n = UI_MAX_ROWS_LIMIT }
+  return n
+}
+
+# Production targets need an explicit confirmation from the page, on top of the read-only guard.
+fn ui_check_prod(t, body) {
+  if t["prod"] == true && body["confirm_prod"] != true {
+    throw "this is a production target: tick \"I know this is production\" to run it"
+  }
+}
+
+fn ui_query(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  sql = body["sql"]
+  if blank(sql) || blank(trim(sql)) { throw "type a query first" }
+  ui_check_prod(t, body)
+  started = time_ms()
+  r = run_query(cfg, body["target"], t, sql, ui_max_rows(body), UI["timeout"])
+  out = {"columns": r["columns"], "rows": rows_as_arrays(r["columns"], r["rows"]), "total": r["total"], "ms": time_ms() - started}
+  if t["type"] in ["mongodb", "dynamodb", "elasticsearch", "opensearch"] { out["docs"] = r["rows"] }
+  if r["note"] != null { out["note"] = r["note"] }
+  return out
+}
+
+# Write mode: preview (rollback) by default, commit on request, typed confirmation for dangerous changes.
+fn ui_write(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  text = body["sql"]
+  if blank(text) || blank(trim(text)) { throw "type a statement first" }
+  ui_check_prod(t, body)
+  started = time_ms()
+  r = run_write(cfg, body["target"], t, text, {"commit": body["commit"] == true, "confirm": body["confirm"], "max_rows": ui_max_rows(body), "timeout_s": UI["timeout"]})
+  out = {"columns": r["columns"], "rows": rows_as_arrays(r["columns"], r["rows"]), "total": r["total"], "ms": time_ms() - started}
+  for k in ["needs_confirm", "danger", "affected", "committed", "previewed", "estimate", "read", "note"] {
+    if r[k] != null { out[k] = r[k] }
+  }
+  if t["type"] in ["mongodb", "dynamodb", "elasticsearch", "opensearch"] { out["docs"] = r["rows"] }
+  return out
+}
+
+EXPORT_FORMATS = ["kore", "csv", "json", "xlsx", "parquet", "sql"]
+
+fn ui_export_path(name, fmt) {
+  dir = pathJoin(home_dir(), "Downloads")
+  if !fileExists(dir) { dir = home_dir() }
+  stamp = now()["iso_string"]
+  for ch in ["-", ":", " ", "T", ".", "Z"] { stamp = replace(stamp, ch, "") }
+  return pathJoin(dir, f"dbdoc-{name}-{stamp}.{fmt}")
+}
+
+fn ui_export(body) {
+  fmt = body["format"]
+  if !(fmt in EXPORT_FORMATS) { throw "format must be one of " + join(EXPORT_FORMATS, ", ") }
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  sql = body["sql"]
+  if blank(sql) || blank(trim(sql)) { throw "type a query first" }
+  ui_check_prod(t, body)
+  r = run_query(cfg, body["target"], t, sql, ui_max_rows(body), UI["timeout"])
+  path = ui_export_path(body["target"], fmt)
+  w = write_result_table(path, r["columns"], r["rows"], guess_table(sql))
+  return {"path": path, "rows": w["rows"], "bytes": w["bytes"], "format": w["format"], "total": r["total"]}
+}
+
+fn ui_tables(q) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, q)
+  return {"tables": driver_tables(cfg, q["target"], t)}
+}
+
+fn ui_columns(q) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, q)
+  if q["schema"] == null || blank(q["table"]) { throw "schema and table are required" }
+  return {"columns": driver_columns(cfg, q["target"], t, q["schema"], q["table"])}
+}
+
+fn ui_table_info(q) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, q)
+  if q["schema"] == null || blank(q["table"]) { throw "schema and table are required" }
+  return table_info(cfg, q["target"], t, q["schema"], q["table"])
+}
+
+fn ui_profile(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  if body["schema"] == null || blank(body["table"]) { throw "schema and table are required" }
+  ui_check_prod(t, body)
+  return profile_table(cfg, body["target"], t, body["schema"], body["table"], ui_int(body["sample"], 5000))
+}
+
+fn ui_explain(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  ui_check_prod(t, body)
+  started = time_ms()
+  r = explain_query(cfg, body["target"], t, body["sql"], body["analyze"] == true)
+  r["ms"] = time_ms() - started
+  return r
+}
+
+fn ui_connect(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  started = time_ms()
+  return {"message": driver_ping(cfg, body["target"], t), "ms": time_ms() - started}
+}
+
+fn ui_overview() {
+  loaded = load_config(UI["config"])
+  cfg = loaded["config"]
+  problems = validate_config(cfg)
+  return {"config": loaded["path"], "problems": problems, "targets": target_summary(cfg), "tunnels": tunnel_list(), "version": DBDOC_VERSION, "max_rows": UI["max_rows"]}
+}
+
+fn ui_tunnel_stop(body) {
+  names = []
+  if body["all"] == true {
+    for t in tunnel_list() { push(names, t["name"]) }
+  } else {
+    if blank(body["target"]) { throw "choose a tunnel to stop" }
+    push(names, body["target"])
+  }
+  out = []
+  for n in names { push(out, n + ": " + tunnel_stop(n)) }
+  return {"stopped": out}
+}
+
+fn ui_int(v, dflt) {
+  if blank(v) { return dflt }
+  try { return int(v) } catch e { throw "expected a number, got " + str(v) }
+}
+
+fn ui_log_filter(q) {
+  return {"since": ui_int(q["since"], null), "until": ui_int(q["until"], null), "target": q["target"], "action": q["action"],
+    "status": q["status"], "text": q["text"], "limit": ui_int(q["limit"], 500), "buckets": ui_int(q["buckets"], 60)}
+}
+
+fn ui_metrics(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  return db_metrics(cfg, body["target"], t)
+}
+
+fn ui_logs_export(body) {
+  fmt = body["format"]
+  if !(fmt in EXPORT_FORMATS) { throw "format must be one of " + join(EXPORT_FORMATS, ", ") }
+  f = ui_log_filter(body)
+  f["limit"] = 1000000
+  evs = log_search(f)["events"]
+  path = ui_export_path("activity", fmt)
+  w = write_result(path, LOG_FIELDS, log_as_rows(evs))
+  return {"path": path, "rows": w["rows"], "bytes": w["bytes"], "format": w["format"]}
+}
+
+fn ui_discover_sources() {
+  path = init_config_path(UI["config"])
+  existing = {}
+  if fileExists(path) { existing = read_json_file(path) }
+  kc = init_kube_contexts()
+  return {"config": path, "profiles": init_aws_profiles(), "contexts": kc["contexts"], "current_context": kc["current"],
+    "default_profile": section(existing, "aws")["profile"]}
+}
+
+fn ui_names(v) {
+  if v == null { return "" }
+  if type(v) == "array" {
+    out = []
+    for x in v { push(out, str(x)) }
+    return join(out, ",")
+  }
+  return str(v)
+}
+
+# Scan now and keep the plan; nothing is written until /api/discover/apply.
+fn ui_discover(body) {
+  plan = init_plan({"config": UI["config"], "scan": true, "profile": ui_names(body["profiles"]), "context": ui_names(body["contexts"])}, false)
+  m = plan["merge"]
+  id = replace(uuid(), "-", "")
+  # The server has several workers that do not share memory, so the plan waits in a file.
+  writeFile(ui_discover_file(), json_stringify({"id": id, "path": plan["path"], "existing": plan["existing"], "config": m["config"]}))
+  added = []
+  for a in m["added"] {
+    x = json_parse(json_stringify(a))
+    x["target"] = m["config"]["targets"][a["name"]]
+    push(added, x)
+  }
+  return {"id": id, "config": plan["path"], "scanned": plan["scanned"], "added": added, "added_kube": m["added_kube"],
+    "skipped": m["skipped"], "warnings": plan["warnings"]}
+}
+
+fn ui_discover_file() {
+  mkdir(dbdoc_dir())
+  return pathJoin(dbdoc_dir(), "discover-plan.json")
+}
+
+fn ui_discover_apply(body) {
+  f = ui_discover_file()
+  d = null
+  if fileExists(f) { d = read_json_file(f) }
+  if d == null || blank(body["id"]) || body["id"] != d["id"] { throw "this scan result has expired; scan again" }
+  now_cfg = {}
+  if fileExists(d["path"]) { now_cfg = read_json_file(d["path"]) }
+  if json_pretty(now_cfg) != json_pretty(d["existing"]) { throw "the config file changed since the scan; scan again" }
+  chosen = body["targets"]
+  if type(chosen) != "array" { throw "choose the targets to add" }
+  cfg = init_pick(d["existing"], d["config"], chosen)
+  w = init_write(d["path"], cfg)
+  deleteFile(f)
+  return {"path": w["path"], "backup": w["backup"], "added": len(chosen), "note": w["ca"]}
+}
+
+# ---- schema diff -----------------------------------------------------------------------------------
+
+# One side of a diff: {target} reads it now, {target, snapshot} loads a saved one.
+fn ui_diff_side(cfg, side) {
+  if type(side) != "dict" || blank(side["target"]) { throw "choose both sides of the diff" }
+  if !blank(side["snapshot"]) { return schema_load(schema_pick(side["target"], side["snapshot"])) }
+  return schema_snapshot(cfg, side["target"], get_target(cfg, side["target"]))
+}
+
+fn ui_diff(body) {
+  cfg = ui_config()["config"]
+  a = ui_diff_side(cfg, body["left"])
+  b = ui_diff_side(cfg, body["right"])
+  changes = schema_diff(a, b)
+  notes = []
+  for n in a["notes"] { push(notes, a["target"] + ": " + n) }
+  for n in b["notes"] { push(notes, b["target"] + ": " + n) }
+  return {"left": a["target"], "right": b["target"], "left_taken": schema_stamp(a["taken_ms"]), "right_taken": schema_stamp(b["taken_ms"]),
+    "changes": changes, "summary": schema_diff_summary(changes), "sql": trim(schema_migration_sql(a, b, changes)), "notes": notes}
+}
+
+fn ui_snapshot(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  snap = schema_snapshot(cfg, body["target"], t)
+  path = schema_save(snap)
+  return {"path": path, "tables": len(snap["tables"]), "notes": snap["notes"]}
+}
+
+fn ui_snapshots(q) {
+  if blank(q["target"]) { throw "choose a target" }
+  return {"timeline": schema_timeline(q["target"], ui_int(q["limit"], 50))}
+}
+
+fn ui_diff_label(side) {
+  if type(side) != "dict" { return "?" }
+  if blank(side["snapshot"]) { return str(side["target"]) }
+  return str(side["target"]) + "@" + str(side["snapshot"])
+}
+
+# Which API calls go into the activity log, and under what action name.
+UI_LOGGED = {"/api/query": "query", "/api/export": "export", "/api/connect": "connect", "/api/tables": "tables", "/api/columns": "columns", "/api/tunnels/stop": "tunnel stop", "/api/table": "inspect", "/api/profile": "profile", "/api/explain": "explain", "/api/discover/apply": "discover", "/api/write": "write", "/api/snapshot": "snapshot", "/api/diff": "diff"}
+
+fn ui_log_call(path, args, res, err, started) {
+  action = UI_LOGGED[path]
+  if action == null { return null }
+  target = args["target"]
+  ty = null
+  try {
+    cfg = load_config(UI["config"])["config"]
+    if target != null && cfg["targets"][target] != null { ty = cfg["targets"][target]["type"] }
+  } catch e { ty = null }
+  rows = null
+  if res != null && res["rows"] != null {
+    rows = res["rows"]
+    if type(rows) != "int" && type(rows) != "number" { rows = len(rows) }
+  }
+  if res != null && res["tables"] != null { rows = len(res["tables"]) }
+  if res != null && res["columns"] != null && path == "/api/columns" { rows = len(res["columns"]) }
+  text = args["sql"]
+  if path == "/api/columns" || path == "/api/table" || path == "/api/profile" { text = str(args["schema"]) + "." + str(args["table"]) }
+  if path == "/api/table" && res != null { rows = len(res["columns"]) }
+  if path == "/api/explain" && args["analyze"] == true { text = "analyze: " + str(args["sql"]) }
+  if path == "/api/export" { text = str(args["format"]) + ": " + str(args["sql"]) }
+  if path == "/api/connect" && res != null { text = res["message"] }
+  if path == "/api/discover/apply" { text = "added " + ui_names(args["targets"]) }
+  if path == "/api/snapshot" && res != null { rows = res["tables"] }
+  if path == "/api/diff" {
+    text = ui_diff_label(args["left"]) + " -> " + ui_diff_label(args["right"])
+    if res != null { rows = len(res["changes"]) }
+  }
+  affected = null
+  if path == "/api/write" && res != null {
+    if res["affected"] != null { rows = res["affected"] }
+    if res["committed"] != true { action = "write preview" }
+    if res["needs_confirm"] == true { action = "write blocked" }
+  }
+  log_event({"source": "ui", "action": action, "target": target, "type": ty, "ok": err == null, "ms": time_ms() - started, "rows": rows, "error": err, "text": text})
+}
+
+fn ui_api(method, path, query, body) {
+  if method == "GET" {
+    if path == "/api/overview" { return ui_overview() }
+    if path == "/api/doctor" {
+      checks = doctor_checks(UI["config"])
+      return {"checks": checks, "fails": doctor_failures(checks)}
+    }
+    if path == "/api/tables" { return ui_tables(query) }
+    if path == "/api/columns" { return ui_columns(query) }
+    if path == "/api/table" { return ui_table_info(query) }
+    if path == "/api/logs" { return log_search(ui_log_filter(query)) }
+    if path == "/api/stats" { return log_stats(ui_log_filter(query)) }
+    if path == "/api/discover/sources" { return ui_discover_sources() }
+    if path == "/api/snapshots" { return ui_snapshots(query) }
+  }
+  if method == "POST" {
+    if path == "/api/snapshot" { return ui_snapshot(body) }
+    if path == "/api/diff" { return ui_diff(body) }
+    if path == "/api/discover" { return ui_discover(body) }
+    if path == "/api/discover/apply" { return ui_discover_apply(body) }
+    if path == "/api/query" { return ui_query(body) }
+    if path == "/api/write" { return ui_write(body) }
+    if path == "/api/export" { return ui_export(body) }
+    if path == "/api/connect" { return ui_connect(body) }
+    if path == "/api/tunnels/stop" { return ui_tunnel_stop(body) }
+    if path == "/api/metrics" { return ui_metrics(body) }
+    if path == "/api/profile" { return ui_profile(body) }
+    if path == "/api/explain" { return ui_explain(body) }
+    if path == "/api/logs/export" { return ui_logs_export(body) }
+  }
+  return null
+}
+
+fn ui_allowed_host(host) {
+  p = UI["port"]
+  return host == f"127.0.0.1:{p}" || host == f"localhost:{p}"
+}
+
+fn ui_handler(req) {
+  if !ui_allowed_host(req["headers"]["host"]) { return ui_json(403, {"error": "dbdoc ui only answers on 127.0.0.1"}) }
+  path = req["path"]
+  if path == "/" {
+    if req["query"]["t"] != UI["token"] {
+      return ui_html(403, "<!doctype html><meta charset=utf-8><title>dbdoc</title><p style='font-family:sans-serif'>This dbdoc session needs its link: open the address printed by <code>dbdoc ui</code>.</p>")
+    }
+    return ui_html(200, replace(UI_PAGE, "__DBDOC_TOKEN__", UI["token"]))
+  }
+  if !starts_with(path, "/api/") { return ui_json(404, {"error": "not found"}) }
+  if req["headers"]["x-dbdoc-token"] != UI["token"] {
+    return ui_json(403, {"error": "this page's session has ended; open the new link printed by dbdoc ui"})
+  }
+  body = {}
+  if req["method"] == "POST" && !blank(req["body"]) {
+    try { body = json_parse(req["body"]) } catch e { body = null }
+    if type(body) != "dict" { return ui_json(400, {"error": "the request body must be a JSON object"}) }
+  }
+  res = null
+  err = null
+  started = time_ms()
+  try { res = ui_api(req["method"], path, req["query"], body) } catch e { err = str(e) }
+  args = body
+  if req["method"] == "GET" { args = req["query"] }
+  ui_log_call(path, args, res, err, started)
+  if err != null { return ui_json(400, {"error": err}) }
+  if res == null { return ui_json(404, {"error": "unknown endpoint " + req["method"] + " " + path}) }
+  return ui_json(200, res)
+}
+
+fn ui_open_browser(url) {
+  cmd = null
+  if env_get("OS") == "Windows_NT" {
+    cmd = ["rundll32", "url.dll,FileProtocolHandler", url]
+  } else if which("open") != null && which("xdg-open") == null {
+    cmd = ["open", url]
+  } else if which("xdg-open") != null {
+    cmd = ["xdg-open", url]
+  }
+  if cmd == null { return false }
+  try { proc_spawn(cmd, {"detach": true}) } catch e { return false }
+  return true
+}
+
+fn run_ui(flag_config, port, open_browser, max_rows, timeout_s) {
+  # Fail early on a missing config instead of serving a page that cannot do anything.
+  loaded = load_config(flag_config)
+  if port == 0 { port = free_port() }
+  UI["config"] = flag_config
+  UI["port"] = port
+  UI["max_rows"] = max_rows
+  UI["timeout"] = timeout_s
+  UI["token"] = replace(uuid() + uuid(), "-", "")
+  url = f"http://127.0.0.1:{port}/?t={UI['token']}"
+  println(f"dbdoc ui - config {loaded['path']}")
+  println(f"  open: {url}")
+  println("  only this machine can connect; the link works until you stop dbdoc ui (Ctrl+C)")
+  if open_browser {
+    if !ui_open_browser(url) { println("  (could not open a browser; copy the link above)") }
+  }
+  serve(port, ui_handler, {"host": "127.0.0.1", "workers": 4, "request_timeout": 0})
+  println("dbdoc ui stopped. Tunnels stay up; `dbdoc tunnel stop --all` closes them.")
+  return 0
+}

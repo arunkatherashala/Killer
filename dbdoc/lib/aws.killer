@@ -1,0 +1,142 @@
+# Calls to the AWS CLI: identity checks, Secrets Manager, RDS IAM tokens and Athena.
+# Secrets and tokens stay in memory; dbdoc never prints or writes them.
+
+import "config.killer"
+
+fn aws_run(cfg, item, args, timeout_ms=60000) {
+  if which("aws") == null { throw "the AWS CLI (aws) is not installed or not on PATH" }
+  cmd = ["aws"] + args + aws_flags(cfg, item) + ["--output", "json"]
+  r = proc_run(cmd, {"timeout_ms": timeout_ms, "env": {"AWS_PAGER": ""}})
+  if r["timed_out"] { throw f"aws {args[0]} {args[1]} timed out" }
+  if !r["ok"] {
+    msg = first_line(r["stderr"])
+    p = aws_profile_for(cfg, item)
+    if index_of(r["stderr"], "expired") >= 0 || index_of(r["stderr"], "SSO") >= 0 || index_of(r["stderr"], "Unable to locate credentials") >= 0 {
+      hint = "aws sso login"
+      if !blank(p) { hint = f"aws sso login --profile {p}" }
+      msg = msg + f" (try: {hint})"
+    }
+    throw f"aws {args[0]} {args[1]} failed: {msg}"
+  }
+  out = trim(r["stdout"])
+  if out == "" { return null }
+  return json_parse(out)
+}
+
+fn aws_identity(cfg, item) {
+  return aws_run(cfg, item, ["sts", "get-caller-identity"], 30000)
+}
+
+# {"user": ..., "password": ...} for a target. The password may be null (auth type none).
+# Secrets and IAM tokens are cached in memory for a few minutes so live monitoring and repeated
+# queries don't pay for an AWS CLI call (several seconds) every time.
+CRED_CACHE = {}
+CRED_TTL_MS = 600000
+
+fn resolve_credentials(cfg, target) {
+  at = auth_type(target)
+  if at != "secret" && at != "iam_rds" { return fetch_credentials(cfg, target) }
+  key = join([at, str(target["auth"]["secret_id"]), str(target["host"]), str(target["port"]), str(target["user"]), str(aws_profile_for(cfg, target))], "|")
+  hit = CRED_CACHE[key]
+  if hit != null && time_ms() - hit["at"] < CRED_TTL_MS { return hit["creds"] }
+  creds = fetch_credentials(cfg, target)
+  CRED_CACHE[key] = {"at": time_ms(), "creds": creds}
+  return creds
+}
+
+# Drop cached credentials, e.g. after a login failure so a rotated secret is fetched again.
+fn forget_credentials() {
+  for k in keys(CRED_CACHE) { CRED_CACHE[k] = null }
+}
+
+fn fetch_credentials(cfg, target) {
+  at = auth_type(target)
+  a = target["auth"]
+  user = target["user"]
+  if at == "none" { return {"user": user, "password": null} }
+  if at == "env" {
+    pw = env_get(a["var"])
+    if blank(pw) { throw f"environment variable {a['var']} is not set" }
+    return {"user": user, "password": pw}
+  }
+  if at == "secret" {
+    res = aws_run(cfg, target, ["secretsmanager", "get-secret-value", "--secret-id", a["secret_id"]])
+    text = res["SecretString"]
+    if blank(text) { throw f"secret {a['secret_id']} has no SecretString" }
+    s = null
+    try { s = json_parse(text) } catch e { s = null }
+    if type(s) != "dict" { return {"user": user, "password": text} }
+    uk = a["user_key"]
+    if blank(uk) { uk = "username" }
+    pk = a["password_key"]
+    if blank(pk) { pk = "password" }
+    if blank(user) { user = s[uk] }
+    if blank(s[pk]) { throw f"secret {a['secret_id']} has no '{pk}' field" }
+    return {"user": user, "password": s[pk]}
+  }
+  if at == "iam_rds" {
+    port = target["port"]
+    if port == null { port = 5432 }
+    r = proc_run(["aws", "rds", "generate-db-auth-token", "--hostname", target["host"], "--port", str(port), "--username", user] + aws_flags(cfg, target), {"timeout_ms": 30000})
+    if !r["ok"] { throw "aws rds generate-db-auth-token failed: " + first_line(r["stderr"]) }
+    return {"user": user, "password": trim(r["stdout"])}
+  }
+  throw f"unsupported auth type {at}"
+}
+
+# ---- Athena --------------------------------------------------------------------------------------
+
+fn athena_query(cfg, target, sql, max_rows, timeout_s) {
+  args = ["athena", "start-query-execution", "--query-string", sql]
+  if !blank(target["workgroup"]) { args = args + ["--work-group", target["workgroup"]] }
+  ctx = []
+  if !blank(target["database"]) { push(ctx, "Database=" + target["database"]) }
+  if !blank(target["catalog"]) { push(ctx, "Catalog=" + target["catalog"]) }
+  if len(ctx) > 0 { args = args + ["--query-execution-context", join(ctx, ",")] }
+  if !blank(target["output"]) { args = args + ["--result-configuration", "OutputLocation=" + target["output"]] }
+  started = aws_run(cfg, target, args)
+  qid = started["QueryExecutionId"]
+  deadline = time_ms() + timeout_s * 1000
+  state = "QUEUED"
+  wait = 300
+  while state == "QUEUED" || state == "RUNNING" {
+    if time_ms() > deadline {
+      try { aws_run(cfg, target, ["athena", "stop-query-execution", "--query-execution-id", qid]) } catch e { }
+      throw f"Athena query {qid} did not finish within {timeout_s}s and was cancelled"
+    }
+    sleep_ms(wait)
+    if wait < 2000 { wait = wait * 2 }
+    ex = aws_run(cfg, target, ["athena", "get-query-execution", "--query-execution-id", qid])
+    st = ex["QueryExecution"]["Status"]
+    state = st["State"]
+    if state == "FAILED" || state == "CANCELLED" {
+      reason = st["StateChangeReason"]
+      if blank(reason) { reason = state }
+      throw f"Athena query {qid} {lower(state)}: {reason}"
+    }
+  }
+  res = aws_run(cfg, target, ["athena", "get-query-results", "--query-execution-id", qid, "--max-items", str(max_rows + 1)])
+  columns = []
+  for ci in res["ResultSet"]["ResultSetMetadata"]["ColumnInfo"] { push(columns, ci["Name"]) }
+  rows = []
+  for raw in res["ResultSet"]["Rows"] {
+    row = {}
+    data = raw["Data"]
+    for idx in range(0, len(columns)) {
+      v = null
+      if idx < len(data) { v = data[idx]["VarCharValue"] }
+      row[columns[idx]] = v
+    }
+    push(rows, row)
+  }
+  # For SELECT, Athena repeats the column names as the first row.
+  if len(rows) > 0 {
+    same = true
+    for c in columns {
+      if rows[0][c] != c { same = false }
+    }
+    if same { rows = slice(rows, 1, len(rows)) }
+  }
+  if len(rows) > max_rows { rows = slice(rows, 0, max_rows) }
+  return {"columns": columns, "rows": rows, "id": qid}
+}

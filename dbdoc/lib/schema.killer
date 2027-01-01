@@ -1,0 +1,352 @@
+# Schema snapshots and diffs: what tables, columns and indexes a target has, what changed between two
+# targets or between now and an earlier snapshot, and (for SQL databases) the statements that would
+# make the first side look like the second.
+#
+#   schema_snapshot(cfg, name, target)  -> {format, target, type, taken_ms, tables: {key: table}, notes}
+#   schema_save(snap) / schema_load(path) / schema_latest(name)
+#   schema_diff(a, b)                   -> [{change: "+"|"-"|"~", object, table, name, before, after}]
+#   schema_migration_sql(a, b, changes) -> SQL text (PostgreSQL, MySQL, SQLite, DuckDB)
+#
+# Snapshots are JSON under <dbdoc dir>/snapshots/<target>/, one file per snapshot.
+
+import "inspect.killer"
+
+SCHEMA_FORMAT = "dbdoc-schema-1"
+SCHEMA_MAX_TABLES = 500
+SCHEMA_SQL_TYPES = ["postgres", "mysql", "sqlite", "duckdb"]
+
+SCHEMA_CATALOG = {
+  "postgres": {
+    "tables": "select table_schema as s, table_name as t, table_type as kind from information_schema.tables where table_schema not in ('pg_catalog', 'information_schema') and table_schema not like 'pg_toast%' order by 1, 2",
+    "columns": "select n.nspname as s, c.relname as t, a.attname as name, format_type(a.atttypid, a.atttypmod) as type, case when a.attnotnull then 'NO' else 'YES' end as nullable, pg_get_expr(d.adbin, d.adrelid) as default_value from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where c.relkind in ('r', 'p', 'v', 'm', 'f') and a.attnum > 0 and not a.attisdropped and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%' order by 1, 2, a.attnum",
+    "indexes": "select schemaname as s, tablename as t, indexname as name, indexdef as definition from pg_indexes where schemaname not in ('pg_catalog', 'information_schema') order by 1, 2, 3"
+  },
+  "mysql": {
+    "tables": "select table_schema as s, table_name as t, table_type as kind from information_schema.tables where table_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys') order by 1, 2",
+    "columns": "select table_schema as s, table_name as t, column_name as name, column_type as type, is_nullable as nullable, column_default as default_value from information_schema.columns where table_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys') order by 1, 2, ordinal_position",
+    "indexes": "select table_schema as s, table_name as t, index_name as name, concat(case when non_unique = 0 then 'UNIQUE ' else '' end, index_type, ' (', group_concat(column_name order by seq_in_index separator ', '), ')') as definition from information_schema.statistics where table_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys') group by table_schema, table_name, index_name, non_unique, index_type order by 1, 2, 3"
+  },
+  "sqlite": {
+    "tables": "select 'main' as s, name as t, type as kind from sqlite_master where type in ('table', 'view') and name not like 'sqlite_%' order by 2",
+    "columns": "select 'main' as s, m.name as t, p.name as name, p.type as type, case when p.\"notnull\" = 1 then 'NO' else 'YES' end as nullable, p.dflt_value as default_value from sqlite_master m join pragma_table_info(m.name) p where m.type in ('table', 'view') and m.name not like 'sqlite_%' order by m.name, p.cid",
+    "indexes": "select 'main' as s, tbl_name as t, name, coalesce(sql, 'automatic index') as definition from sqlite_master where type = 'index' and name not like 'sqlite_%' order by 2, 3"
+  },
+  "duckdb": {
+    "tables": "select table_schema as s, table_name as t, table_type as kind from information_schema.tables order by 1, 2",
+    "columns": "select table_schema as s, table_name as t, column_name as name, data_type as type, is_nullable as nullable, column_default as default_value from information_schema.columns order by 1, 2, ordinal_position",
+    "indexes": "select schema_name as s, table_name as t, index_name as name, sql as definition from duckdb_indexes() order by 1, 2, 3"
+  }
+}
+
+fn schema_kind(k) {
+  k = lower(str(k))
+  if k == "base table" { return "table" }
+  return k
+}
+
+fn schema_key(schema, table) {
+  if blank(schema) { return str(table) }
+  return str(schema) + "." + str(table)
+}
+
+fn schema_table(tables, schema, table, kind) {
+  k = schema_key(schema, table)
+  if tables[k] == null { tables[k] = {"schema": schema, "name": table, "kind": schema_kind(kind), "columns": [], "indexes": []} }
+  return tables[k]
+}
+
+fn schema_col(r) {
+  return {"name": str(r["name"]), "type": str(r["type"]), "nullable": r["nullable"] == "NO" || r["nullable"] == false ? "NO" : "YES", "default": r["default_value"] == null ? null : str(r["default_value"])}
+}
+
+fn schema_snapshot(cfg, name, target) {
+  ty = target["type"]
+  if ty == "redis" || ty == "kore" { throw f"schema diff is not available for {ty}: it has no fixed schema" }
+  snap = {"format": SCHEMA_FORMAT, "target": name, "type": ty, "taken_ms": time_ms(), "tables": {}, "notes": []}
+  if ty in SCHEMA_SQL_TYPES { return schema_snapshot_sql(cfg, name, target, snap) }
+  # Other databases: the driver's own table list and columns (sampled for document stores).
+  tables = driver_tables(cfg, name, target)
+  if len(tables) > SCHEMA_MAX_TABLES {
+    push(snap["notes"], f"only the first {SCHEMA_MAX_TABLES} of {len(tables)} tables were read")
+    tables = slice(tables, 0, SCHEMA_MAX_TABLES)
+  }
+  for t in tables {
+    tb = schema_table(snap["tables"], t["schema"], t["name"], t["kind"])
+    try {
+      for c in driver_columns(cfg, name, target, t["schema"], t["name"]) { push(tb["columns"], schema_col({"name": c["name"], "type": c["type"], "nullable": c["nullable"]})) }
+    } catch e {
+      push(snap["notes"], schema_key(t["schema"], t["name"]) + ": " + first_line(str(e)))
+    }
+  }
+  return snap
+}
+
+# SQL databases: three catalog queries on one read-only connection, whatever the number of tables.
+fn schema_snapshot_sql(cfg, name, target, snap) {
+  q = SCHEMA_CATALOG[target["type"]]
+  ctx = inspect_open(cfg, name, target)
+  err = null
+  try {
+    for r in ctx_rows(ctx, q["tables"]) { schema_table(snap["tables"], r["s"], r["t"], r["kind"]) }
+    for r in inspect_section(ctx, q["columns"], "columns", snap["notes"]) {
+      push(schema_table(snap["tables"], r["s"], r["t"], "table")["columns"], schema_col(r))
+    }
+    for r in inspect_section(ctx, q["indexes"], "indexes", snap["notes"]) {
+      push(schema_table(snap["tables"], r["s"], r["t"], "table")["indexes"], {"name": str(r["name"]), "definition": str(r["definition"])})
+    }
+  } catch e { err = e }
+  inspect_close(ctx)
+  if err != null { throw err }
+  return snap
+}
+
+# ---- saving and loading --------------------------------------------------------------------------
+
+fn schema_dir(name) {
+  safe = ""
+  s = str(name)
+  i = 0
+  while i < len(s) {
+    ch = slice(s, i, i + 1)
+    if index_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.", ch) >= 0 { safe = safe + ch } else { safe = safe + "_" }
+    i = i + 1
+  }
+  return pathJoin(pathJoin(dbdoc_dir(), "snapshots"), safe)
+}
+
+fn schema_stamp(ms) {
+  s = int(ms / 1000) % 86400
+  return ms_day(ms) + "T" + pad2(int(s / 3600)) + pad2(int(s / 60) % 60) + pad2(s % 60) + "Z"
+}
+
+fn schema_save(snap) {
+  dir = schema_dir(snap["target"])
+  mkdir(dir)
+  path = pathJoin(dir, schema_stamp(snap["taken_ms"]) + ".json")
+  writeFile(path, json_pretty(snap) + "\n")
+  return path
+}
+
+fn schema_load(path) {
+  if !fileExists(path) { throw f"no such snapshot file: {path}" }
+  snap = json_parse(readFile(path))
+  if type(snap) != "dict" || snap["format"] != SCHEMA_FORMAT { throw f"{path} is not a dbdoc schema snapshot" }
+  return snap
+}
+
+# Saved snapshots of a target, newest first: [{path, file, taken}].
+fn schema_list(name) {
+  dir = schema_dir(name)
+  out = []
+  if !fileExists(dir) { return out }
+  files = []
+  for f in listDir(dir) { if ends_with(f, ".json") { push(files, f) } }
+  files = sorted(files)
+  i = len(files) - 1
+  while i >= 0 {
+    push(out, {"path": pathJoin(dir, files[i]), "file": files[i], "taken": slice(files[i], 0, len(files[i]) - 5)})
+    i = i - 1
+  }
+  return out
+}
+
+fn schema_latest(name) {
+  l = schema_list(name)
+  if len(l) == 0 { return null }
+  return l[0]["path"]
+}
+
+# A saved snapshot of a target by its file name; only files in that target's snapshot folder.
+fn schema_pick(name, file) {
+  for s in schema_list(name) { if s["file"] == file || s["taken"] == file { return s["path"] } }
+  throw f"no snapshot {file} of {name}"
+}
+
+# How the schema moved over time, newest first: each snapshot with what changed since the one before.
+fn schema_timeline(name, limit) {
+  l = schema_list(name)
+  if limit != null && len(l) > limit + 1 { l = slice(l, 0, limit + 1) }
+  out = []
+  i = 0
+  while i < len(l) {
+    e = {"taken": l[i]["taken"], "file": l[i]["file"], "tables": 0, "changes": [], "summary": "first snapshot"}
+    cur = schema_load(l[i]["path"])
+    e["tables"] = len(cur["tables"])
+    if i + 1 < len(l) {
+      ch = schema_diff(schema_load(l[i + 1]["path"]), cur)
+      e["changes"] = ch
+      e["summary"] = schema_diff_summary(ch)
+    }
+    if limit == null || i < limit { push(out, e) }
+    i = i + 1
+  }
+  return out
+}
+
+# ---- diff ----------------------------------------------------------------------------------------
+
+fn schema_col_text(c) {
+  s = c["type"]
+  if c["nullable"] == "NO" { s = s + " not null" }
+  if c["default"] != null { s = s + " default " + c["default"] }
+  return s
+}
+
+fn schema_by_name(items) {
+  out = {}
+  for it in items { out[it["name"]] = it }
+  return out
+}
+
+fn schema_change(out, change, object, table, name, before, after) {
+  push(out, {"change": change, "object": object, "table": table, "name": name, "before": before, "after": after})
+}
+
+# What changed going from snapshot a to snapshot b.
+fn schema_diff(a, b) {
+  out = []
+  ta = a["tables"]
+  tb = b["tables"]
+  for k in sorted(keys(ta)) {
+    if tb[k] == null { schema_change(out, "-", ta[k]["kind"], k, "", str(len(ta[k]["columns"])) + " columns", "") }
+  }
+  for k in sorted(keys(tb)) {
+    if ta[k] == null {
+      schema_change(out, "+", tb[k]["kind"], k, "", "", str(len(tb[k]["columns"])) + " columns")
+      continue
+    }
+    x = ta[k]
+    y = tb[k]
+    if x["kind"] != y["kind"] { schema_change(out, "~", "table", k, "", x["kind"], y["kind"]) }
+    ca = schema_by_name(x["columns"])
+    cb = schema_by_name(y["columns"])
+    for c in x["columns"] { if cb[c["name"]] == null { schema_change(out, "-", "column", k, c["name"], schema_col_text(c), "") } }
+    for c in y["columns"] {
+      old = ca[c["name"]]
+      if old == null {
+        schema_change(out, "+", "column", k, c["name"], "", schema_col_text(c))
+      } else if schema_col_text(old) != schema_col_text(c) {
+        schema_change(out, "~", "column", k, c["name"], schema_col_text(old), schema_col_text(c))
+      }
+    }
+    ia = schema_by_name(x["indexes"])
+    ib = schema_by_name(y["indexes"])
+    for i in x["indexes"] { if ib[i["name"]] == null { schema_change(out, "-", "index", k, i["name"], i["definition"], "") } }
+    for i in y["indexes"] {
+      old = ia[i["name"]]
+      if old == null {
+        schema_change(out, "+", "index", k, i["name"], "", i["definition"])
+      } else if old["definition"] != i["definition"] {
+        schema_change(out, "~", "index", k, i["name"], old["definition"], i["definition"])
+      }
+    }
+  }
+  return out
+}
+
+fn schema_diff_summary(changes) {
+  n = {"+": 0, "-": 0, "~": 0}
+  for c in changes { n[c["change"]] = n[c["change"]] + 1 }
+  if len(changes) == 0 { return "no differences" }
+  return f"{len(changes)} differences: {n['+']} added, {n['-']} removed, {n['~']} changed"
+}
+
+# ---- migration SQL -------------------------------------------------------------------------------
+
+fn schema_qt(ty, t) {
+  tg = {"type": ty}
+  if blank(t["schema"]) || ty == "sqlite" { return quote_ident(tg, t["name"]) }
+  return quote_ident(tg, t["schema"]) + "." + quote_ident(tg, t["name"])
+}
+
+fn schema_col_def(ty, c) {
+  s = quote_ident({"type": ty}, c["name"]) + " " + c["type"]
+  if c["nullable"] == "NO" { s = s + " NOT NULL" }
+  if c["default"] != null { s = s + " DEFAULT " + c["default"] }
+  return s
+}
+
+fn schema_index_sql(ty, t, i) {
+  d = i["definition"]
+  if ty == "mysql" {
+    cols = slice(d, index_of(d, "(") + 1, len(d) - 1)
+    qc = []
+    for c in split(cols, ",") { push(qc, quote_ident({"type": ty}, trim(c))) }
+    if i["name"] == "PRIMARY" { return "ALTER TABLE " + schema_qt(ty, t) + " ADD PRIMARY KEY (" + join(qc, ", ") + ");" }
+    u = starts_with(d, "UNIQUE ") ? "UNIQUE " : ""
+    return f"CREATE {u}INDEX " + quote_ident({"type": ty}, i["name"]) + " ON " + schema_qt(ty, t) + " (" + join(qc, ", ") + ");"
+  }
+  if !starts_with(upper(d), "CREATE ") { return null }
+  return d + ";"
+}
+
+fn schema_drop_index_sql(ty, t, i) {
+  tg = {"type": ty}
+  if ty == "mysql" {
+    if i["name"] == "PRIMARY" { return "ALTER TABLE " + schema_qt(ty, t) + " DROP PRIMARY KEY;" }
+    return "DROP INDEX " + quote_ident(tg, i["name"]) + " ON " + schema_qt(ty, t) + ";"
+  }
+  if ty == "postgres" && !blank(t["schema"]) { return "DROP INDEX " + quote_ident(tg, t["schema"]) + "." + quote_ident(tg, i["name"]) + ";" }
+  return "DROP INDEX " + quote_ident(tg, i["name"]) + ";"
+}
+
+# Statements that turn a's schema into b's, for a's database type. Anything that cannot be done
+# safely with a plain statement becomes a comment to handle by hand.
+fn schema_migration_sql(a, b, changes) {
+  ty = a["type"]
+  if !(ty in SCHEMA_SQL_TYPES) { throw f"migration SQL is only made for {join(SCHEMA_SQL_TYPES, ', ')}" }
+  lines = [f"-- dbdoc: make {a['target']} match {b['target']} ({schema_diff_summary(changes)})", "-- review before running; DROP lines lose data"]
+  # Old indexes go first (a column cannot be dropped under an index), new ones last.
+  drops = []
+  creates = []
+  for c in changes {
+    x = a["tables"][c["table"]]
+    y = b["tables"][c["table"]]
+    obj = c["object"]
+    if obj != "column" && obj != "index" {
+      if c["change"] == "+" && y["kind"] == "table" {
+        defs = []
+        for col in y["columns"] { push(defs, "  " + schema_col_def(ty, col)) }
+        push(lines, "CREATE TABLE " + schema_qt(ty, y) + " (\n" + join(defs, ",\n") + "\n);")
+        for i in y["indexes"] {
+          s = schema_index_sql(ty, y, i)
+          if s != null { push(creates, s) }
+        }
+      } else if c["change"] == "-" && x["kind"] == "table" {
+        push(lines, "DROP TABLE " + schema_qt(ty, x) + ";")
+      } else {
+        push(lines, f"-- {c['change']} {obj} {c['table']}: recreate it by hand")
+      }
+    } else if obj == "column" {
+      qt = schema_qt(ty, x)
+      qc = quote_ident({"type": ty}, c["name"])
+      if c["change"] == "+" {
+        push(lines, "ALTER TABLE " + qt + " ADD COLUMN " + schema_col_def(ty, schema_by_name(y["columns"])[c["name"]]) + ";")
+      } else if c["change"] == "-" {
+        push(lines, "ALTER TABLE " + qt + " DROP COLUMN " + qc + ";")
+      } else {
+        old = schema_by_name(x["columns"])[c["name"]]
+        nw = schema_by_name(y["columns"])[c["name"]]
+        if ty == "mysql" {
+          push(lines, "ALTER TABLE " + qt + " MODIFY COLUMN " + schema_col_def(ty, nw) + ";")
+        } else if ty == "sqlite" {
+          push(lines, f"-- {c['table']}.{c['name']}: {c['before']} -> {c['after']} (SQLite cannot alter a column; rebuild the table)")
+        } else {
+          if old["type"] != nw["type"] { push(lines, "ALTER TABLE " + qt + " ALTER COLUMN " + qc + " TYPE " + nw["type"] + ";") }
+          if old["nullable"] != nw["nullable"] { push(lines, "ALTER TABLE " + qt + " ALTER COLUMN " + qc + (nw["nullable"] == "NO" ? " SET NOT NULL;" : " DROP NOT NULL;")) }
+          if old["default"] != nw["default"] { push(lines, "ALTER TABLE " + qt + " ALTER COLUMN " + qc + (nw["default"] == null ? " DROP DEFAULT;" : " SET DEFAULT " + nw["default"] + ";")) }
+        }
+      }
+    } else {
+      t = x
+      if t == null { t = y }
+      if c["change"] == "-" || c["change"] == "~" { push(drops, schema_drop_index_sql(ty, t, schema_by_name(x["indexes"])[c["name"]])) }
+      if c["change"] == "+" || c["change"] == "~" {
+        s = schema_index_sql(ty, t, schema_by_name(y["indexes"])[c["name"]])
+        if s == null { s = f"-- index {c['name']} on {c['table']}: create it by hand ({c['after']})" }
+        push(creates, s)
+      }
+    }
+  }
+  return join(slice(lines, 0, 2) + drops + slice(lines, 2, len(lines)) + creates, "\n") + "\n"
+}

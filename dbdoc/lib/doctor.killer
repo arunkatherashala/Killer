@@ -1,0 +1,162 @@
+# `dbdoc doctor`: checks tools, config, AWS sessions, Kubernetes access and tunnels, with a fix hint
+# for every problem. Returns the number of failures.
+
+import "drivers.killer"
+
+fn check(kind, text, hint=null, details=null) {
+  return {"kind": kind, "text": text, "hint": hint, "details": details}
+}
+
+fn uses_kube(cfg) {
+  for name in target_names(cfg) {
+    if type(cfg["targets"][name]["via"]) == "dict" { return true }
+  }
+  return false
+}
+
+fn uses_type(cfg, ty) {
+  for name in target_names(cfg) {
+    if cfg["targets"][name]["type"] == ty { return true }
+  }
+  return false
+}
+
+fn uses_aws(cfg) {
+  for name in target_names(cfg) {
+    t = cfg["targets"][name]
+    if t["type"] == "athena" || t["type"] == "dynamodb" || auth_type(t) == "aws_sigv4" || auth_type(t) == "secret" || auth_type(t) == "iam_rds" { return true }
+  }
+  kubes = section(cfg, "kube")
+  for k in kubes {
+    if !blank(aws_profile_for(cfg, kubes[k])) { return true }
+  }
+  return false
+}
+
+# Every check as {kind, text, hint, details}; `kind` is ok / fail / warn / info. Used by the CLI and the UI.
+fn doctor_checks(flag_config) {
+  out = []
+
+  loaded = null
+  try { loaded = load_config(flag_config) } catch e {
+    push(out, check("fail", "config: " + e, "copy examples/dbdoc.example.json to ./dbdoc.json"))
+    return out
+  }
+  cfg = loaded["config"]
+  where = loaded["path"]
+  if loaded["local"] != null { where = where + " + " + loaded["local"] }
+  problems = validate_config(cfg)
+  if len(problems) == 0 {
+    push(out, check("ok", f"config: {where} ({len(target_names(cfg))} targets)"))
+  } else {
+    push(out, check("fail", f"config: {where} has {len(problems)} problem(s)", null, problems))
+  }
+  for w in config_warnings(cfg) { push(out, check("warn", w, "create the file or fix the path (only targets using it are affected)")) }
+
+  need_aws = uses_aws(cfg)
+  need_kube = uses_kube(cfg)
+  tools = [["aws", need_aws, "install the AWS CLI v2: https://aws.amazon.com/cli/"], ["kubectl", need_kube, "install kubectl: https://kubernetes.io/docs/tasks/tools/"]]
+  for t in tools {
+    w = which(t[0])
+    if w != null {
+      push(out, check("ok", f"{t[0]}: {w}"))
+    } else if t[1] {
+      push(out, check("fail", f"{t[0]}: not found on PATH", t[2]))
+    } else {
+      push(out, check("info", f"{t[0]}: not found (not needed by this config)"))
+    }
+  }
+  guis = [["dbeaver", ["dbeaver", "dbeaver-cli"]], ["compass", ["mongodb-compass", "MongoDBCompass"]]]
+  for g in guis {
+    p = null
+    try { p = tool_path(cfg, g[0], g[1]) } catch e { p = null }
+    if p != null { push(out, check("ok", f"{g[0]}: {p}")) } else { push(out, check("info", f"{g[0]}: not found (optional; set tools.{g[0]} for `connect --gui`)")) }
+  }
+  need_sqlcmd = uses_type(cfg, "sqlserver")
+  sq = null
+  sq_err = null
+  try { sq = tool_path(cfg, "sqlcmd", ["sqlcmd"]) } catch e { sq_err = str(e) }
+  if sq != null {
+    push(out, check("ok", f"sqlcmd: {sq}"))
+  } else if sq_err != null {
+    push(out, check("fail", "sqlcmd: " + sq_err, MS_INSTALL_HINT))
+  } else if need_sqlcmd {
+    push(out, check("fail", "sqlcmd: not found on PATH (needed for SQL Server targets)", MS_INSTALL_HINT))
+  } else {
+    push(out, check("info", "sqlcmd: not found (not needed by this config)"))
+  }
+
+  if need_aws && which("aws") != null {
+    seen = []
+    items = [null]
+    for k in section(cfg, "kube") { push(items, section(cfg, "kube")[k]) }
+    for n in target_names(cfg) { push(items, cfg["targets"][n]) }
+    for it in items {
+      p = aws_profile_for(cfg, it)
+      key = str(p)
+      if !(key in seen) {
+        push(seen, key)
+        label = "default credentials"
+        if !blank(p) { label = "profile " + p }
+        try {
+          id = aws_identity(cfg, it)
+          push(out, check("ok", f"aws {label}: {id['Arn']}"))
+        } catch e {
+          hint = "aws sso login"
+          if !blank(p) { hint = "aws sso login --profile " + p }
+          push(out, check("fail", f"aws {label}: {e}", hint))
+        }
+      }
+    }
+  }
+
+  if need_kube && which("kubectl") != null {
+    kubes = section(cfg, "kube")
+    for k in sorted(keys(kubes)) {
+      kube = kubes[k]
+      r = proc_run(["kubectl", "auth", "can-i", "create", "pods/portforward", "--request-timeout=15s"] + kube_flags(kube), {"timeout_ms": 30000, "env": kube_env(cfg, kube)})
+      said = trim(r["stdout"])
+      if r["ok"] && said == "yes" {
+        push(out, check("ok", f"kube {k}: reachable, port-forward allowed"))
+      } else if said == "no" {
+        push(out, check("fail", f"kube {k}: reachable but port-forward is not allowed", "ask your cluster admin for pods/portforward in the namespace"))
+      } else {
+        msg = first_line(r["stderr"])
+        if r["timed_out"] { msg = "timed out" }
+        push(out, check("fail", f"kube {k}: {msg}", "check the kubeconfig/context and your AWS login for this cluster"))
+      }
+    }
+  }
+
+  for t in tunnel_list() {
+    if t["up"] { push(out, check("ok", f"tunnel {t['name']}: up on 127.0.0.1:{t['port']}")) } else { push(out, check("warn", f"tunnel {t['name']}: recorded but down", f"dbdoc tunnel stop {t['name']}")) }
+  }
+
+  return out
+}
+
+fn doctor_failures(checks) {
+  n = 0
+  for c in checks {
+    if c["kind"] == "fail" {
+      if c["details"] != null { n = n + len(c["details"]) } else { n = n + 1 }
+    }
+  }
+  return n
+}
+
+fn run_doctor(flag_config) {
+  println("dbdoc doctor\n")
+  checks = doctor_checks(flag_config)
+  for c in checks {
+    println(status_line(c["kind"], c["text"]))
+    if c["details"] != null {
+      for d in c["details"] { println("       - " + d) }
+    }
+    if c["hint"] != null { println("       fix: " + c["hint"]) }
+  }
+  fails = doctor_failures(checks)
+  println("")
+  if fails == 0 { println("All checks passed.") } else { println(f"{fails} problem(s) found.") }
+  return fails
+}

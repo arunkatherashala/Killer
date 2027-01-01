@@ -1,0 +1,694 @@
+# MongoDB and Amazon DocumentDB: read-only queries in mongosh syntax, run by Killer's native client.
+#
+#   db.orders.find({status: "open", total: {$gt: 100}}, {items: 0}).sort({_id: -1}).limit(20)
+#   db.orders.aggregate([{$group: {_id: "$status", n: {$sum: 1}}}])
+#   db.orders.countDocuments({status: "open"})        db.orders.distinct("status")
+#   db.orders.find({_id: ObjectId("65a1b2c3d4e5f60718293a4b")}).explain()
+#   use reports; db.getCollectionNames()              show dbs      show collections
+#   {"dbStats": 1}                                    (a raw command, read-only ones only)
+#
+# Shell values are accepted: bare keys, 'single quotes', trailing commas, /regex/i, ObjectId(...),
+# ISODate(...), new Date(...), NumberLong(...), NumberDecimal(...), UUID(...).
+
+MONGO_READ_COMMANDS = ["find", "aggregate", "count", "distinct", "listCollections", "listDatabases",
+  "listIndexes", "collStats", "dbStats", "serverStatus", "buildInfo", "hostInfo", "ping", "explain",
+  "connectionStatus", "currentOp", "isMaster", "hello", "getParameter", "top", "validate"]
+MONGO_CURSOR_COMMANDS = ["find", "aggregate", "listCollections", "listIndexes"]
+MONGO_WRITE_STAGES = ["$out", "$merge"]
+MONGO_WRAPPERS = ["ObjectId", "ISODate", "Date", "NumberLong", "Long", "NumberInt", "Int32", "NumberDecimal", "Decimal128", "UUID", "MinKey", "MaxKey"]
+MONGO_IDENT_START = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$"
+MONGO_IDENT_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$0123456789."
+MONGO_NUMBER_CHARS = "0123456789.eE+-"
+MONGO_SPACE = " \t\r\n"
+
+# ---- shell syntax -> JSON ------------------------------------------------------------------------
+
+fn mongo_string(text, i) {
+  q = text[i]
+  n = len(text)
+  j = i + 1
+  val = ""
+  while j < n && text[j] != q {
+    if text[j] == "\\" && j + 1 < n {
+      e = text[j + 1]
+      if e == "n" { val = val + "\n" } else if e == "t" { val = val + "\t" } else if e == "r" { val = val + "\r" } else { val = val + e }
+      j = j + 2
+    } else {
+      val = val + text[j]
+      j = j + 1
+    }
+  }
+  if j >= n { throw "unterminated string" }
+  return {"value": val, "end": j + 1}
+}
+
+# Index of the `)` that closes the `(` at position k, skipping strings.
+fn mongo_close_paren(text, k) {
+  depth = 0
+  i = k
+  n = len(text)
+  while i < n {
+    c = text[i]
+    if c == "\"" || c == "'" {
+      i = mongo_string(text, i)["end"]
+    } else {
+      if c == "(" { depth = depth + 1 }
+      if c == ")" {
+        depth -= 1
+        if depth == 0 { return i }
+      }
+      i = i + 1
+    }
+  }
+  throw "missing )"
+}
+
+fn mongo_last_char(out) {
+  i = len(out) - 1
+  while i >= 0 && index_of(MONGO_SPACE, out[i]) >= 0 { i -= 1 }
+  if i < 0 { return "" }
+  return out[i]
+}
+
+fn mongo_drop_trailing_comma(out) {
+  i = len(out) - 1
+  while i >= 0 && index_of(MONGO_SPACE, out[i]) >= 0 { i -= 1 }
+  if i >= 0 && out[i] == "," { return slice(out, 0, i) }
+  return out
+}
+
+fn mongo_wrap(word, arg) {
+  if word == "ObjectId" {
+    if type(arg) != "string" { throw "ObjectId needs a hex string" }
+    return {"$oid": arg}
+  }
+  if word == "ISODate" || word == "Date" {
+    if arg == null { return {"$date": now()["iso_string"]} }
+    if type(arg) == "number" { return {"$date": {"$numberLong": str(int(arg))}} }
+    return {"$date": arg}
+  }
+  if word == "NumberLong" || word == "Long" { return {"$numberLong": str(arg)} }
+  if word == "NumberInt" || word == "Int32" { return {"$numberInt": str(int(arg))} }
+  if word == "NumberDecimal" || word == "Decimal128" { return {"$numberDecimal": str(arg)} }
+  if word == "UUID" { return {"$uuid": arg} }
+  if word == "MinKey" { return {"$minKey": 1} }
+  return {"$maxKey": 1}
+}
+
+fn mongo_json(text) {
+  out = ""
+  i = 0
+  n = len(text)
+  while i < n {
+    c = text[i]
+    if c == "\"" || c == "'" {
+      r = mongo_string(text, i)
+      out = out + json_stringify(r["value"])
+      i = r["end"]
+    } else if c == "/" && mongo_last_char(out) in ["", ":", ",", "[", "("] {
+      j = i + 1
+      pat = ""
+      in_class = false
+      while j < n && (text[j] != "/" || in_class) {
+        if text[j] == "\\" && j + 1 < n {
+          pat = pat + text[j] + text[j + 1]
+          j = j + 2
+        } else {
+          if text[j] == "[" { in_class = true }
+          if text[j] == "]" { in_class = false }
+          pat = pat + text[j]
+          j = j + 1
+        }
+      }
+      if j >= n { throw "unterminated /regex/" }
+      j = j + 1
+      flags = ""
+      while j < n && index_of("imsxu", text[j]) >= 0 {
+        flags = flags + text[j]
+        j = j + 1
+      }
+      out = out + json_stringify({"$regularExpression": {"pattern": pat, "options": flags}})
+      i = j
+    } else if index_of("0123456789", c) >= 0 {
+      j = i
+      while j < n && index_of(MONGO_NUMBER_CHARS, text[j]) >= 0 { j = j + 1 }
+      out = out + slice(text, i, j)
+      i = j
+    } else if index_of(MONGO_IDENT_START, c) >= 0 {
+      j = i
+      while j < n && index_of(MONGO_IDENT_CHARS, text[j]) >= 0 { j = j + 1 }
+      word = slice(text, i, j)
+      k = j
+      while k < n && index_of(MONGO_SPACE, text[k]) >= 0 { k = k + 1 }
+      if k < n && text[k] == ":" {
+        out = out + json_stringify(word)
+        i = j
+      } else if word == "new" {
+        i = j
+      } else if word in ["true", "false", "null"] {
+        out = out + word
+        i = j
+      } else if word == "undefined" {
+        out = out + "null"
+        i = j
+      } else if k < n && text[k] == "(" && word in MONGO_WRAPPERS {
+        m = mongo_close_paren(text, k)
+        inner = trim(slice(text, k + 1, m))
+        arg = null
+        if inner != "" { arg = json_parse(mongo_json(inner)) }
+        out = out + json_stringify(mongo_wrap(word, arg))
+        i = m + 1
+      } else {
+        throw f"unexpected word '{word}' (put text in quotes)"
+      }
+    } else if c == "}" || c == "]" {
+      out = mongo_drop_trailing_comma(out) + c
+      i = i + 1
+    } else {
+      out = out + c
+      i = i + 1
+    }
+  }
+  return out
+}
+
+fn mongo_value(text) {
+  return json_parse(mongo_json(text))
+}
+
+fn mongo_args(text) {
+  if text == null || trim(text) == "" { return [] }
+  return mongo_value("[" + text + "]")
+}
+
+# `db.a.b.find({..}).limit(5)` -> [{name: "db"}, {name: "a"}, {name: "b"}, {name: "find", args: "{..}"}, ...]
+fn mongo_chain(expr) {
+  segs = []
+  i = 0
+  n = len(expr)
+  start = 0
+  while i < n {
+    c = expr[i]
+    if c == "(" {
+      m = mongo_close_paren(expr, i)
+      push(segs, {"name": trim(slice(expr, start, i)), "args": slice(expr, i + 1, m)})
+      i = m + 1
+      while i < n && index_of(MONGO_SPACE, expr[i]) >= 0 { i = i + 1 }
+      if i < n {
+        if expr[i] != "." { throw "unexpected text after ): " + slice(expr, i, n) }
+        i = i + 1
+      }
+      start = i
+    } else if c == "." {
+      push(segs, {"name": trim(slice(expr, start, i)), "args": null})
+      i = i + 1
+      start = i
+    } else {
+      i = i + 1
+    }
+  }
+  if start < n && trim(slice(expr, start, n)) != "" { push(segs, {"name": trim(slice(expr, start, n)), "args": null}) }
+  return segs
+}
+
+# ---- query plans ---------------------------------------------------------------------------------
+
+fn mongo_write_stage(v) {
+  if type(v) == "array" {
+    for x in v {
+      w = mongo_write_stage(x)
+      if w != null { return w }
+    }
+  }
+  if type(v) == "dict" {
+    for k in keys(v) {
+      if k in MONGO_WRITE_STAGES { return k }
+      w = mongo_write_stage(v[k])
+      if w != null { return w }
+    }
+  }
+  return null
+}
+
+fn mongo_check_pipeline(p) {
+  if type(p) != "array" { throw "aggregate needs a pipeline array: aggregate([...])" }
+  w = mongo_write_stage(p)
+  if w != null { throw f"{w} writes data; dbdoc is read-only" }
+}
+
+fn mongo_plan_of(db, kind, name, value, opts, shape) {
+  return {"db": db, "kind": kind, "name": name, "value": value, "opts": opts, "shape": shape}
+}
+
+fn mongo_raw_plan(db, doc) {
+  if type(doc) != "dict" || len(keys(doc)) == 0 { throw "a command is a document like {\"dbStats\": 1}" }
+  name = keys(doc)[0]
+  if !(name in MONGO_READ_COMMANDS) { throw f"{name} is not an allowed read-only command (allowed: {join(MONGO_READ_COMMANDS, ', ')})" }
+  opts = {}
+  for k in keys(doc) { if k != name { opts[k] = doc[k] } }
+  if name == "aggregate" {
+    mongo_check_pipeline(opts["pipeline"])
+    if opts["cursor"] == null { opts["cursor"] = {} }
+  }
+  if name == "explain" {
+    inner = doc[name]
+    if type(inner) != "dict" || len(keys(inner)) == 0 { throw "explain needs a command document" }
+    iname = keys(inner)[0]
+    if !(iname in ["find", "aggregate", "count", "distinct"]) { throw f"explain of {iname} is not allowed" }
+    if iname == "aggregate" { mongo_check_pipeline(inner["pipeline"]) }
+  }
+  kind = "command"
+  if name in MONGO_CURSOR_COMMANDS { kind = "cursor" }
+  return mongo_plan_of(db, kind, name, doc[name], opts, "reply")
+}
+
+fn mongo_strip_comments(text) {
+  lines = []
+  for line in split(text, "\n") {
+    t = trim(line)
+    if !starts_with(t, "//") && !starts_with(t, "#") { push(lines, line) }
+  }
+  return join(lines, "\n")
+}
+
+fn mongo_plan(text, default_db) {
+  db = default_db
+  t = trim(mongo_strip_comments(text))
+  while ends_with(t, ";") { t = trim(slice(t, 0, len(t) - 1)) }
+  if starts_with(lower(t), "use ") {
+    cut = len(t)
+    for sep in [";", "\n"] {
+      p = index_of(t, sep)
+      if p > 0 && p < cut { cut = p }
+    }
+    db = trim(slice(t, 4, cut))
+    t = trim(slice(t, cut, len(t)))
+    while starts_with(t, ";") { t = trim(slice(t, 1, len(t))) }
+    if t == "" { throw f"after `use {db}` write a query, e.g. db.getCollectionNames()" }
+  }
+  if blank(db) { throw "no database: set `database` on the target or start with `use <db>;`" }
+  low = lower(t)
+  if low == "show dbs" || low == "show databases" {
+    return mongo_plan_of("admin", "command", "listDatabases", 1, {"nameOnly": false}, "databases")
+  }
+  if low == "show collections" || low == "show tables" {
+    return mongo_plan_of(db, "cursor", "listCollections", 1, {"nameOnly": true}, "reply")
+  }
+  if starts_with(t, "{") { return mongo_raw_plan(db, mongo_value(t)) }
+  if !starts_with(t, "db.") { throw "start with db.<collection>.find(...), db.<collection>.aggregate([...]), show collections or a {command}" }
+  segs = mongo_chain(t)
+  if len(segs) < 2 { throw "incomplete query" }
+  first = segs[1]
+  if first["args"] != null && first["name"] != "getCollection" {
+    return mongo_db_plan(db, first["name"], mongo_args(first["args"]), slice(segs, 2, len(segs)))
+  }
+  coll = null
+  i = 1
+  if first["name"] == "getCollection" {
+    a = mongo_args(first["args"])
+    if len(a) != 1 || type(a[0]) != "string" { throw "getCollection needs a name" }
+    coll = a[0]
+    i = 2
+  } else {
+    names = []
+    while i < len(segs) && segs[i]["args"] == null {
+      push(names, segs[i]["name"])
+      i = i + 1
+    }
+    coll = join(names, ".")
+  }
+  if i >= len(segs) { throw "call a method on " + coll + ", e.g. db." + coll + ".find()" }
+  m = segs[i]
+  rest = slice(segs, i + 1, len(segs))
+  for s in rest { if s["args"] == null { throw "unexpected ." + s["name"] } }
+  return mongo_coll_plan(db, coll, m["name"], mongo_args(m["args"]), rest)
+}
+
+fn mongo_db_plan(db, method, args, rest) {
+  if len(rest) > 0 { throw f"db.{method}() cannot be chained" }
+  arg = null
+  if len(args) > 0 { arg = args[0] }
+  if method == "getCollectionNames" { return mongo_plan_of(db, "cursor", "listCollections", 1, {"nameOnly": true}, "names") }
+  if method == "getCollectionInfos" {
+    o = {}
+    if type(arg) == "dict" { o["filter"] = arg }
+    return mongo_plan_of(db, "cursor", "listCollections", 1, o, "reply")
+  }
+  if method == "stats" { return mongo_plan_of(db, "command", "dbStats", 1, {}, "reply") }
+  if method == "version" || method == "buildInfo" { return mongo_plan_of("admin", "command", "buildInfo", 1, {}, "reply") }
+  if method == "serverStatus" { return mongo_plan_of("admin", "command", "serverStatus", 1, {}, "reply") }
+  if method == "hostInfo" { return mongo_plan_of("admin", "command", "hostInfo", 1, {}, "reply") }
+  if method == "currentOp" { return mongo_plan_of("admin", "command", "currentOp", 1, {}, "inprog") }
+  if method == "runCommand" { return mongo_raw_plan(db, arg) }
+  if method == "adminCommand" { return mongo_raw_plan("admin", arg) }
+  throw f"db.{method}() is not supported (try getCollectionNames, stats, runCommand)"
+}
+
+fn mongo_explain_plan(db, inner, rest_after) {
+  verbosity = "queryPlanner"
+  for s in rest_after {
+    if s["name"] != "explain" { throw f".{s['name']}() is not supported here" }
+    a = mongo_args(s["args"])
+    if len(a) > 0 && type(a[0]) == "string" { verbosity = a[0] }
+  }
+  return mongo_plan_of(db, "command", "explain", inner, {"verbosity": verbosity}, "reply")
+}
+
+fn mongo_coll_plan(db, coll, method, args, rest) {
+  a0 = null
+  a1 = null
+  if len(args) > 0 { a0 = args[0] }
+  if len(args) > 1 { a1 = args[1] }
+  if method == "find" || method == "findOne" {
+    o = {}
+    if a0 == null { a0 = {} }
+    if type(a0) != "dict" { throw "find needs a filter document, e.g. find({status: \"open\"})" }
+    o["filter"] = a0
+    if type(a1) == "dict" { o["projection"] = a1 }
+    if method == "findOne" { o["limit"] = 1 }
+    explain = false
+    verbosity = "queryPlanner"
+    count = false
+    for s in rest {
+      a = mongo_args(s["args"])
+      v = null
+      if len(a) > 0 { v = a[0] }
+      n = s["name"]
+      if n == "sort" { o["sort"] = v } else if n == "limit" { o["limit"] = int(v) } else if n == "skip" { o["skip"] = int(v) } else if n == "project" || n == "projection" { o["projection"] = v } else if n == "hint" { o["hint"] = v } else if n == "maxTimeMS" { o["maxTimeMS"] = int(v) } else if n == "collation" { o["collation"] = v } else if n == "comment" { o["comment"] = v } else if n == "count" { count = true } else if n == "explain" {
+        explain = true
+        if type(v) == "string" { verbosity = v }
+      } else if !(n in ["pretty", "toArray", "batchSize", "readPref", "noCursorTimeout"]) {
+        throw f".{n}() is not supported on find"
+      }
+    }
+    if count {
+      c = {"query": o["filter"]}
+      if o["limit"] != null { c["limit"] = o["limit"] }
+      if o["skip"] != null { c["skip"] = o["skip"] }
+      return mongo_plan_of(db, "command", "count", coll, c, "count")
+    }
+    if explain {
+      inner = {"find": coll}
+      for k in keys(o) { inner[k] = o[k] }
+      return mongo_plan_of(db, "command", "explain", inner, {"verbosity": verbosity}, "reply")
+    }
+    return mongo_plan_of(db, "cursor", "find", coll, o, "docs")
+  }
+  if method == "aggregate" {
+    mongo_check_pipeline(a0)
+    o = {"pipeline": a0, "cursor": {}}
+    if type(a1) == "dict" {
+      for k in keys(a1) { if !(k in ["out", "writeConcern"]) { o[k] = a1[k] } }
+    }
+    if len(rest) > 0 {
+      inner = {"aggregate": coll}
+      for k in keys(o) { inner[k] = o[k] }
+      return mongo_explain_plan(db, inner, rest)
+    }
+    return mongo_plan_of(db, "cursor", "aggregate", coll, o, "docs")
+  }
+  if len(rest) > 0 { throw f"{method}() cannot be chained" }
+  if method == "countDocuments" {
+    if a0 == null { a0 = {} }
+    return mongo_plan_of(db, "cursor", "aggregate", coll, {"pipeline": [{"$match": a0}, {"$count": "count"}], "cursor": {}}, "countdocs")
+  }
+  if method == "count" || method == "estimatedDocumentCount" {
+    o = {}
+    if type(a0) == "dict" && method == "count" { o["query"] = a0 }
+    return mongo_plan_of(db, "command", "count", coll, o, "count")
+  }
+  if method == "distinct" {
+    if type(a0) != "string" { throw "distinct needs a field name, e.g. distinct(\"status\")" }
+    o = {"key": a0}
+    if type(a1) == "dict" { o["query"] = a1 }
+    return mongo_plan_of(db, "command", "distinct", coll, o, "distinct")
+  }
+  if method == "getIndexes" || method == "indexes" { return mongo_plan_of(db, "cursor", "listIndexes", coll, {}, "reply") }
+  if method == "stats" { return mongo_plan_of(db, "command", "collStats", coll, {}, "reply") }
+  throw f"{method}() is not allowed: dbdoc runs read-only find, aggregate, countDocuments, distinct, getIndexes, stats"
+}
+
+fn mongo_problem(text) {
+  try { mongo_plan(text, "test") } catch e { return str(e) }
+  return null
+}
+
+# ---- running ------------------------------------------------------------------------------------
+
+fn mongo_default_db(target) {
+  if !blank(target["database"]) { return target["database"] }
+  return "test"
+}
+
+fn mongo_open(cfg, name, target) {
+  ep = ensure_reachable(cfg, name, target)
+  creds = resolve_credentials(cfg, target)
+  o = {"host": ep["host"], "port": ep["port"], "connect_timeout_ms": 15000, "timeout_ms": 120000, "app_name": "dbdoc"}
+  if !blank(creds["user"]) {
+    o["user"] = creds["user"]
+    if creds["password"] != null { o["password"] = creds["password"] }
+    o["auth_db"] = "admin"
+    if !blank(target["auth_db"]) { o["auth_db"] = target["auth_db"] }
+  }
+  t = target["tls"]
+  if type(t) == "dict" && !blank(t["ca_file"]) { o["ca_file"] = expand_home(t["ca_file"]) }
+  if ep["tunnel"] && !blank(target["host"]) { o["tls_server_name"] = target["host"] }
+  if type(t) == "dict" && !blank(t["server_name"]) { o["tls_server_name"] = t["server_name"] }
+  mode = tls_mode(target)
+  if mode == "disable" { return mongo_connect(o) }
+  o["tls"] = true
+  if mode == "require" { return mongo_connect(o) }
+  c = null
+  try { c = mongo_connect(o) } catch e { c = null }
+  if c != null { return c }
+  o["tls"] = false
+  return mongo_connect(o)
+}
+
+fn mongo_clean_reply(r) {
+  if type(r) != "dict" { return r }
+  out = {}
+  for k in keys(r) { if !(k in ["ok", "operationTime", "$clusterTime"]) { out[k] = r[k] } }
+  return out
+}
+
+fn mongo_exec(c, plan, max_rows, timeout_s) {
+  opts = plan["opts"]
+  if plan["name"] in ["find", "aggregate", "count", "distinct"] && opts["maxTimeMS"] == null { opts["maxTimeMS"] = timeout_s * 1000 }
+  if plan["kind"] == "cursor" {
+    page = mongo_cursor(c, plan["db"], plan["name"], plan["value"], opts, max_rows + 1)
+    docs = page["docs"]
+    if plan["shape"] == "names" {
+      rows = []
+      for d in docs { push(rows, {"name": d["name"], "type": d["type"]}) }
+      return rows
+    }
+    if plan["shape"] == "countdocs" {
+      if len(docs) == 0 { return [{"count": 0}] }
+      return docs
+    }
+    return docs
+  }
+  r = mongo_command(c, plan["db"], plan["name"], plan["value"], opts)
+  shape = plan["shape"]
+  if shape == "count" { return [{"count": r["n"]}] }
+  if shape == "distinct" {
+    rows = []
+    for v in r["values"] {
+      row = {}
+      row[opts["key"]] = v
+      push(rows, row)
+    }
+    return rows
+  }
+  if shape == "inprog" { return r["inprog"] }
+  if shape == "databases" { return r["databases"] }
+  return [mongo_clean_reply(r)]
+}
+
+# Documents -> {columns, rows, total}: the columns are every top-level field seen, `_id` first.
+fn mongo_result(docs, max_rows) {
+  cols = []
+  seen = {}
+  rows = []
+  for item in docs {
+    d = item
+    if type(d) != "dict" { d = {"value": item} }
+    push(rows, d)
+    for k in keys(d) {
+      if seen[k] == null {
+        seen[k] = true
+        push(cols, k)
+      }
+    }
+  }
+  if seen["_id"] != null && cols[0] != "_id" {
+    rest = []
+    for k in cols { if k != "_id" { push(rest, k) } }
+    cols = ["_id"] + rest
+  }
+  total = len(rows)
+  if total > max_rows { rows = slice(rows, 0, max_rows) }
+  return {"columns": cols, "rows": rows, "total": total}
+}
+
+fn mongo_with(cfg, name, target, work) {
+  c = mongo_open(cfg, name, target)
+  out = null
+  err = null
+  try { out = work(c) } catch e { err = e }
+  try { mongo_close(c) } catch e2 { }
+  if err != null { throw err }
+  return out
+}
+
+fn mongo_run(cfg, name, target, text, max_rows, timeout_s) {
+  plan = mongo_plan(text, mongo_default_db(target))
+  docs = mongo_with(cfg, name, target, fn(c) { return mongo_exec(c, plan, max_rows, timeout_s) })
+  return mongo_result(docs, max_rows)
+}
+
+fn mongo_ping(cfg, name, target) {
+  mode = tls_mode(target)
+  return mongo_with(cfg, name, target, fn(c) {
+    b = mongo_command(c, "admin", "buildInfo", 1)
+    who = "no login"
+    try {
+      s = mongo_command(c, "admin", "connectionStatus", 1)
+      users = s["authInfo"]["authenticatedUsers"]
+      if type(users) == "array" && len(users) > 0 { who = "login OK as " + users[0]["user"] }
+    } catch e { }
+    return who + " (MongoDB API " + str(b["version"]) + ", tls " + mode + ")"
+  })
+}
+
+fn mongo_simple_name(s) {
+  if s == "" || index_of(MONGO_IDENT_START, s[0]) < 0 { return false }
+  for ch in s { if index_of(MONGO_IDENT_CHARS, ch) < 0 { return false } }
+  return true
+}
+
+fn mongo_open_query(target, db, coll) {
+  prefix = ""
+  if db != mongo_default_db(target) { prefix = "use " + db + "; " }
+  ref = "db." + coll
+  if !mongo_simple_name(coll) || index_of(coll, ".") >= 0 { ref = "db.getCollection(" + json_stringify(coll) + ")" }
+  return prefix + ref + ".find({}).limit(100)"
+}
+
+fn mongo_tables(cfg, name, target) {
+  return mongo_with(cfg, name, target, fn(c) {
+    dbs = []
+    if !blank(target["database"]) { dbs = [target["database"]] } else {
+      for d in mongo_command(c, "admin", "listDatabases", 1, {"nameOnly": true})["databases"] {
+        if !(d["name"] in ["admin", "local", "config"]) { push(dbs, d["name"]) }
+      }
+    }
+    rows = []
+    for db in sorted(dbs) {
+      names = []
+      for d in mongo_cursor(c, db, "listCollections", 1, {"nameOnly": true}, 5000)["docs"] {
+        kind = d["type"]
+        if blank(kind) { kind = "collection" }
+        if !starts_with(d["name"], "system.") { push(names, d["name"] + "\t" + kind) }
+      }
+      for nk in sorted(names) {
+        parts = split(nk, "\t")
+        push(rows, {"schema": db, "name": parts[0], "kind": parts[1], "query": mongo_open_query(target, db, parts[0])})
+      }
+    }
+    return rows
+  })
+}
+
+fn mongo_type_name(v) {
+  if v == null { return "null" }
+  t = type(v)
+  if t == "dict" {
+    for k in ["$oid", "$date", "$numberDecimal", "$uuid", "$binary", "$regularExpression", "$timestamp"] {
+      if v[k] != null { return slice(k, 1, len(k)) }
+    }
+    return "object"
+  }
+  return t
+}
+
+fn mongo_collect_fields(fields, order, prefix, d, depth) {
+  for k in keys(d) {
+    path = prefix + k
+    v = d[k]
+    tn = mongo_type_name(v)
+    f = fields[path]
+    if f == null {
+      f = {"types": [], "count": 0}
+      fields[path] = f
+      push(order, path)
+    }
+    f["count"] = f["count"] + 1
+    if !(tn in f["types"]) { push(f["types"], tn) }
+    if tn == "object" && depth < 3 { mongo_collect_fields(fields, order, path + ".", v, depth + 1) }
+  }
+}
+
+MONGO_SAMPLE = 200
+
+fn mongo_sample(c, db, coll) {
+  return mongo_cursor(c, db, "aggregate", coll, {"pipeline": [{"$sample": {"size": MONGO_SAMPLE}}], "cursor": {}}, MONGO_SAMPLE)["docs"]
+}
+
+# Field paths seen in sampled documents, with their types and how often they are present.
+fn mongo_fields(docs) {
+  fields = {}
+  order = []
+  for d in docs { if type(d) == "dict" { mongo_collect_fields(fields, order, "", d, 1) } }
+  out = []
+  for p in order {
+    f = fields[p]
+    nullable = "NO"
+    if f["count"] < len(docs) || "null" in f["types"] { nullable = "YES" }
+    pct = int(100 * f["count"] / len(docs))
+    push(out, {"name": p, "type": join(f["types"], " | "), "nullable": nullable, "description": f"in {pct}% of {len(docs)} sampled documents"})
+  }
+  return out
+}
+
+fn mongo_columns(cfg, name, target, db, coll) {
+  if blank(db) { db = mongo_default_db(target) }
+  return mongo_fields(mongo_with(cfg, name, target, fn(c) { return mongo_sample(c, db, coll) }))
+}
+
+fn mongo_index_script(coll, ix) {
+  o = {"name": ix["name"]}
+  for k in ["unique", "sparse", "expireAfterSeconds", "partialFilterExpression"] { if ix[k] != null { o[k] = ix[k] } }
+  return "db.getCollection(" + json_stringify(coll) + ").createIndex(" + json_stringify(ix["key"]) + ", " + json_stringify(o) + ")"
+}
+
+# The table inspector for a collection: sampled fields, indexes, collStats and an index script.
+fn mongo_table_info(cfg, name, target, db, coll) {
+  if blank(db) { db = mongo_default_db(target) }
+  notes = []
+  data = mongo_with(cfg, name, target, fn(c) {
+    out = {"docs": [], "indexes": [], "stats": {}}
+    try { out["docs"] = mongo_sample(c, db, coll) } catch e { push(notes, "sample: " + str(e)) }
+    try { out["indexes"] = mongo_cursor(c, db, "listIndexes", coll, {}, 500)["docs"] } catch e { push(notes, "indexes: " + str(e)) }
+    try { out["stats"] = mongo_command(c, db, "collStats", coll) } catch e { push(notes, "stats: " + str(e)) }
+    return out
+  })
+  st = data["stats"]
+  sizes = st["indexSizes"]
+  if type(sizes) != "dict" { sizes = {} }
+  info = {"schema": db, "table": coll, "type": "mongodb", "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "notes": notes,
+    "stats": {"kind": "collection", "rows_estimate": st["count"], "total_bytes": st["storageSize"], "table_bytes": st["size"], "index_bytes": st["totalIndexSize"], "avg_doc_bytes": st["avgObjSize"], "capped": st["capped"]}}
+  for f in mongo_fields(data["docs"]) {
+    push(info["columns"], {"name": f["name"], "type": f["type"], "nullable": f["nullable"], "default": null, "pk": f["name"] == "_id", "description": f["description"]})
+  }
+  script = []
+  for ix in data["indexes"] {
+    push(info["indexes"], {"name": ix["name"], "is_unique": ix["unique"] == true || ix["name"] == "_id_", "is_primary": ix["name"] == "_id_", "definition": json_stringify(ix["key"]), "bytes": sizes[ix["name"]]})
+    if ix["name"] != "_id_" { push(script, mongo_index_script(coll, ix)) }
+  }
+  if len(script) == 0 { push(script, "// only the default _id index") }
+  info["ddl"] = join(script, "\n")
+  if len(data["docs"]) == 0 { push(notes, "no documents to sample, so no fields are shown") }
+  return info
+}

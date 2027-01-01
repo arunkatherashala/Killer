@@ -1,0 +1,317 @@
+# Finding, loading and validating the dbdoc config.
+#
+# Lookup order: --config <file>, $DBDOC_CONFIG, ./dbdoc.json, ~/.dbdoc/config.json.
+# A sibling "<name>.local.json" (for example dbdoc.local.json) is merged on top, so a team can share
+# one file while each person keeps their own profiles, ports and paths out of version control.
+
+import "util.killer"
+
+# Every database type dbdoc knows. kind: "network" (host or via tunnel), "file" (a local file),
+# "aws" (an AWS service API). lang: what `dbdoc query` takes ("sql", "redis", "mongo", "partiql", "search"; null: not queryable yet).
+# ClickHouse and SQL Server take "sql" but have their own read-only guards (see guard_problem).
+DRIVERS = {
+  "postgres": {"label": "PostgreSQL", "kind": "network", "port": 5432, "lang": "sql", "needs_user": true},
+  "mysql": {"label": "MySQL / MariaDB", "kind": "network", "port": 3306, "lang": "sql", "needs_user": true},
+  "redis": {"label": "Redis", "kind": "network", "port": 6379, "lang": "redis", "needs_user": false},
+  "mongodb": {"label": "MongoDB / DocumentDB", "kind": "network", "port": 27017, "lang": "mongo", "needs_user": false},
+  "elasticsearch": {"label": "Elasticsearch", "kind": "network", "port": 9200, "lang": "search", "needs_user": false},
+  "opensearch": {"label": "OpenSearch", "kind": "network", "port": 9200, "lang": "search", "needs_user": false},
+  "clickhouse": {"label": "ClickHouse", "kind": "network", "port": 8123, "lang": "sql", "needs_user": false},
+  "sqlserver": {"label": "SQL Server", "kind": "network", "port": 1433, "lang": "sql", "needs_user": false},
+  "sqlite": {"label": "SQLite", "kind": "file", "port": null, "lang": "sql", "needs_user": false},
+  "duckdb": {"label": "DuckDB", "kind": "file", "port": null, "lang": "sql", "needs_user": false},
+  "kore": {"label": "KORE", "kind": "file", "port": null, "lang": "sql", "needs_user": false},
+  "athena": {"label": "Amazon Athena", "kind": "aws", "port": null, "lang": "sql", "needs_user": false},
+  "dynamodb": {"label": "Amazon DynamoDB", "kind": "aws", "port": null, "lang": "partiql", "needs_user": false}
+}
+TARGET_TYPES = sorted(keys(DRIVERS))
+
+fn driver_info(ty) {
+  d = DRIVERS[ty]
+  if d == null { throw f"unknown target type {ty}" }
+  return d
+}
+AUTH_TYPES = ["none", "env", "secret", "iam_rds", "aws_sigv4"]
+TLS_MODES = ["disable", "prefer", "require"]
+
+fn config_candidates(flag_path) {
+  if !blank(flag_path) { return [flag_path] }
+  e = env_get("DBDOC_CONFIG")
+  if !blank(e) { return [e] }
+  return ["dbdoc.json", pathJoin(dbdoc_dir(), "config.json")]
+}
+
+# The first existing candidate, or null. An explicit --config / $DBDOC_CONFIG must exist.
+fn resolve_config_path(flag_path) {
+  cands = config_candidates(flag_path)
+  explicit = !blank(flag_path) || !blank(env_get("DBDOC_CONFIG"))
+  for c in cands {
+    if fileExists(c) { return c }
+  }
+  if explicit { throw f"config file not found: {cands[0]}" }
+  return null
+}
+
+fn local_path_for(path) {
+  if ends_with(lower(path), ".json") { return slice(path, 0, len(path) - 5) + ".local.json" }
+  return path + ".local"
+}
+
+fn read_json_file(path) {
+  text = null
+  try { text = readFile(path) } catch e { throw f"cannot read {path}: {e}" }
+  data = null
+  try { data = json_parse(text) } catch e { throw f"{path} is not valid JSON: {e}" }
+  if type(data) != "dict" { throw f"{path} must contain a JSON object" }
+  return data
+}
+
+# Returns {"config": merged dict, "path": main file, "local": overlay file or null}.
+fn load_config(flag_path) {
+  path = resolve_config_path(flag_path)
+  if path == null {
+    throw "no config found. Create ./dbdoc.json or ~/.dbdoc/config.json (see examples/dbdoc.example.json), or pass --config <file>"
+  }
+  cfg = read_json_file(path)
+  lp = local_path_for(path)
+  used = null
+  if fileExists(lp) {
+    cfg = deep_merge(cfg, read_json_file(lp))
+    used = lp
+  }
+  return {"config": cfg, "path": path, "local": used}
+}
+
+fn section(cfg, name) {
+  v = cfg[name]
+  if type(v) != "dict" { return {} }
+  return v
+}
+
+fn target_names(cfg) {
+  return sorted(keys(section(cfg, "targets")))
+}
+
+fn get_target(cfg, name) {
+  t = section(cfg, "targets")[name]
+  if t == null {
+    known = join(target_names(cfg), ", ")
+    if known == "" { known = "(none)" }
+    throw f"unknown target '{name}'. Known targets: {known}"
+  }
+  # A write target of an Aurora-style cluster talks to the writer endpoint, not the reader.
+  if type(t) == "dict" && t["access"] == "write" && !blank(t["writer_host"]) {
+    w = {}
+    for k in keys(t) { w[k] = t[k] }
+    w["host"] = t["writer_host"]
+    return w
+  }
+  return t
+}
+
+# The AWS profile and region a target (or kube entry) uses, falling back to the "aws" section.
+fn aws_profile_for(cfg, item) {
+  if item != null && !blank(item["aws_profile"]) { return item["aws_profile"] }
+  return section(cfg, "aws")["profile"]
+}
+
+fn aws_region_for(cfg, item) {
+  if item != null && !blank(item["aws_region"]) { return item["aws_region"] }
+  return section(cfg, "aws")["region"]
+}
+
+fn aws_flags(cfg, item) {
+  out = []
+  p = aws_profile_for(cfg, item)
+  r = aws_region_for(cfg, item)
+  if !blank(p) {
+    push(out, "--profile")
+    push(out, p)
+  }
+  if !blank(r) {
+    push(out, "--region")
+    push(out, r)
+  }
+  return out
+}
+
+fn kube_flags(kube) {
+  out = []
+  if !blank(kube["kubeconfig"]) {
+    push(out, "--kubeconfig")
+    push(out, expand_home(kube["kubeconfig"]))
+  }
+  if !blank(kube["context"]) {
+    push(out, "--context")
+    push(out, kube["context"])
+  }
+  if !blank(kube["namespace"]) {
+    push(out, "-n")
+    push(out, kube["namespace"])
+  }
+  return out
+}
+
+# Environment for kubectl: EKS kubeconfigs call `aws eks get-token`, which needs the right profile.
+fn kube_env(cfg, kube) {
+  env = {}
+  p = aws_profile_for(cfg, kube)
+  if !blank(p) { env["AWS_PROFILE"] = p }
+  r = aws_region_for(cfg, kube)
+  if !blank(r) { env["AWS_REGION"] = r }
+  return env
+}
+
+fn tls_mode(target) {
+  t = target["tls"]
+  if type(t) == "dict" && !blank(t["mode"]) { return t["mode"] }
+  return "prefer"
+}
+
+fn auth_type(target) {
+  a = target["auth"]
+  if type(a) == "dict" && !blank(a["type"]) { return a["type"] }
+  return "none"
+}
+
+fn is_number(v) {
+  return type(v) == "number"
+}
+
+# Every problem found in the config, as human-readable strings. An empty list means it is usable.
+fn validate_config(cfg) {
+  problems = []
+  if type(cfg) != "dict" { return ["the config must be a JSON object"] }
+  targets = cfg["targets"]
+  if type(targets) != "dict" || len(targets) == 0 {
+    push(problems, "\"targets\" must be an object with at least one target")
+    return problems
+  }
+  kubes = section(cfg, "kube")
+  for name in sorted(keys(kubes)) {
+    k = kubes[name]
+    if type(k) != "dict" {
+      push(problems, f"kube.{name} must be an object")
+    }
+  }
+  for name in sorted(keys(targets)) {
+    t = targets[name]
+    where = f"targets.{name}"
+    if type(t) != "dict" {
+      push(problems, f"{where} must be an object")
+      continue
+    }
+    ty = t["type"]
+    if !(ty in TARGET_TYPES) {
+      push(problems, f"{where}.type must be one of {join(TARGET_TYPES, ', ')} (got {ty})")
+      continue
+    }
+    if t["access"] != null && !(t["access"] in ["read", "write"]) { push(problems, f"{where}.access must be read or write") }
+    if t["access"] == "write" && ty in ["athena", "kore"] { push(problems, f"{where}.access write is not supported for {ty}") }
+    if ty == "athena" {
+      if blank(t["workgroup"]) && blank(t["output"]) {
+        push(problems, f"{where} needs \"workgroup\" or \"output\" (an s3:// results location)")
+      }
+      if !blank(t["output"]) && !starts_with(t["output"], "s3://") {
+        push(problems, f"{where}.output must start with s3://")
+      }
+      continue
+    }
+    if ty == "dynamodb" {
+      ep = t["endpoint"]
+      if !blank(ep) && !starts_with(ep, "http://") && !starts_with(ep, "https://") {
+        push(problems, f"{where}.endpoint must be an http:// or https:// URL (for example DynamoDB Local)")
+      }
+      continue
+    }
+    if DRIVERS[ty]["kind"] == "file" {
+      if blank(t["path"]) && !(ty == "duckdb" && type(t["views"]) == "dict") && !(ty == "kore" && type(t["tables"]) == "dict") {
+        push(problems, f"{where} needs \"path\" (the database file)")
+      }
+      if t["views"] != null && (ty != "duckdb" || type(t["views"]) != "dict") {
+        push(problems, f"{where}.views must be an object of name -> file, and only for duckdb")
+      }
+      if t["tables"] != null && (ty != "kore" || type(t["tables"]) != "dict") {
+        push(problems, f"{where}.tables must be an object of name -> .kore file, and only for kore")
+      }
+      continue
+    }
+    if ty == "redis" && t["database"] != null && !is_number(t["database"]) {
+      push(problems, f"{where}.database must be a number for redis (0 to 15)")
+    }
+    via = t["via"]
+    if via == null {
+      if blank(t["host"]) { push(problems, f"{where} needs \"host\" or a \"via\" tunnel") }
+    } else if type(via) != "dict" {
+      push(problems, f"{where}.via must be an object")
+    } else {
+      if blank(via["kube"]) {
+        push(problems, f"{where}.via.kube is required")
+      } else if kubes[via["kube"]] == null {
+        push(problems, f"{where}.via.kube '{via['kube']}' is not defined under \"kube\"")
+      }
+      if blank(via["resource"]) { push(problems, f"{where}.via.resource is required (for example svc/my-db or pod/my-db-0)") }
+      if !is_number(via["remote_port"]) { push(problems, f"{where}.via.remote_port must be a number") }
+    }
+    if t["local_port"] != null && !is_number(t["local_port"]) { push(problems, f"{where}.local_port must be a number") }
+    if t["port"] != null && !is_number(t["port"]) { push(problems, f"{where}.port must be a number") }
+    mode = tls_mode(t)
+    if !(mode in TLS_MODES) { push(problems, f"{where}.tls.mode must be one of {join(TLS_MODES, ', ')}") }
+    at = auth_type(t)
+    a = t["auth"]
+    if !(at in AUTH_TYPES) {
+      push(problems, f"{where}.auth.type must be one of {join(AUTH_TYPES, ', ')}")
+    } else if at == "env" && blank(a["var"]) {
+      push(problems, f"{where}.auth.var is required for auth type env")
+    } else if at == "secret" && blank(a["secret_id"]) {
+      push(problems, f"{where}.auth.secret_id is required for auth type secret")
+    } else if at == "aws_sigv4" && !(ty in ["elasticsearch", "opensearch"]) {
+      push(problems, f"{where}.auth.type aws_sigv4 is only for opensearch / elasticsearch targets (Amazon OpenSearch Service)")
+    } else if at == "aws_sigv4" && tls_mode(t) == "disable" {
+      push(problems, f"{where}.tls.mode cannot be disable with aws_sigv4 (AWS only takes HTTPS)")
+    } else if at == "iam_rds" {
+      if blank(t["host"]) { push(problems, f"{where}.host (the real database endpoint) is required for iam_rds") }
+      if mode != "require" { push(problems, f"{where}.tls.mode must be require for iam_rds (the token is sent as a password)") }
+    }
+    if DRIVERS[ty]["needs_user"] && blank(t["user"]) && at != "secret" {
+      push(problems, f"{where}.user is required")
+    }
+  }
+  return problems
+}
+
+# Files the config points at that do not exist yet. Only the targets that use them are affected,
+# so these are warnings rather than problems.
+fn config_warnings(cfg) {
+  out = []
+  kubes = section(cfg, "kube")
+  for name in sorted(keys(kubes)) {
+    k = kubes[name]
+    if type(k) == "dict" && !blank(k["kubeconfig"]) && !fileExists(expand_home(k["kubeconfig"])) {
+      push(out, f"kube.{name}.kubeconfig does not exist: {k['kubeconfig']}")
+    }
+  }
+  targets = section(cfg, "targets")
+  for name in sorted(keys(targets)) {
+    t = targets[name]
+    if type(t) == "dict" && type(t["tls"]) == "dict" {
+      ca = t["tls"]["ca_file"]
+      if !blank(ca) && !fileExists(expand_home(ca)) { push(out, f"targets.{name}.tls.ca_file does not exist: {ca}") }
+    }
+  }
+  return out
+}
+
+# Where a client connects: the local tunnel port when the target goes through kube, else the host.
+fn target_endpoint(target) {
+  via = target["via"]
+  if type(via) == "dict" {
+    port = target["local_port"]
+    if port == null { port = via["remote_port"] }
+    return {"host": "127.0.0.1", "port": port, "tunnel": true}
+  }
+  port = target["port"]
+  if port == null && target["type"] == "clickhouse" && tls_mode(target) == "require" { port = 8443 }
+  if port == null { port = DRIVERS[target["type"]]["port"] }
+  return {"host": target["host"], "port": port, "tunnel": false}
+}

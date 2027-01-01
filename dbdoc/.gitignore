@@ -1,0 +1,6 @@
+# Personal settings and anything a config could point at
+dbdoc.json
+*.local.json
+*.pem
+*.log
+.dbdoc/

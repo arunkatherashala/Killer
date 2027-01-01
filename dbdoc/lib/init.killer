@@ -1,0 +1,548 @@
+# dbdoc init: build or extend the config from what this machine already knows.
+#
+# Without --scan it only reads local files and tools: AWS profiles from ~/.aws/config and kube
+# contexts from kubectl. With --scan it also asks AWS (RDS / Aurora, DocumentDB, DynamoDB,
+# OpenSearch) and the kube clusters (database-looking services) what exists, and proposes a target
+# for each. Existing entries are never changed: only new ones are added, and the old file is kept
+# as a .bak copy.
+
+import "drivers.killer"
+
+INIT_SLUG_OK = "abcdefghijklmnopqrstuvwxyz0123456789"
+# Kube service port -> target type, and the first local port dbdoc picks for that type.
+INIT_PORT_TYPES = {"5432": "postgres", "3306": "mysql", "6379": "redis", "27017": "mongodb", "9200": "elasticsearch"}
+INIT_LOCAL_BASE = {"postgres": 15432, "mysql": 13306, "redis": 16379, "mongodb": 27018, "elasticsearch": 19200, "opensearch": 19200}
+INIT_SKIP_NS = ["kube-system", "kube-public", "kube-node-lease", "cert-manager", "monitoring", "istio-system", "ingress-nginx", "amazon-cloudwatch"]
+INIT_RDS_CA = "~/.dbdoc/certs/global-bundle.pem"
+INIT_RDS_CA_URL = "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem"
+INIT_RDS_ENGINES = {"postgres": "postgres", "aurora-postgresql": "postgres", "mysql": "mysql", "mariadb": "mysql", "aurora-mysql": "mysql", "aurora": "mysql", "docdb": "mongodb"}
+
+fn init_slug(s) {
+  out = ""
+  dash = false
+  for c in lower(str(s)) {
+    if index_of(INIT_SLUG_OK, c) >= 0 {
+      out = out + c
+      dash = false
+    } else if !dash && out != "" {
+      out = out + "-"
+      dash = true
+    }
+  }
+  while ends_with(out, "-") { out = slice(out, 0, len(out) - 1) }
+  if out == "" { out = "target" }
+  return out
+}
+
+fn init_is_prod(s) {
+  l = lower(str(s))
+  return index_of(l, "prod") >= 0 || index_of(l, "prd") >= 0
+}
+
+# ---- local discovery -------------------------------------------------------------------------------
+
+# AWS profiles from the text of ~/.aws/config: [{name, region, sso, account}].
+fn init_parse_aws_config(text) {
+  out = []
+  cur = null
+  for raw in split(replace(str(text), "\r\n", "\n"), "\n") {
+    line = trim(raw)
+    if starts_with(line, "[") && ends_with(line, "]") {
+      sect = trim(slice(line, 1, len(line) - 1))
+      cur = null
+      if sect == "default" { cur = {"name": "default", "region": null, "sso": false, "account": null} }
+      if starts_with(sect, "profile ") { cur = {"name": trim(slice(sect, 8, len(sect))), "region": null, "sso": false, "account": null} }
+      if cur != null { push(out, cur) }
+    } else if cur != null && index_of(line, "=") > 0 && !starts_with(line, "#") && !starts_with(line, ";") {
+      eq = index_of(line, "=")
+      k = trim(slice(line, 0, eq))
+      v = trim(slice(line, eq + 1, len(line)))
+      if k == "region" { cur["region"] = v }
+      if k == "sso_start_url" || k == "sso_session" { cur["sso"] = true }
+      if k == "sso_account_id" { cur["account"] = v }
+    }
+  }
+  return out
+}
+
+fn init_aws_profiles() {
+  p = env_get("AWS_CONFIG_FILE")
+  if blank(p) { p = pathJoin(pathJoin(home_dir(), ".aws"), "config") }
+  if !fileExists(p) { return [] }
+  return init_parse_aws_config(readFile(p))
+}
+
+fn init_kube_contexts() {
+  if which("kubectl") == null { return {"contexts": [], "current": null} }
+  r = proc_run(["kubectl", "config", "get-contexts", "-o", "name"], {"timeout_ms": 20000})
+  ctxs = []
+  if r["ok"] { for l in split(replace(r["stdout"], "\r\n", "\n"), "\n") { if trim(l) != "" { push(ctxs, trim(l)) } } }
+  cur = proc_run(["kubectl", "config", "current-context"], {"timeout_ms": 20000})
+  c = null
+  if cur["ok"] { c = trim(cur["stdout"]) }
+  return {"contexts": ctxs, "current": c}
+}
+
+# A short, readable kube entry name: "arn:aws:eks:us-east-1:111122223333:cluster/orders" -> "orders".
+fn init_context_short(ctx) {
+  s = str(ctx)
+  i = index_of(s, ":cluster/")
+  if i >= 0 { return init_slug(slice(s, i + 9, len(s))) }
+  if index_of(s, "@") > 0 { s = slice(s, index_of(s, "@") + 1, len(s)) }
+  return init_slug(s)
+}
+
+fn init_context_account(ctx) {
+  parts = split(str(ctx), ":")
+  if len(parts) >= 6 && parts[2] == "eks" { return parts[4] }
+  return null
+}
+
+fn init_context_region(ctx) {
+  parts = split(str(ctx), ":")
+  if len(parts) >= 6 && parts[2] == "eks" { return parts[3] }
+  return null
+}
+
+# The profile that logs in to the AWS account of an EKS context (needed for `aws eks get-token`).
+fn init_profile_for_account(profiles, account) {
+  if blank(account) { return null }
+  hit = null
+  for p in profiles { if hit == null && p["account"] == account { hit = p["name"] } }
+  return hit
+}
+
+# ---- AWS scan ---------------------------------------------------------------------------------------
+
+fn init_rds_auth(item) {
+  s = item["MasterUserSecret"]
+  if type(s) == "dict" && !blank(s["SecretArn"]) { return {"auth": {"type": "secret", "secret_id": s["SecretArn"]}, "user": null} }
+  if item["IAMDatabaseAuthenticationEnabled"] == true { return {"auth": {"type": "iam_rds"}, "user": "CHANGE_ME"} }
+  return {"auth": {"type": "env", "var": "CHANGE_ME_PASSWORD_VAR"}, "user": item["MasterUsername"]}
+}
+
+# Targets for RDS / Aurora / DocumentDB from describe-db-clusters and describe-db-instances.
+# Cluster members are skipped: the cluster reader endpoint covers them (read-only queries belong on a reader).
+fn init_rds_targets(profile, region, clusters, instances) {
+  out = []
+  for c in clusters {
+    ty = INIT_RDS_ENGINES[c["Engine"]]
+    if ty != null {
+      host = c["ReaderEndpoint"]
+      if blank(host) { host = c["Endpoint"] }
+      a = init_rds_auth(c)
+      t = {"type": ty, "host": host, "port": c["Port"], "aws_profile": profile, "aws_region": region, "auth": a["auth"], "tls": {"mode": "require", "ca_file": INIT_RDS_CA}}
+      # Reads go to the reader; a target switched to "access": "write" uses the writer endpoint.
+      if !blank(c["Endpoint"]) && c["Endpoint"] != host { t["writer_host"] = c["Endpoint"] }
+      if !blank(a["user"]) { t["user"] = a["user"] }
+      if !blank(c["DatabaseName"]) { t["database"] = c["DatabaseName"] }
+      if init_is_prod(c["DBClusterIdentifier"]) || init_is_prod(profile) { t["prod"] = true }
+      push(out, {"name": init_slug(c["DBClusterIdentifier"]), "target": t, "source": "aws " + profile + ": " + str(c["Engine"]) + " cluster"})
+    }
+  }
+  for d in instances {
+    ty = INIT_RDS_ENGINES[d["Engine"]]
+    if ty != null && blank(d["DBClusterIdentifier"]) && type(d["Endpoint"]) == "dict" {
+      a = init_rds_auth(d)
+      t = {"type": ty, "host": d["Endpoint"]["Address"], "port": d["Endpoint"]["Port"], "aws_profile": profile, "aws_region": region, "auth": a["auth"], "tls": {"mode": "require", "ca_file": INIT_RDS_CA}}
+      if !blank(a["user"]) { t["user"] = a["user"] }
+      if !blank(d["DBName"]) { t["database"] = d["DBName"] }
+      if init_is_prod(d["DBInstanceIdentifier"]) || init_is_prod(profile) { t["prod"] = true }
+      push(out, {"name": init_slug(d["DBInstanceIdentifier"]), "target": t, "source": "aws " + profile + ": " + str(d["Engine"]) + " instance"})
+    }
+  }
+  return out
+}
+
+fn init_search_targets(profile, region, domains) {
+  out = []
+  for d in domains {
+    host = d["Endpoint"]
+    if blank(host) && type(d["Endpoints"]) == "dict" { host = d["Endpoints"]["vpc"] }
+    if !blank(host) {
+      ty = "opensearch"
+      if starts_with(str(d["EngineVersion"]), "Elasticsearch") { ty = "elasticsearch" }
+      t = {"type": ty, "host": host, "port": 443, "aws_profile": profile, "aws_region": region, "auth": {"type": "aws_sigv4"}, "tls": {"mode": "require"}}
+      if init_is_prod(d["DomainName"]) || init_is_prod(profile) { t["prod"] = true }
+      push(out, {"name": init_slug(d["DomainName"]), "target": t, "source": "aws " + profile + ": OpenSearch domain"})
+    }
+  }
+  return out
+}
+
+fn init_try(warnings, label, f) {
+  try { return f() } catch e {
+    push(warnings, label + ": " + str(e))
+    return null
+  }
+}
+
+fn init_scan_aws(profile, region, warnings) {
+  item = {"aws_profile": profile, "aws_region": region}
+  cfg = {}
+  found = []
+  who = init_try(warnings, f"aws {profile}", fn() { return aws_identity(cfg, item) })
+  if who == null { return found }
+  cl = init_try(warnings, f"aws {profile} rds clusters", fn() { return aws_run(cfg, item, ["rds", "describe-db-clusters"], 60000) })
+  ins = init_try(warnings, f"aws {profile} rds instances", fn() { return aws_run(cfg, item, ["rds", "describe-db-instances"], 60000) })
+  clusters = []
+  instances = []
+  if cl != null { clusters = cl["DBClusters"] }
+  if ins != null { instances = ins["DBInstances"] }
+  for x in init_rds_targets(profile, region, clusters, instances) { push(found, x) }
+  dt = init_try(warnings, f"aws {profile} dynamodb", fn() { return aws_run(cfg, item, ["dynamodb", "list-tables", "--max-items", "1000"], 60000) })
+  if dt != null && type(dt["TableNames"]) == "array" && len(dt["TableNames"]) > 0 {
+    t = {"type": "dynamodb", "aws_profile": profile, "aws_region": region}
+    if init_is_prod(profile) { t["prod"] = true }
+    push(found, {"name": init_slug(profile + "-dynamo"), "target": t, "source": f"aws {profile}: {len(dt['TableNames'])} DynamoDB tables"})
+  }
+  dn = init_try(warnings, f"aws {profile} opensearch", fn() { return aws_run(cfg, item, ["opensearch", "list-domain-names"], 60000) })
+  if dn != null && type(dn["DomainNames"]) == "array" && len(dn["DomainNames"]) > 0 {
+    names = []
+    for d in dn["DomainNames"] { push(names, d["DomainName"]) }
+    dd = init_try(warnings, f"aws {profile} opensearch describe", fn() { return aws_run(cfg, item, ["opensearch", "describe-domains", "--domain-names"] + slice(names, 0, 5), 60000) })
+    if dd != null { for x in init_search_targets(profile, region, dd["DomainStatusList"]) { push(found, x) } }
+  }
+  return found
+}
+
+# ---- kube scan --------------------------------------------------------------------------------------
+
+fn init_svc_type(name, port) {
+  ty = INIT_PORT_TYPES[str(port)]
+  n = lower(str(name))
+  if ty == "elasticsearch" && index_of(n, "opensearch") >= 0 { ty = "opensearch" }
+  if ty == null {
+    if index_of(n, "postgres") >= 0 || index_of(n, "pgbouncer") >= 0 { ty = "postgres" }
+    if index_of(n, "mysql") >= 0 || index_of(n, "mariadb") >= 0 { ty = "mysql" }
+    if index_of(n, "redis") >= 0 || index_of(n, "valkey") >= 0 { ty = "redis" }
+    if index_of(n, "mongo") >= 0 { ty = "mongodb" }
+    if index_of(n, "opensearch") >= 0 { ty = "opensearch" }
+    if index_of(n, "elastic") >= 0 { ty = "elasticsearch" }
+  }
+  return ty
+}
+
+# Database-looking services from `kubectl get svc -A -o json`: [{kube_name, kube, name, target, source}].
+fn init_kube_targets(ctx, short, svc_list, aws_profile) {
+  out = []
+  for s in svc_list["items"] {
+    ns = s["metadata"]["namespace"]
+    name = s["metadata"]["name"]
+    ports = s["spec"]["ports"]
+    if !(ns in INIT_SKIP_NS) && type(ports) == "array" {
+      hit = null
+      for p in ports {
+        if hit == null {
+          ty = init_svc_type(name, p["port"])
+          if ty != null && (INIT_PORT_TYPES[str(p["port"])] != null || len(ports) == 1) { hit = {"type": ty, "port": p["port"]} }
+        }
+      }
+      if hit != null {
+        kname = short + "-" + init_slug(ns)
+        kube = {"context": ctx, "namespace": ns}
+        if !blank(aws_profile) { kube["aws_profile"] = aws_profile }
+        t = {"type": hit["type"], "via": {"kube": kname, "resource": "svc/" + name, "remote_port": hit["port"]}}
+        if DRIVERS[hit["type"]]["needs_user"] {
+          t["user"] = "CHANGE_ME"
+          t["auth"] = {"type": "env", "var": "CHANGE_ME_PASSWORD_VAR"}
+        }
+        if hit["type"] == "redis" || hit["type"] == "elasticsearch" || hit["type"] == "opensearch" { t["tls"] = {"mode": "prefer"} }
+        if init_is_prod(ctx) || init_is_prod(ns) { t["prod"] = true }
+        push(out, {"kube_name": kname, "kube": kube, "name": init_slug(name + "-" + ns), "target": t, "source": "kube " + short + ": svc/" + name + " in " + ns})
+      }
+    }
+  }
+  return out
+}
+
+fn init_scan_kube(ctx, aws_profile, warnings) {
+  env = {}
+  if !blank(aws_profile) { env["AWS_PROFILE"] = aws_profile }
+  r = proc_run(["kubectl", "get", "svc", "-A", "-o", "json", "--context", ctx, "--request-timeout=30s"], {"timeout_ms": 60000, "env": env})
+  if !r["ok"] {
+    push(warnings, "kube " + ctx + ": " + first_line(r["stderr"]))
+    return []
+  }
+  return init_kube_targets(ctx, init_context_short(ctx), json_parse(r["stdout"]), aws_profile)
+}
+
+# ---- merge --------------------------------------------------------------------------------------------
+
+fn init_signature(cfg, t) {
+  via = t["via"]
+  if type(via) == "dict" {
+    k = section(cfg, "kube")[via["kube"]]
+    ctx = ""
+    ns = ""
+    if type(k) == "dict" {
+      ctx = str(k["context"])
+      ns = str(k["namespace"])
+    }
+    return t["type"] + "|kube|" + ctx + "|" + ns + "|" + str(via["resource"]) + "|" + str(via["remote_port"])
+  }
+  if t["type"] == "dynamodb" { return "dynamodb|" + str(t["aws_profile"]) + "|" + str(t["aws_region"]) }
+  return str(t["type"]) + "|" + lower(str(t["host"])) + "|" + str(t["port"])
+}
+
+fn init_used_ports(cfg) {
+  used = {}
+  for n in keys(section(cfg, "targets")) {
+    t = cfg["targets"][n]
+    if type(t) == "dict" && t["local_port"] != null { used[str(t["local_port"])] = true }
+  }
+  return used
+}
+
+# Adds what is new. Returns {config, added: [{name, type, where, source}], skipped: [...]}.
+fn init_merge(existing, aws_default, kubes, found) {
+  cfg = json_parse(json_stringify(existing))
+  if type(cfg["targets"]) != "dict" { cfg["targets"] = {} }
+  if type(cfg["kube"]) != "dict" { cfg["kube"] = {} }
+  if type(cfg["aws"]) != "dict" { cfg["aws"] = {} }
+  for k in keys(aws_default) { if blank(cfg["aws"][k]) && !blank(aws_default[k]) { cfg["aws"][k] = aws_default[k] } }
+  known_ctx = {}
+  for n in keys(cfg["kube"]) {
+    k = cfg["kube"][n]
+    if type(k) == "dict" { known_ctx[str(k["context"]) + "|" + str(k["namespace"])] = n }
+  }
+  added_kube = []
+  for n in sorted(keys(kubes)) {
+    k = kubes[n]
+    sig = str(k["context"]) + "|" + str(k["namespace"])
+    if known_ctx[sig] == null && cfg["kube"][n] == null {
+      cfg["kube"][n] = json_parse(json_stringify(k))
+      known_ctx[sig] = n
+      push(added_kube, n)
+    }
+  }
+  sigs = {}
+  for n in keys(cfg["targets"]) {
+    t = cfg["targets"][n]
+    if type(t) == "dict" { sigs[init_signature(cfg, t)] = n }
+  }
+  used = init_used_ports(cfg)
+  added = []
+  skipped = []
+  for f in found {
+    t = json_parse(json_stringify(f["target"]))
+    if type(t["via"]) == "dict" {
+      # point at the kube entry that already covers this context and namespace, if any
+      sig = str(f["kube"]["context"]) + "|" + str(f["kube"]["namespace"])
+      if known_ctx[sig] == null {
+        cfg["kube"][f["kube_name"]] = json_parse(json_stringify(f["kube"]))
+        known_ctx[sig] = f["kube_name"]
+        push(added_kube, f["kube_name"])
+      }
+      t["via"]["kube"] = known_ctx[sig]
+    }
+    s = init_signature(cfg, t)
+    if sigs[s] != null {
+      push(skipped, {"name": sigs[s], "source": f["source"]})
+    } else {
+      name = f["name"]
+      i = 2
+      while cfg["targets"][name] != null {
+        name = f["name"] + "-" + str(i)
+        i = i + 1
+      }
+      if type(t["via"]) == "dict" {
+        p = INIT_LOCAL_BASE[t["type"]]
+        if p == null { p = 15000 }
+        while used[str(p)] != null { p = p + 1 }
+        used[str(p)] = true
+        t["local_port"] = p
+      }
+      cfg["targets"][name] = t
+      sigs[s] = name
+      where = t["host"]
+      if type(t["via"]) == "dict" { where = t["via"]["resource"] + " via kube " + t["via"]["kube"] }
+      if t["type"] == "dynamodb" { where = "profile " + str(t["aws_profile"]) }
+      push(added, {"name": name, "type": t["type"], "where": where, "source": f["source"], "todo": t["user"] == "CHANGE_ME" || auth_type(t) == "env" && t["auth"]["var"] == "CHANGE_ME_PASSWORD_VAR"})
+    }
+  }
+  return {"config": cfg, "added": added, "added_kube": added_kube, "skipped": skipped}
+}
+
+# ---- command ------------------------------------------------------------------------------------------
+
+fn init_config_path(flag_path) {
+  if !blank(flag_path) { return flag_path }
+  e = env_get("DBDOC_CONFIG")
+  if !blank(e) { return e }
+  for c in config_candidates(null) { if fileExists(c) { return c } }
+  return pathJoin(dbdoc_dir(), "config.json")
+}
+
+fn init_dir(path) {
+  cut = -1
+  i = 0
+  for c in str(path) {
+    if c == "/" || c == "\\" { cut = i }
+    i = i + 1
+  }
+  if cut <= 0 { return "" }
+  return slice(path, 0, cut)
+}
+
+fn init_list(v) {
+  out = []
+  if blank(v) { return out }
+  for x in split(v, ",") { if trim(x) != "" { push(out, trim(x)) } }
+  return out
+}
+
+# Everything `dbdoc init` finds, without writing anything. `say` prints progress (CLI) or not (UI).
+fn init_plan(opts, say) {
+  path = init_config_path(opts["config"])
+  existing = {}
+  if fileExists(path) { existing = read_json_file(path) }
+  warnings = []
+  profiles = init_aws_profiles()
+  pnames = []
+  for p in profiles { push(pnames, p["name"]) }
+  if say {
+    println(f"config: {path}" + (fileExists(path) ? " (existing; only new entries are added)" : " (new)"))
+    println(f"AWS profiles: {len(profiles)}" + (len(pnames) > 0 ? " (" + join(slice(pnames, 0, 12), ", ") + (len(pnames) > 12 ? ", ..." : "") + ")" : " - none in ~/.aws/config"))
+  }
+
+  aws_default = {}
+  dflt = null
+  for p in profiles { if p["name"] == "default" { dflt = p } }
+  if dflt == null && len(profiles) > 0 { dflt = profiles[0] }
+  if dflt != null {
+    if dflt["name"] != "default" { aws_default["profile"] = dflt["name"] }
+    if !blank(dflt["region"]) { aws_default["region"] = dflt["region"] }
+  }
+
+  kc = init_kube_contexts()
+  if say { println(f"kube contexts: {len(kc['contexts'])}" + (kc["current"] != null ? " (current " + kc["current"] + ")" : "")) }
+  kubes = {}
+  for ctx in kc["contexts"] {
+    k = {"context": ctx}
+    ap = init_profile_for_account(profiles, init_context_account(ctx))
+    if ap != null { k["aws_profile"] = ap }
+    if init_context_region(ctx) != null { k["aws_region"] = init_context_region(ctx) }
+    kubes[init_context_short(ctx)] = k
+  }
+
+  found = []
+  scanned = {"profiles": [], "contexts": []}
+  if opts["scan"] {
+    scan_profiles = init_list(opts["profile"])
+    if len(scan_profiles) == 0 {
+      if !blank(section(existing, "aws")["profile"]) { push(scan_profiles, existing["aws"]["profile"]) } else if dflt != null { push(scan_profiles, dflt["name"]) }
+    }
+    for pn in scan_profiles {
+      region = null
+      for p in profiles { if p["name"] == pn { region = p["region"] } }
+      if blank(region) { region = aws_default["region"] }
+      if say { println(f"scanning AWS profile {pn} ({region}) ...") }
+      push(scanned["profiles"], pn)
+      for x in init_scan_aws(pn, region, warnings) { push(found, x) }
+    }
+    scan_ctx = init_list(opts["context"])
+    if len(scan_ctx) == 0 && opts["context"] == null && kc["current"] != null { push(scan_ctx, kc["current"]) }
+    for ctx in scan_ctx {
+      if say { println(f"scanning kube context {ctx} ...") }
+      push(scanned["contexts"], ctx)
+      ap = init_profile_for_account(profiles, init_context_account(ctx))
+      for x in init_scan_kube(ctx, ap, warnings) { push(found, x) }
+    }
+  }
+
+  m = init_merge(existing, aws_default, kubes, found)
+  return {"path": path, "existing": existing, "profiles": profiles, "kube": kc, "scanned": scanned,
+    "merge": m, "warnings": warnings, "changed": json_pretty(m["config"]) != json_pretty(existing)}
+}
+
+# Keep only the chosen new targets (null = all). Existing targets are untouched; new kube entries
+# are kept even when unused, since they only name a context.
+fn init_pick(existing, merged, chosen) {
+  cfg = json_parse(json_stringify(merged))
+  if chosen == null { return cfg }
+  keep = {}
+  for n in chosen { keep[n] = true }
+  old = section(existing, "targets")
+  for n in keys(cfg["targets"]) {
+    if old[n] == null && keep[n] == null { cfg["targets"] = init_without(cfg["targets"], n) }
+  }
+  return cfg
+}
+
+fn init_without(d, key) {
+  out = {}
+  for k in keys(d) { if k != key { out[k] = d[k] } }
+  return out
+}
+
+# Write the config, keeping the previous version as <path>.bak.
+fn init_write(path, cfg) {
+  had = fileExists(path)
+  if had { writeFile(path + ".bak", readFile(path)) }
+  dir = init_dir(path)
+  if !blank(dir) { mkdir(dir) }
+  writeFile(path, json_pretty(cfg) + "\n")
+  return {"path": path, "backup": had ? path + ".bak" : null, "ca": init_fetch_rds_ca(cfg)}
+}
+
+# AWS RDS / DocumentDB certificates are signed by Amazon's own CA; fetch its public bundle once
+# when a target points at it. Returns a message, or null when nothing was needed.
+fn init_fetch_rds_ca(cfg) {
+  needed = false
+  for n in keys(section(cfg, "targets")) {
+    t = cfg["targets"][n]
+    if type(t) == "dict" && type(t["tls"]) == "dict" && t["tls"]["ca_file"] == INIT_RDS_CA { needed = true }
+  }
+  file = expand_home(INIT_RDS_CA)
+  if !needed || fileExists(file) { return null }
+  try {
+    resp = http_request({"method": "GET", "url": INIT_RDS_CA_URL, "timeout": 30})
+    body = str(resp["body"])
+    if int(resp["status"]) != 200 || index_of(body, "BEGIN CERTIFICATE") < 0 { throw f"HTTP {resp['status']}" }
+    mkdir(init_dir(file))
+    writeFile(file, body)
+    return "downloaded the AWS RDS CA bundle to " + file
+  } catch e {
+    return f"could not download the AWS RDS CA bundle ({e}); save {INIT_RDS_CA_URL} as {file}"
+  }
+}
+
+fn run_init(opts) {
+  plan = init_plan(opts, true)
+  m = plan["merge"]
+  path = plan["path"]
+  println("")
+  if len(m["added_kube"]) > 0 { println("new kube entries: " + join(m["added_kube"], ", ")) }
+  if len(m["added"]) > 0 {
+    rows = []
+    for a in m["added"] { push(rows, {"target": a["name"], "type": a["type"], "where": a["where"], "found": a["source"], "edit": a["todo"] ? "set user / auth" : ""}) }
+    println(format_result(["target", "type", "where", "found", "edit"], rows, "table"))
+  } else if opts["scan"] {
+    println("no new targets found")
+  }
+  for s in m["skipped"] { println(f"already configured: {s['name']} ({s['source']})") }
+  for w in plan["warnings"] { println("warning: " + w) }
+
+  if opts["dry_run"] {
+    println("")
+    println(json_pretty(m["config"]))
+    println("(dry run: nothing written)")
+    return 0
+  }
+  if !plan["changed"] {
+    println("nothing new to write")
+    return 0
+  }
+  w = init_write(path, m["config"])
+  println("")
+  println("wrote " + path + (w["backup"] != null ? " (previous version in " + w["backup"] + ")" : ""))
+  if w["ca"] != null { println(w["ca"]) }
+  if len(section(m["config"], "targets")) == 0 {
+    println("next: add a target (see examples/dbdoc.example.json), or run `dbdoc init --scan` after `aws sso login`")
+  } else {
+    if len(m["added"]) > 0 { println("next: fill in the CHANGE_ME values, then run `dbdoc doctor`") } else { println("next: run `dbdoc doctor`") }
+  }
+  if !opts["scan"] { println("tip: `dbdoc init --scan [--profile a,b] [--context c]` also finds databases in AWS and kube") }
+  return 0
+}

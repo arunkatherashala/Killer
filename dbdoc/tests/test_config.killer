@@ -1,0 +1,94 @@
+import "../lib/config.killer"
+
+fn tmp_dir() {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  d = pathJoin(base, "dbdoc-test-config")
+  mkdir(d)
+  return d
+}
+
+fn good_config() {
+  return {
+    "aws": {"region": "us-east-1", "profile": "team"},
+    "kube": {"dev": {"namespace": "db"}},
+    "targets": {
+      "pg": {"type": "postgres", "host": "db.example.test", "via": {"kube": "dev", "resource": "svc/pg", "remote_port": 5432}, "local_port": 15432, "database": "app", "user": "ro", "tls": {"mode": "require"}},
+      "lake": {"type": "athena", "workgroup": "primary"}
+    }
+  }
+}
+
+test "a complete config has no problems" {
+  assert_eq(validate_config(good_config()), [])
+}
+
+test "validation names each broken field" {
+  cfg = good_config()
+  cfg["targets"]["pg"]["via"]["kube"] = "missing"
+  cfg["targets"]["pg"]["tls"]["mode"] = "maybe"
+  cfg["targets"]["lake"] = {"type": "athena", "output": "http://x"}
+  cfg["targets"]["bad"] = {"type": "oracle"}
+  cfg["targets"]["iam"] = {"type": "postgres", "host": "h", "user": "u", "auth": {"type": "iam_rds"}, "tls": {"mode": "prefer"}}
+  text = join(validate_config(cfg), "\n")
+  assert_contains(text, "targets.pg.via.kube 'missing' is not defined")
+  assert_contains(text, "targets.pg.tls.mode must be one of")
+  assert_contains(text, "targets.lake.output must start with s3://")
+  assert_contains(text, "targets.bad.type must be one of")
+  assert_contains(text, "targets.iam.tls.mode must be require for iam_rds")
+}
+
+test "missing referenced files are warnings, not problems" {
+  cfg = good_config()
+  cfg["targets"]["pg"]["tls"]["ca_file"] = "/no/such/ca.pem"
+  assert_eq(validate_config(cfg), [])
+  assert_contains(join(config_warnings(cfg), "\n"), "targets.pg.tls.ca_file does not exist")
+}
+
+test "the local file is merged over the main file" {
+  d = tmp_dir()
+  main = pathJoin(d, "team.json")
+  writeFile(main, json_stringify(good_config()))
+  writeFile(pathJoin(d, "team.local.json"), json_stringify({"aws": {"profile": "me"}, "targets": {"pg": {"local_port": 25432}}}))
+  loaded = load_config(main)
+  cfg = loaded["config"]
+  assert_eq(cfg["aws"]["profile"], "me")
+  assert_eq(cfg["aws"]["region"], "us-east-1")
+  assert_eq(cfg["targets"]["pg"]["local_port"], 25432)
+  assert_eq(cfg["targets"]["pg"]["database"], "app")
+  assert_eq(loaded["local"], pathJoin(d, "team.local.json"))
+}
+
+test "an explicit config that does not exist is an error" {
+  assert_throws(fn() {
+    load_config("/no/such/dbdoc.json")
+  }, "config file not found")
+}
+
+test "invalid JSON is reported with the file name" {
+  p = pathJoin(tmp_dir(), "broken.json")
+  writeFile(p, "{ nope")
+  assert_throws(fn() {
+    load_config(p)
+  }, "broken.json is not valid JSON")
+}
+
+test "tunnelled targets connect to localhost on the local port" {
+  t = good_config()["targets"]["pg"]
+  assert_eq(target_endpoint(t), {"host": "127.0.0.1", "port": 15432, "tunnel": true})
+  assert_eq(target_endpoint({"type": "mongodb", "host": "m"}), {"host": "m", "port": 27017, "tunnel": false})
+}
+
+test "aws and kube flags come from the item, then the aws section" {
+  cfg = good_config()
+  assert_eq(aws_flags(cfg, {"aws_profile": "other"}), ["--profile", "other", "--region", "us-east-1"])
+  assert_eq(aws_flags(cfg, null), ["--profile", "team", "--region", "us-east-1"])
+  assert_eq(kube_flags({"context": "c", "namespace": "n"}), ["--context", "c", "-n", "n"])
+  assert_eq(kube_env(cfg, {}), {"AWS_PROFILE": "team", "AWS_REGION": "us-east-1"})
+}
+
+test "unknown targets list the known ones" {
+  assert_throws(fn() {
+    get_target(good_config(), "nope")
+  }, "Known targets: lake, pg")
+}

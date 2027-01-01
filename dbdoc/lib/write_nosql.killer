@@ -1,0 +1,985 @@
+# Writes for the NoSQL and search databases (see write.killer for the contract).
+#
+# None of these can be rolled back, so a dry run (commit false) never sends anything that changes data:
+# where it is cheap and safe it counts what would be affected (a count, EXISTS, a GET or a key SELECT)
+# and says it is an estimate; otherwise it says it cannot preview. With commit the change runs and the
+# affected count comes from the server's reply.
+
+# ---- shared ---------------------------------------------------------------------------------------
+
+fn wnosql_result(rows, max_rows, affected, committed, previewed, estimate, note) {
+  r = mongo_result(rows, max_rows)
+  r["affected"] = affected
+  r["committed"] = committed
+  r["previewed"] = previewed
+  r["estimate"] = estimate
+  r["note"] = note
+  return r
+}
+
+fn wnosql_estimate(rows, max_rows, n, what) {
+  return wnosql_result(rows, max_rows, n, false, true, true, f"estimate: {n} {what}; nothing was changed")
+}
+
+fn wnosql_no_preview(rows, max_rows) {
+  return wnosql_result(rows, max_rows, null, false, false, false, "cannot preview; nothing was run")
+}
+
+fn wnosql_int(v) {
+  if v == null { return 0 }
+  return int(v)
+}
+
+# ---- MongoDB / DocumentDB --------------------------------------------------------------------------
+#
+#   db.orders.insertOne({...})        insertMany([...])          updateOne(filter, update, opts)
+#   updateMany(filter, update)        replaceOne(filter, doc)    deleteOne(filter)   deleteMany(filter)
+#   findOneAndUpdate / findOneAndReplace / findOneAndDelete      bulkWrite([{insertOne: {document}}, ...])
+#   createIndex(keys, opts)  createIndexes([keys...])  dropIndex(name)  dropIndexes()  drop()
+#   renameCollection(newName[, dropTarget])   db.createCollection(name)   db.dropDatabase()
+
+WMG_METHODS = ["insertOne", "insertMany", "updateOne", "updateMany", "replaceOne", "deleteOne", "deleteMany",
+  "findOneAndUpdate", "findOneAndReplace", "findOneAndDelete", "bulkWrite", "createIndex", "createIndexes",
+  "dropIndex", "dropIndexes", "drop", "renameCollection"]
+
+fn wmg_use(text, default_db) {
+  db = default_db
+  t = trim(mongo_strip_comments(str(text)))
+  while ends_with(t, ";") { t = trim(slice(t, 0, len(t) - 1)) }
+  if starts_with(lower(t), "use ") {
+    cut = len(t)
+    for sep in [";", "\n"] {
+      p = index_of(t, sep)
+      if p > 0 && p < cut { cut = p }
+    }
+    db = trim(slice(t, 4, cut))
+    t = trim(slice(t, cut, len(t)))
+    while starts_with(t, ";") { t = trim(slice(t, 1, len(t))) }
+  }
+  if t == "" { throw "write a change, e.g. db.orders.updateOne({_id: 1}, {$set: {status: \"done\"}})" }
+  if blank(db) { throw "no database: set `database` on the target or start with `use <db>;`" }
+  return {"db": db, "text": t}
+}
+
+fn wmg_step(db, coll, label, cmd, value, opts, kind) {
+  return {"db": db, "coll": coll, "label": label, "cmd": cmd, "value": value, "opts": opts, "kind": kind,
+    "filter": null, "cap": null, "inserts": null, "upsert": false}
+}
+
+fn wmg_has_operator(d) {
+  for k in keys(d) { if starts_with(k, "$") { return true } }
+  return false
+}
+
+fn wmg_filter(method, v) {
+  if v == null { throw method + " needs a filter document; use {} to match every document" }
+  if type(v) != "dict" { throw method + ": the filter must be a document like {status: \"open\"}" }
+  return v
+}
+
+fn wmg_check_update(method, u) {
+  if type(u) == "array" {
+    if len(u) == 0 { throw method + ": the update pipeline is empty" }
+    return null
+  }
+  if type(u) != "dict" || len(keys(u)) == 0 { throw method + " needs an update document such as {$set: {status: \"done\"}}" }
+  for k in keys(u) {
+    if !starts_with(k, "$") { throw method + " needs update operators such as {$set: {...}}; to replace a whole document use replaceOne" }
+  }
+  return null
+}
+
+fn wmg_check_replacement(method, d) {
+  if type(d) != "dict" { throw method + " needs a replacement document" }
+  if wmg_has_operator(d) { throw method + " takes a whole document without $ operators; use updateOne / findOneAndUpdate for $set" }
+  return null
+}
+
+fn wmg_pick(src, names) {
+  o = {}
+  if type(src) != "dict" { return o }
+  for k in names { if src[k] != null { o[k] = src[k] } }
+  return o
+}
+
+fn wmg_index_name(k) {
+  parts = []
+  for f in keys(k) { push(parts, f + "_" + str(k[f])) }
+  return join(parts, "_")
+}
+
+fn wmg_empty(d) {
+  return type(d) == "dict" && len(keys(d)) == 0
+}
+
+# Adds the command(s) for one shell method to plan["steps"] and its risks to plan["danger"].
+fn wmg_add(plan, method, args) {
+  db = plan["db"]
+  coll = plan["coll"]
+  a0 = len(args) > 0 ? args[0] : null
+  a1 = len(args) > 1 ? args[1] : null
+  a2 = len(args) > 2 ? args[2] : null
+  steps = plan["steps"]
+  if method == "insertOne" {
+    if type(a0) != "dict" { throw "insertOne needs a document, e.g. insertOne({name: \"x\"})" }
+    s = wmg_step(db, coll, method, "insert", coll, {"documents": [a0]}, "insert")
+    s["inserts"] = 1
+    push(steps, s)
+    return plan
+  }
+  if method == "insertMany" {
+    if type(a0) != "array" || len(a0) == 0 { throw "insertMany needs a list of documents, e.g. insertMany([{a: 1}, {a: 2}])" }
+    for d in a0 { if type(d) != "dict" { throw "insertMany: every item must be a document" } }
+    o = {"documents": a0}
+    if type(a1) == "dict" && a1["ordered"] != null { o["ordered"] = a1["ordered"] }
+    s = wmg_step(db, coll, method, "insert", coll, o, "insert")
+    s["inserts"] = len(a0)
+    push(steps, s)
+    return plan
+  }
+  if method in ["updateOne", "updateMany", "replaceOne"] {
+    filter = wmg_filter(method, a0)
+    if method == "replaceOne" { wmg_check_replacement(method, a1) } else { wmg_check_update(method, a1) }
+    u = {"q": filter, "u": a1, "multi": method == "updateMany"}
+    for k in keys(wmg_pick(a2, ["upsert", "arrayFilters", "hint", "collation"])) { u[k] = a2[k] }
+    s = wmg_step(db, coll, method, "update", coll, {"updates": [u]}, "update")
+    s["filter"] = filter
+    if method != "updateMany" { s["cap"] = 1 }
+    s["upsert"] = u["upsert"] == true
+    if method == "updateMany" && wmg_empty(filter) { push(plan["danger"], f"updateMany with an empty filter changes every document in {coll}") }
+    push(steps, s)
+    return plan
+  }
+  if method in ["deleteOne", "deleteMany"] {
+    filter = wmg_filter(method, a0)
+    d = {"q": filter, "limit": (method == "deleteOne") ? 1 : 0}
+    for k in keys(wmg_pick(a1, ["hint", "collation"])) { d[k] = a1[k] }
+    s = wmg_step(db, coll, method, "delete", coll, {"deletes": [d]}, "delete")
+    s["filter"] = filter
+    if method == "deleteOne" { s["cap"] = 1 }
+    if method == "deleteMany" && wmg_empty(filter) { push(plan["danger"], f"deleteMany with an empty filter removes every document in {coll}") }
+    push(steps, s)
+    return plan
+  }
+  if method in ["findOneAndUpdate", "findOneAndReplace", "findOneAndDelete"] {
+    filter = wmg_filter(method, a0)
+    o = {"query": filter}
+    opt = a2
+    if method == "findOneAndDelete" {
+      o["remove"] = true
+      opt = a1
+    } else {
+      if method == "findOneAndUpdate" { wmg_check_update(method, a1) } else { wmg_check_replacement(method, a1) }
+      o["update"] = a1
+      if type(opt) == "dict" {
+        if opt["returnNewDocument"] == true || opt["returnDocument"] == "after" { o["new"] = true }
+        if opt["upsert"] == true { o["upsert"] = true }
+        if opt["arrayFilters"] != null { o["arrayFilters"] = opt["arrayFilters"] }
+      }
+    }
+    if type(opt) == "dict" {
+      if opt["sort"] != null { o["sort"] = opt["sort"] }
+      proj = opt["projection"]
+      if proj == null { proj = opt["fields"] }
+      if proj != null { o["fields"] = proj }
+      for k in ["hint", "collation"] { if opt[k] != null { o[k] = opt[k] } }
+    }
+    s = wmg_step(db, coll, method, "findAndModify", coll, o, "fam")
+    s["filter"] = filter
+    s["cap"] = 1
+    s["upsert"] = o["upsert"] == true
+    push(steps, s)
+    return plan
+  }
+  if method == "createIndex" || method == "createIndexes" {
+    specs = method == "createIndex" ? [a0] : a0
+    if type(specs) != "array" || len(specs) == 0 { throw "createIndexes needs a list of index keys, e.g. createIndexes([{status: 1}])" }
+    ixs = []
+    for k in specs {
+      if type(k) != "dict" || len(keys(k)) == 0 { throw method + " needs the index keys, e.g. createIndex({status: 1})" }
+      ix = {"key": k, "name": wmg_index_name(k)}
+      if type(a1) == "dict" { for ok in keys(a1) { ix[ok] = a1[ok] } }
+      push(ixs, ix)
+    }
+    push(steps, wmg_step(db, coll, method, "createIndexes", coll, {"indexes": ixs}, "ddl"))
+    return plan
+  }
+  if method == "dropIndex" || method == "dropIndexes" {
+    ix = a0
+    if method == "dropIndexes" && ix == null { ix = "*" }
+    if type(ix) != "string" && type(ix) != "dict" && type(ix) != "array" { throw method + " needs the index name or its keys, e.g. dropIndex(\"status_1\")" }
+    if ix == "*" {
+      push(plan["danger"], f"dropIndexes removes every index of {coll} except _id")
+    } else {
+      push(plan["danger"], f"{method} removes index {json_stringify(ix)} from {coll}")
+    }
+    push(steps, wmg_step(db, coll, method, "dropIndexes", coll, {"index": ix}, "ddl"))
+    return plan
+  }
+  if method == "drop" {
+    push(plan["danger"], f"drop removes the collection {coll} with all its documents and indexes")
+    push(steps, wmg_step(db, coll, method, "drop", coll, {}, "ddl"))
+    return plan
+  }
+  if method == "renameCollection" {
+    if type(a0) != "string" || a0 == "" { throw "renameCollection needs the new name, e.g. renameCollection(\"orders_old\")" }
+    o = {"to": db + "." + a0}
+    if a1 == true {
+      o["dropTarget"] = true
+      push(plan["danger"], f"renameCollection with dropTarget drops an existing collection {a0}")
+    }
+    push(steps, wmg_step("admin", coll, method, "renameCollection", db + "." + coll, o, "ddl"))
+    return plan
+  }
+  throw method + "() is not supported; dbdoc changes data with " + join(WMG_METHODS, ", ")
+}
+
+fn wmg_db_plan(db, method, args) {
+  plan = {"db": db, "coll": null, "method": method, "steps": [], "danger": []}
+  if method == "dropDatabase" {
+    push(plan["danger"], f"dropDatabase removes the database {db} with every collection in it")
+    push(plan["steps"], wmg_step(db, null, method, "dropDatabase", 1, {}, "ddl"))
+    return plan
+  }
+  if method == "createCollection" {
+    a0 = len(args) > 0 ? args[0] : null
+    if type(a0) != "string" || a0 == "" { throw "createCollection needs a name" }
+    o = {}
+    if len(args) > 1 && type(args[1]) == "dict" { o = args[1] }
+    push(plan["steps"], wmg_step(db, a0, method, "create", a0, o, "ddl"))
+    return plan
+  }
+  throw f"db.{method}() is not supported; change data with db.<collection>.insertOne / updateMany / deleteMany / ..., db.createCollection or db.dropDatabase"
+}
+
+# Parses a shell write into {db, coll, method, steps: [{db, cmd, value, opts, kind, filter, cap, inserts, upsert}], danger}.
+fn wmg_plan(text, default_db) {
+  u = wmg_use(text, default_db)
+  db = u["db"]
+  t = u["text"]
+  if !starts_with(t, "db.") { throw "start with db.<collection>.<method>(...), e.g. db.orders.updateOne({_id: 1}, {$set: {status: \"done\"}})" }
+  segs = mongo_chain(t)
+  if len(segs) < 2 { throw "incomplete command" }
+  first = segs[1]
+  if first["args"] != null && first["name"] != "getCollection" {
+    if len(segs) > 2 { throw f"db.{first['name']}() cannot be chained" }
+    return wmg_db_plan(db, first["name"], mongo_args(first["args"]))
+  }
+  coll = null
+  i = 1
+  if first["name"] == "getCollection" {
+    a = mongo_args(first["args"])
+    if len(a) != 1 || type(a[0]) != "string" { throw "getCollection needs a name" }
+    coll = a[0]
+    i = 2
+  } else {
+    names = []
+    while i < len(segs) && segs[i]["args"] == null {
+      push(names, segs[i]["name"])
+      i = i + 1
+    }
+    coll = join(names, ".")
+  }
+  if i >= len(segs) { throw "call a method on " + coll + ", e.g. db." + coll + ".insertOne({...})" }
+  if i != len(segs) - 1 { throw f"{segs[i]['name']}() cannot be chained" }
+  m = segs[i]
+  plan = {"db": db, "coll": coll, "method": m["name"], "steps": [], "danger": []}
+  args = mongo_args(m["args"])
+  if m["name"] == "bulkWrite" {
+    ops = len(args) > 0 ? args[0] : null
+    if type(ops) != "array" || len(ops) == 0 { throw "bulkWrite needs a list of operations, e.g. bulkWrite([{insertOne: {document: {a: 1}}}])" }
+    for op in ops {
+      if type(op) != "dict" || len(keys(op)) != 1 { throw "each bulkWrite operation is one {name: {...}}, e.g. {deleteOne: {filter: {_id: 1}}}" }
+      k = keys(op)[0]
+      v = op[k]
+      if type(v) != "dict" { throw f"bulkWrite {k} needs a document" }
+      if k == "insertOne" {
+        wmg_add(plan, k, [v["document"]])
+      } else if k == "updateOne" || k == "updateMany" {
+        wmg_add(plan, k, [v["filter"], v["update"], wmg_pick(v, ["upsert", "arrayFilters", "hint", "collation"])])
+      } else if k == "replaceOne" {
+        wmg_add(plan, k, [v["filter"], v["replacement"], wmg_pick(v, ["upsert", "hint", "collation"])])
+      } else if k == "deleteOne" || k == "deleteMany" {
+        wmg_add(plan, k, [v["filter"], wmg_pick(v, ["hint", "collation"])])
+      } else {
+        throw f"bulkWrite: {k} is not an operation (insertOne, updateOne, updateMany, replaceOne, deleteOne, deleteMany)"
+      }
+    }
+    return plan
+  }
+  return wmg_add(plan, m["name"], args)
+}
+
+fn mongo_write_danger(text) {
+  plan = null
+  try { plan = wmg_plan(text, "test") } catch e { return [] }
+  return plan["danger"]
+}
+
+fn wmg_command_doc(step) {
+  d = {}
+  d[step["cmd"]] = step["value"]
+  for k in keys(step["opts"]) { d[k] = step["opts"][k] }
+  return d
+}
+
+fn wmg_count(c, step, timeout_s) {
+  pipe = [{"$match": step["filter"]}]
+  if step["cap"] != null { push(pipe, {"$limit": step["cap"]}) }
+  push(pipe, {"$count": "n"})
+  docs = mongo_cursor(c, step["db"], "aggregate", step["coll"], {"pipeline": pipe, "cursor": {}, "maxTimeMS": timeout_s * 1000}, 1)["docs"]
+  if len(docs) == 0 { return 0 }
+  return wnosql_int(docs[0]["n"])
+}
+
+fn wmg_dry_run(cfg, name, target, plan, max_rows, timeout_s) {
+  steps = plan["steps"]
+  rows = []
+  countable = true
+  need_server = false
+  only_inserts = true
+  for s in steps {
+    push(rows, {"database": s["db"], "command": json_stringify(wmg_command_doc(s))})
+    if s["filter"] != null {
+      need_server = true
+      only_inserts = false
+    } else if s["inserts"] == null {
+      countable = false
+    }
+  }
+  if !countable { return wnosql_no_preview(rows, max_rows) }
+  counts = []
+  upserts = 0
+  if need_server {
+    res = mongo_with(cfg, name, target, fn(c) {
+      out = []
+      ups = 0
+      for s in steps {
+        n = s["inserts"]
+        if s["filter"] != null {
+          n = wmg_count(c, s, timeout_s)
+          if s["upsert"] && n == 0 {
+            n = 1
+            ups = ups + 1
+          }
+        }
+        push(out, n)
+      }
+      return {"counts": out, "upserts": ups}
+    })
+    counts = res["counts"]
+    upserts = res["upserts"]
+  } else {
+    for s in steps { push(counts, s["inserts"]) }
+  }
+  total = 0
+  for i in range(0, len(steps)) {
+    rows[i]["would_affect"] = counts[i]
+    total = total + counts[i]
+  }
+  what = "documents match"
+  if only_inserts { what = "documents would be inserted" }
+  if upserts > 0 { what = "documents match or would be upserted" }
+  return wnosql_estimate(rows, max_rows, total, what)
+}
+
+# One command's reply -> {row, affected, doc}. Write errors inside an ok reply become an error.
+fn wmg_outcome(s, r) {
+  we = r["writeErrors"]
+  if type(we) == "array" && len(we) > 0 {
+    written = wnosql_int(r["n"])
+    throw f"{s['label']}: {we[0]['errmsg']} (code {we[0]['code']}); {written} document(s) were written before the error"
+  }
+  wce = r["writeConcernError"]
+  if type(wce) == "dict" { throw f"{s['label']}: write concern error: {wce['errmsg']}" }
+  row = {"operation": s["label"]}
+  if s["coll"] != null { row["collection"] = s["coll"] }
+  kind = s["kind"]
+  if kind == "insert" {
+    row["inserted"] = wnosql_int(r["n"])
+    return {"row": row, "affected": row["inserted"], "doc": null}
+  }
+  if kind == "update" {
+    up = 0
+    if type(r["upserted"]) == "array" {
+      up = len(r["upserted"])
+      if up > 0 { row["upserted_id"] = r["upserted"][0]["_id"] }
+    }
+    n = wnosql_int(r["n"])
+    row["matched"] = n - up
+    row["modified"] = wnosql_int(r["nModified"])
+    row["upserted"] = up
+    return {"row": row, "affected": n, "doc": null}
+  }
+  if kind == "delete" {
+    row["deleted"] = wnosql_int(r["n"])
+    return {"row": row, "affected": row["deleted"], "doc": null}
+  }
+  if kind == "fam" {
+    le = r["lastErrorObject"]
+    n = 0
+    if type(le) == "dict" {
+      n = wnosql_int(le["n"])
+      if le["updatedExisting"] != null { row["updated_existing"] = le["updatedExisting"] }
+      if le["upserted"] != null { row["upserted_id"] = le["upserted"] }
+    } else if r["value"] != null {
+      n = 1
+    }
+    row["matched"] = n
+    return {"row": row, "affected": n, "doc": r["value"]}
+  }
+  row["reply"] = json_stringify(mongo_clean_reply(r))
+  return {"row": row, "affected": null, "doc": null}
+}
+
+fn wmg_commit(c, plan, max_rows) {
+  steps = plan["steps"]
+  rows = []
+  total = 0
+  known = true
+  doc = null
+  err = null
+  done = 0
+  for s in steps {
+    if err != null { continue }
+    try {
+      r = mongo_command(c, s["db"], s["cmd"], s["value"], json_parse(json_stringify(s["opts"])))
+      o = wmg_outcome(s, r)
+      push(rows, o["row"])
+      if o["affected"] == null { known = false } else { total = total + o["affected"] }
+      if type(o["doc"]) == "dict" { doc = o["doc"] }
+      done = done + 1
+    } catch e { err = e }
+  }
+  if err != null {
+    if done == 0 { throw err }
+    throw f"operation {done + 1} of {len(steps)} failed and the {done} before it were committed: {err}"
+  }
+  affected = known ? total : null
+  if len(steps) == 1 && doc != null {
+    when = "before"
+    if steps[0]["opts"]["new"] == true { when = "after" }
+    return wnosql_result([doc], max_rows, affected, true, false, false, f"committed; the document {when} the change")
+  }
+  return wnosql_result(rows, max_rows, affected, true, false, false, null)
+}
+
+fn mongo_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  plan = wmg_plan(text, mongo_default_db(target))
+  if !commit { return wmg_dry_run(cfg, name, target, plan, max_rows, timeout_s) }
+  return mongo_with(cfg, name, target, fn(c) { return wmg_commit(c, plan, max_rows) })
+}
+
+# ---- Redis -----------------------------------------------------------------------------------------
+
+# Refused even on a writable target, with the reason.
+WRD_ADMIN = ["shutdown", "debug", "slaveof", "replicaof", "module", "migrate", "failover", "cluster", "client", "bgrewriteaof"]
+WRD_ADMIN_SUB = {"config": ["set", "rewrite", "resetstat"], "acl": ["setuser", "deluser", "load", "save"]}
+WRD_STREAMING = ["monitor", "sync", "psync", "subscribe", "psubscribe", "ssubscribe"]
+WRD_TRANSACTION = ["multi", "exec", "discard", "watch", "unwatch"]
+WRD_CONNECTION = ["select", "auth", "hello", "reset", "quit"]
+# Commands whose integer reply is the number of keys / fields / members changed.
+WRD_COUNT_REPLY = ["del", "unlink", "hdel", "hset", "hsetnx", "sadd", "srem", "smove", "zadd", "zrem", "zremrangebyscore",
+  "zremrangebyrank", "zremrangebylex", "lrem", "expire", "pexpire", "expireat", "pexpireat", "persist", "setnx", "msetnx",
+  "renamenx", "move", "copy", "touch", "xdel", "xtrim", "xack", "geoadd", "pfadd", "json.del", "json.set"]
+
+fn wrd_refusal(words) {
+  cmd = lower(words[0])
+  sub = ""
+  if len(words) > 1 { sub = lower(words[1]) }
+  shown = upper(cmd)
+  if cmd in WRD_ADMIN { return f"{shown} is server administration; dbdoc does not run it, even on a writable target" }
+  subs = WRD_ADMIN_SUB[cmd]
+  if subs != null && sub in subs { return f"{shown} {upper(sub)} is server administration; dbdoc does not run it, even on a writable target" }
+  if cmd in WRD_STREAMING { return f"{shown} streams replies without end; dbdoc runs one command and reads one reply" }
+  if cmd in WRD_TRANSACTION { return f"{shown} needs several commands on one connection; dbdoc runs one command at a time" }
+  if cmd in WRD_CONNECTION { return f"{shown} changes the connection; set the database and login on the target instead" }
+  return null
+}
+
+fn wrd_patternish(k) {
+  return index_of(k, "*") >= 0 || index_of(k, "?") >= 0
+}
+
+fn redis_write_danger(text) {
+  words = null
+  try { words = redis_words(text) } catch e { return [] }
+  if len(words) == 0 { return [] }
+  cmd = lower(words[0])
+  sub = ""
+  if len(words) > 1 { sub = lower(words[1]) }
+  out = []
+  if cmd == "flushall" { push(out, "FLUSHALL removes every key in every database of the server") }
+  if cmd == "flushdb" { push(out, "FLUSHDB removes every key in the database") }
+  if cmd == "swapdb" { push(out, "SWAPDB swaps the contents of two whole databases") }
+  if (cmd == "script" || cmd == "function") && sub == "flush" { push(out, f"{upper(cmd)} FLUSH removes every loaded script") }
+  if cmd == "function" && sub == "delete" { push(out, "FUNCTION DELETE removes a function library") }
+  if cmd == "del" || cmd == "unlink" {
+    for k in slice(words, 1, len(words)) {
+      if wrd_patternish(k) {
+        push(out, f"{upper(cmd)} {k}: the key looks like a pattern, but {upper(cmd)} does not expand patterns; it removes only a key named exactly '{k}'")
+      }
+    }
+  }
+  if cmd in ["eval", "evalsha", "eval_ro", "evalsha_ro", "fcall", "fcall_ro"] {
+    push(out, f"{upper(cmd)} runs a server-side script that can change any key")
+    if (cmd == "eval" || cmd == "eval_ro") && (index_of(lower(sub), "'keys'") >= 0 || index_of(lower(sub), "\"keys\"") >= 0) {
+      push(out, "the script calls KEYS, which blocks the server while it walks every key and usually feeds a mass change")
+    }
+  }
+  return out
+}
+
+fn wrd_text(words) {
+  parts = []
+  for w in words { push(parts, redis_quote(w)) }
+  return join(parts, " ")
+}
+
+fn wrd_with(cfg, name, target, work) {
+  c = redis_open(cfg, name, target)
+  out = null
+  err = null
+  try { out = work(c) } catch e { err = e }
+  try { redis_close(c) } catch e2 { }
+  if err != null { throw err }
+  return out
+}
+
+fn redis_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  words = redis_words(text)
+  if len(words) == 0 { throw "the command is empty" }
+  why = wrd_refusal(words)
+  if why != null { throw "refused: " + why }
+  cmd = lower(words[0])
+  if !commit {
+    rows = [{"command": wrd_text(words)}]
+    if (cmd == "del" || cmd == "unlink") && len(words) > 1 {
+      ks = slice(words, 1, len(words))
+      n = wrd_with(cfg, name, target, fn(c) { return redis_cmd(c, ["EXISTS"] + ks) })
+      return wnosql_estimate(rows, max_rows, wnosql_int(n), "keys exist")
+    }
+    if cmd == "flushdb" && len(words) <= 2 {
+      n = wrd_with(cfg, name, target, fn(c) { return redis_cmd(c, ["DBSIZE"]) })
+      return wnosql_estimate(rows, max_rows, wnosql_int(n), "keys in the database")
+    }
+    return wnosql_no_preview(rows, max_rows)
+  }
+  reply = wrd_with(cfg, name, target, fn(c) { return redis_cmd(c, words) })
+  affected = null
+  if type(reply) == "number" && cmd in WRD_COUNT_REPLY { affected = int(reply) }
+  return wnosql_result(redis_shape(words, reply), max_rows, affected, true, false, false, null)
+}
+
+# ---- DynamoDB (PartiQL INSERT / UPDATE / DELETE) ----------------------------------------------------
+
+fn wdy_flat(s) {
+  return lower(replace(replace(replace(s, "\r", " "), "\n", " "), "\t", " "))
+}
+
+# The table name at the start of `rest`: "orders" or orders.
+fn wdy_name_at(rest) {
+  rest = trim(rest)
+  if rest == "" { return null }
+  if rest[0] == "\"" {
+    j = index_of(slice(rest, 1, len(rest)), "\"")
+    if j < 0 { return null }
+    return slice(rest, 1, j + 1)
+  }
+  name = ""
+  done = false
+  for ch in rest {
+    if ch == " " || ch == "." || ch == "\n" || ch == "\t" || ch == "\r" { done = true }
+    if !done { name = name + ch }
+  }
+  return name
+}
+
+# {kind, table, where, statement, has_where, returning} for one PartiQL INSERT / UPDATE / DELETE.
+fn wdy_parse(text) {
+  s = dynamo_statement(str(text))
+  if s == "" { throw "the statement is empty" }
+  stripped = sql_strip(s)
+  if index_of(stripped, ";") >= 0 { throw "only one statement at a time" }
+  words = sql_words(stripped)
+  if len(words) == 0 || !(words[0] in ["insert", "update", "delete"]) {
+    throw "DynamoDB changes are one PartiQL INSERT, UPDATE or DELETE, for example: UPDATE \"orders\" SET \"status\" = 'done' WHERE \"pk\" = 'a1'"
+  }
+  kind = words[0]
+  low = wdy_flat(s)
+  table = null
+  if kind == "update" { table = wdy_name_at(slice(s, 6, len(s))) }
+  if kind == "insert" {
+    if len(words) < 2 || words[1] != "into" { throw "write INSERT INTO \"table\" VALUE {...}" }
+    table = wdy_name_at(slice(s, index_of(low, "into") + 4, len(s)))
+  }
+  if kind == "delete" {
+    if len(words) < 2 || words[1] != "from" { throw "write DELETE FROM \"table\" WHERE ..." }
+    table = wdy_name_at(slice(s, index_of(low, "from") + 4, len(s)))
+  }
+  if blank(table) { throw "could not find the table name" }
+  where = null
+  w = index_of(low, " where ")
+  if "where" in words && w >= 0 {
+    rest = slice(s, w + 7, len(s))
+    r = index_of(wdy_flat(rest), " returning ")
+    if r >= 0 { rest = slice(rest, 0, r) }
+    where = trim(rest)
+  }
+  return {"kind": kind, "table": table, "where": where, "statement": s, "has_where": "where" in words, "returning": "returning" in words}
+}
+
+fn dynamo_write_danger(text) {
+  p = null
+  try { p = wdy_parse(text) } catch e { return [] }
+  if p["kind"] != "insert" && !p["has_where"] {
+    return [f"{upper(p['kind'])} without WHERE would touch every item of {p['table']} (DynamoDB PartiQL needs the full key, so it will most likely be refused)"]
+  }
+  return []
+}
+
+fn wdy_quote(table) {
+  return "\"" + replace(table, "\"", "\"\"") + "\""
+}
+
+# True when the WHERE gives every key attribute with =, so the statement touches at most one item.
+fn wdy_full_key(where, key_names) {
+  if blank(where) || len(key_names) == 0 { return false }
+  tokens = dynamo_where_keys("SELECT * FROM t WHERE " + where)
+  for k in key_names {
+    found = false
+    for i in range(0, len(tokens) - 1) {
+      if replace(tokens[i], "\"", "") == k && tokens[i + 1] == "=" { found = true }
+    }
+    if !found { return false }
+  }
+  return true
+}
+
+fn dynamo_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  p = wdy_parse(text)
+  kind = p["kind"]
+  if !commit {
+    rows = [{"statement": p["statement"]}]
+    if kind == "insert" { return wnosql_estimate(rows, max_rows, 1, "items would be inserted") }
+    if !p["has_where"] { return wnosql_no_preview(rows, max_rows) }
+    key_names = dynamo_key_names(dynamo_describe(cfg, target, p["table"]))
+    if !wdy_full_key(p["where"], key_names) { return wnosql_no_preview(rows, max_rows) }
+    sel = "SELECT * FROM " + wdy_quote(p["table"]) + " WHERE " + p["where"]
+    r = dynamo_call(cfg, target, ["dynamodb", "execute-statement", "--statement", sel], timeout_s * 1000)
+    items = []
+    if type(r) == "dict" && type(r["Items"]) == "array" { for it in r["Items"] { push(items, dynamo_item(it)) } }
+    if len(items) == 0 { return wnosql_estimate(rows, max_rows, 0, "items match") }
+    return wnosql_estimate(items, max_rows, len(items), "items match")
+  }
+  stmt = p["statement"]
+  if kind == "delete" && !p["returning"] { stmt = stmt + " RETURNING ALL OLD *" }
+  r = dynamo_call(cfg, target, ["dynamodb", "execute-statement", "--statement", stmt, "--return-consumed-capacity", "TOTAL"], timeout_s * 1000)
+  items = []
+  units = null
+  if type(r) == "dict" {
+    if type(r["Items"]) == "array" { for it in r["Items"] { push(items, dynamo_item(it)) } }
+    cc = r["ConsumedCapacity"]
+    if type(cc) == "dict" { units = cc["CapacityUnits"] }
+  }
+  affected = 1
+  if kind == "delete" { affected = len(items) }
+  rows = items
+  if len(rows) == 0 { rows = [{"statement": p["statement"], "result": "done"}] }
+  note = null
+  if units != null { note = f"{units} write capacity units" }
+  return wnosql_result(rows, max_rows, affected, true, false, false, note)
+}
+
+# ---- Elasticsearch / OpenSearch ---------------------------------------------------------------------
+
+# Cluster administration: refused even on a writable target.
+WES_ADMIN = ["_cluster", "_snapshot", "_security", "_nodes", "_plugins", "_opendistro", "_shutdown", "_license", "_xpack",
+  "_ml", "_watcher", "_transform", "_ilm", "_slm", "_ingest", "_tasks", "_scripts", "_template", "_index_template",
+  "_component_template", "_autoscaling", "_ccr", "_enrich", "_snapshot_lifecycle", "_all"]
+WES_ALLOWED = "_doc, _create, _update, _bulk, _update_by_query, _delete_by_query, index create/delete, _mapping, _settings, _aliases, _refresh"
+WES_BULK_ACTIONS = ["index", "create", "update", "delete"]
+
+# Like es_parse, but a _bulk body is NDJSON: one action or source object per line.
+fn wes_parse(text) {
+  t = trim(es_strip_comments(str(text)))
+  while ends_with(t, ";") { t = trim(slice(t, 0, len(t) - 1)) }
+  first = t
+  rest = ""
+  nl = index_of(t, "\n")
+  if nl >= 0 {
+    first = trim(slice(t, 0, nl))
+    rest = slice(t, nl + 1, len(t))
+  }
+  parts = []
+  for w in split(replace(first, "\t", " "), " ") { if w != "" { push(parts, w) } }
+  if len(parts) != 2 || !(upper(parts[0]) in ES_METHODS) { return es_parse(text) }
+  path = parts[1]
+  while starts_with(path, "/") { path = slice(path, 1, len(path)) }
+  if es_api(path) != "_bulk" { return es_parse(text) }
+  lines = []
+  objs = []
+  ln = 0
+  for l in split(replace(rest, "\r\n", "\n"), "\n") {
+    ln = ln + 1
+    if trim(l) != "" {
+      v = null
+      try { v = mongo_value(trim(l)) } catch e { throw f"_bulk line {ln} is not valid JSON (each action and each document must be on one line): {e}" }
+      if type(v) != "dict" { throw f"_bulk line {ln} must be one JSON object" }
+      push(objs, v)
+      push(lines, json_stringify(v))
+    }
+  }
+  if len(objs) == 0 { throw "_bulk needs action lines, e.g. {\"index\": {\"_index\": \"orders\", \"_id\": \"1\"}} then the document" }
+  actions = []
+  i = 0
+  while i < len(objs) {
+    a = objs[i]
+    k = null
+    if len(keys(a)) == 1 { k = keys(a)[0] }
+    if !(k in WES_BULK_ACTIONS) { throw f"_bulk: expected an action (index, create, update or delete) but got {json_stringify(a)}" }
+    meta = a[k]
+    if type(meta) != "dict" { meta = {} }
+    push(actions, {"action": k, "_index": meta["_index"], "_id": meta["_id"]})
+    if k == "delete" { i = i + 1 } else {
+      if i + 1 >= len(objs) { throw f"_bulk: the {k} action needs a document on the next line" }
+      i = i + 2
+    }
+  }
+  return {"kind": "rest", "method": upper(parts[0]), "path": path, "body": join(lines, "\n") + "\n", "bulk": actions}
+}
+
+fn wes_wildcard(index) {
+  return index_of(index, "*") >= 0 || index_of(index, "?") >= 0 || index_of(index, ",") >= 0
+}
+
+fn wes_need_index(info, m, api) {
+  if info["index"] == "" { throw "refused: " + info["shown"] + ": name the index, e.g. " + m + " my-index/" + api }
+  return null
+}
+
+# Refuses what dbdoc does not run and returns {op, api, index, id, shown}.
+fn wes_check(p) {
+  if p["kind"] == "sql" { throw "refused: SQL on Elasticsearch/OpenSearch only reads; change data with console requests such as POST orders/_update/1" }
+  m = p["method"]
+  path = p["path"]
+  api = es_api(path)
+  index = es_index_prefix(path)
+  shown = m + " /" + path
+  info = {"api": api, "index": index, "id": "", "shown": shown, "op": null}
+  if api in WES_ADMIN { throw f"refused: {shown} is cluster administration; dbdoc does not run it, even on a writable target" }
+  if m == "GET" || m == "HEAD" || m == "PATCH" { throw f"refused: {shown} is not a read dbdoc runs, and {m} does not change data; writes use PUT, POST or DELETE on " + WES_ALLOWED }
+  if api == "" {
+    if index == "" { throw "refused: name an index, e.g. PUT my-index or DELETE my-index" }
+    if m == "PUT" { info["op"] = "index_create" }
+    if m == "DELETE" { info["op"] = "index_delete" }
+    if info["op"] == null { throw f"refused: {shown}: use PUT to create an index or DELETE to remove it" }
+    return info
+  }
+  id = es_after(path, api)
+  info["id"] = id
+  if api == "_doc" {
+    wes_need_index(info, m, api)
+    if m == "DELETE" {
+      if id == "" { throw "refused: DELETE needs a document id, e.g. DELETE my-index/_doc/1" }
+      info["op"] = "doc_delete"
+      return info
+    }
+    if m == "PUT" && id == "" { throw "refused: PUT .../_doc needs an id; POST my-index/_doc lets the cluster pick one" }
+    if p["body"] == null { throw f"refused: {shown} needs the document as the body" }
+    info["op"] = "doc_put"
+    return info
+  }
+  if api == "_create" {
+    wes_need_index(info, m, api)
+    if id == "" || m == "DELETE" { throw "refused: write PUT my-index/_create/<id> with the document as the body" }
+    if p["body"] == null { throw f"refused: {shown} needs the document as the body" }
+    info["op"] = "doc_create"
+    return info
+  }
+  if api == "_update" {
+    wes_need_index(info, m, api)
+    if m != "POST" || id == "" { throw "refused: write POST my-index/_update/<id> with {\"doc\": {...}} or {\"script\": ...}" }
+    if p["body"] == null { throw "refused: " + shown + " needs a body such as {\"doc\": {\"status\": \"done\"}}" }
+    info["op"] = "doc_update"
+    return info
+  }
+  if api == "_bulk" {
+    if m == "DELETE" { throw "refused: _bulk is sent with POST" }
+    info["op"] = "bulk"
+    return info
+  }
+  if api == "_update_by_query" || api == "_delete_by_query" {
+    wes_need_index(info, m, api)
+    if m != "POST" { throw f"refused: {api} is sent with POST" }
+    info["op"] = (api == "_update_by_query") ? "ubq" : "dbq"
+    return info
+  }
+  if api == "_mapping" || api == "_mappings" {
+    wes_need_index(info, m, api)
+    if m == "DELETE" || p["body"] == null { throw "refused: write PUT my-index/_mapping with {\"properties\": {...}}" }
+    info["op"] = "mapping"
+    return info
+  }
+  if api == "_settings" {
+    wes_need_index(info, m, api)
+    if m != "PUT" || p["body"] == null { throw "refused: write PUT my-index/_settings with the settings as the body" }
+    info["op"] = "settings"
+    return info
+  }
+  if api == "_aliases" && index == "" {
+    if m != "POST" || p["body"] == null { throw "refused: write POST _aliases with {\"actions\": [...]}" }
+    info["op"] = "aliases"
+    return info
+  }
+  if api == "_alias" || api == "_aliases" {
+    wes_need_index(info, m, api)
+    if id == "" { throw f"refused: name the alias, e.g. {m} my-index/_alias/my-alias" }
+    info["op"] = "alias"
+    return info
+  }
+  if api == "_refresh" {
+    info["op"] = "refresh"
+    return info
+  }
+  throw f"refused: {shown} is not a write dbdoc runs; it runs PUT / POST / DELETE on " + WES_ALLOWED
+}
+
+fn wes_matches_all(p) {
+  for kv in split(es_params(p["path"]), "&") { if starts_with(kv, "q=") { return false } }
+  b = p["body"]
+  if type(b) != "dict" || b["query"] == null { return true }
+  q = b["query"]
+  return type(q) == "dict" && len(keys(q)) == 1 && keys(q)[0] == "match_all"
+}
+
+fn es_write_danger(text) {
+  p = null
+  info = null
+  try {
+    p = wes_parse(text)
+    info = wes_check(p)
+  } catch e { return [] }
+  out = []
+  op = info["op"]
+  index = info["index"]
+  if op == "index_delete" { push(out, f"DELETE {index} removes the index with all its documents") }
+  if op == "dbq" && wes_matches_all(p) { push(out, f"_delete_by_query with match_all (or no query) deletes every document in {index}") }
+  if op == "ubq" && wes_matches_all(p) { push(out, f"_update_by_query with match_all (or no query) changes every document in {index}") }
+  if op != "refresh" && wes_wildcard(index) { push(out, f"the index name {index} is a wildcard or a list: the change applies to every index it matches") }
+  if op == "aliases" {
+    acts = p["body"]["actions"]
+    if type(acts) == "array" {
+      for a in acts {
+        if type(a) == "dict" && a["remove_index"] != null { push(out, "the remove_index action deletes an index with all its documents") }
+      }
+    }
+  }
+  return out
+}
+
+# The request for the _count that matches the same documents as an _update_by_query / _delete_by_query.
+fn wes_count_request(p, index) {
+  params = []
+  for kv in split(es_params(p["path"]), "&") {
+    if starts_with(kv, "q=") || starts_with(kv, "df=") || starts_with(kv, "default_operator=") || starts_with(kv, "analyzer=") { push(params, kv) }
+  }
+  path = index + "/_count"
+  if len(params) > 0 { path = path + "?" + join(params, "&") }
+  body = null
+  b = p["body"]
+  if type(b) == "dict" && b["query"] != null { body = {"query": b["query"]} }
+  return {"path": path, "body": body}
+}
+
+fn wes_exists(cfg, name, target, index, id, timeout_s) {
+  r = null
+  try { r = es_call(cfg, name, target, "GET", index + "/_doc/" + id + "?_source=false", null, timeout_s) } catch e {
+    if index_of(str(e), "(404)") >= 0 { return 0 }
+    throw e
+  }
+  if type(r) == "dict" && r["found"] == true { return 1 }
+  return 0
+}
+
+fn wes_dry_run(cfg, name, target, p, info, max_rows, timeout_s) {
+  row = {"request": info["shown"]}
+  if p["bulk"] != null {
+    row["actions"] = len(p["bulk"])
+  } else if p["body"] != null {
+    row["body"] = json_stringify(p["body"])
+  }
+  rows = [row]
+  op = info["op"]
+  index = info["index"]
+  if op == "ubq" || op == "dbq" {
+    c = wes_count_request(p, index)
+    n = es_call(cfg, name, target, "POST", c["path"], c["body"], timeout_s)["count"]
+    return wnosql_estimate(rows, max_rows, wnosql_int(n), "documents match")
+  }
+  if op == "index_delete" {
+    n = es_call(cfg, name, target, "GET", index + "/_count", null, timeout_s)["count"]
+    return wnosql_estimate(rows, max_rows, wnosql_int(n), "documents match")
+  }
+  if op == "doc_delete" || op == "doc_update" {
+    n = wes_exists(cfg, name, target, index, info["id"], timeout_s)
+    b = p["body"]
+    if op == "doc_update" && n == 0 && type(b) == "dict" && (b["upsert"] != null || b["doc_as_upsert"] == true) {
+      return wnosql_estimate(rows, max_rows, 1, "documents match or would be upserted")
+    }
+    return wnosql_estimate(rows, max_rows, n, "documents match")
+  }
+  if op == "doc_put" || op == "doc_create" { return wnosql_estimate(rows, max_rows, 1, "documents would be written") }
+  if op == "bulk" { return wnosql_estimate(rows, max_rows, len(p["bulk"]), "bulk actions would run") }
+  return wnosql_no_preview(rows, max_rows)
+}
+
+fn wes_bulk_result(reply, max_rows) {
+  rows = []
+  ok = 0
+  failed = 0
+  first_err = null
+  items = reply["items"]
+  if type(items) != "array" { items = [] }
+  for it in items {
+    k = keys(it)[0]
+    x = it[k]
+    row = {"action": k, "_index": x["_index"], "_id": x["_id"], "status": x["status"], "result": x["result"]}
+    e = x["error"]
+    if e != null {
+      failed = failed + 1
+      msg = type(e) == "dict" ? str(e["type"]) + ": " + str(e["reason"]) : str(e)
+      row["error"] = msg
+      if first_err == null { first_err = msg }
+    } else if !(x["result"] in ["noop", "not_found"]) {
+      ok = ok + 1
+    }
+    push(rows, row)
+  }
+  note = null
+  if failed > 0 { note = f"{failed} of {len(items)} actions failed (the others were committed); first error: {first_err}" }
+  return wnosql_result(rows, max_rows, ok, true, false, false, note)
+}
+
+fn es_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  p = wes_parse(text)
+  info = wes_check(p)
+  if !commit { return wes_dry_run(cfg, name, target, p, info, max_rows, timeout_s) }
+  reply = es_call(cfg, name, target, p["method"], p["path"], p["body"], timeout_s)
+  op = info["op"]
+  if op == "bulk" && type(reply) == "dict" { return wes_bulk_result(reply, max_rows) }
+  affected = null
+  note = null
+  if type(reply) == "dict" {
+    if op in ["doc_put", "doc_create", "doc_update", "doc_delete"] {
+      affected = (reply["result"] in ["created", "updated", "deleted"]) ? 1 : 0
+    }
+    if op == "ubq" { affected = wnosql_int(reply["updated"]) }
+    if op == "dbq" { affected = wnosql_int(reply["deleted"]) }
+    f = reply["failures"]
+    if type(f) == "array" && len(f) > 0 { note = f"{len(f)} failures; the first: {json_stringify(f[0])}" }
+  }
+  rows = []
+  if reply != null { rows = [reply] }
+  return wnosql_result(rows, max_rows, affected, true, false, false, note)
+}

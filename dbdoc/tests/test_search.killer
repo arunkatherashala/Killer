@@ -1,0 +1,129 @@
+import "../lib/monitor.killer"
+
+test "search queries parse as console requests or SQL" {
+  p = es_parse("# orders\nGET orders/_search\n{query: {match: {status: 'open'}}, size: 5,}")
+  assert_eq(p["kind"], "rest")
+  assert_eq(p["method"], "GET")
+  assert_eq(p["path"], "orders/_search")
+  assert_eq(p["body"]["size"], 5)
+  assert_eq(p["body"]["query"]["match"]["status"], "open")
+  assert_eq(es_parse("get /_cat/indices")["path"], "_cat/indices")
+  assert_eq(es_parse("GET")["path"], "")
+  assert_eq(es_parse("SELECT status FROM orders;")["kind"], "sql")
+  assert_eq(es_parse("show tables")["kind"], "sql")
+}
+
+test "search guard only lets read APIs through" {
+  assert_eq(es_problem("GET orders/_search\n{\"query\": {\"match_all\": {}}}"), null)
+  assert_eq(es_problem("POST orders,logs-*/_search"), null)
+  assert_eq(es_problem("POST orders/_count"), null)
+  assert_eq(es_problem("GET _cat/indices?v"), null)
+  assert_eq(es_problem("GET _cluster/health"), null)
+  assert_eq(es_problem("GET orders/_mapping"), null)
+  assert_eq(es_problem("GET orders/_doc/1"), null)
+  assert_eq(es_problem("GET"), null)
+  assert_eq(es_problem("POST _plugins/_sql\n{query: 'select * from orders'}"), null)
+  assert_eq(es_problem("POST _plugins/_ppl\n{query: 'source=orders'}"), null)
+  assert_eq(es_problem("SELECT * FROM orders"), null)
+  assert_eq(es_problem("PUT orders") != null, true)
+  assert_eq(es_problem("DELETE orders") != null, true)
+  assert_eq(index_of(es_problem("POST orders/_doc/1\n{a: 1}"), "GET only") >= 0, true)
+  assert_eq(es_problem("POST orders/_update_by_query") != null, true)
+  assert_eq(es_problem("POST orders/_delete_by_query") != null, true)
+  assert_eq(es_problem("POST _bulk") != null, true)
+  assert_eq(es_problem("POST _cluster/settings") != null, true)
+  assert_eq(index_of(es_problem("POST orders/_search?scroll=1m"), "search_after") >= 0, true)
+  assert_eq(es_problem("POST _msearch") != null, true)
+  assert_eq(es_problem("POST _plugins/_sql\n{query: 'delete from orders'}") != null, true)
+  assert_eq(es_problem("POST _plugins/_security/api/internalusers") != null, true)
+  assert_eq(es_problem("DELETE FROM orders") != null, true)
+  assert_eq(es_problem("GET orders/_search\n[1]") != null, true)
+  assert_eq(es_problem("FETCH orders") != null, true)
+}
+
+test "search hits become documents with the note" {
+  reply = {"took": 3, "timed_out": false, "_shards": {"total": 2, "failed": 0}, "hits": {"total": {"value": 10000, "relation": "gte"},
+    "hits": [{"_index": "orders", "_id": "a1", "_score": 1.5, "_source": {"status": "open", "n": 2}, "fields": {"day": ["2025-01-01"]}, "highlight": {"status": ["<em>open</em>"]}}]}}
+  r = es_shape("_search", reply, 100)
+  assert_eq(r["columns"][0], "_id")
+  d = r["rows"][0]
+  assert_eq(d["_index"], "orders")
+  assert_eq(d["status"], "open")
+  assert_eq(d["day"], "2025-01-01")
+  assert_eq(d["_highlight"]["status"][0], "<em>open</em>")
+  assert_eq(r["note"], "took 3 ms, 10000+ matching documents")
+  assert_eq(es_shape("_count", {"count": 7}, 100)["rows"][0]["count"], 7)
+  assert_eq(len(es_shape("_cat", [{"index": "a"}, {"index": "b"}], 100)["rows"]), 2)
+}
+
+test "search aggregations become rows" {
+  aggs = {"by_status": {"buckets": [
+    {"key": "open", "doc_count": 4, "avg_n": {"value": 2.5}, "by_day": {"buckets": [{"key": 1, "key_as_string": "2025-01-01", "doc_count": 3}, {"key": 2, "key_as_string": "2025-01-02", "doc_count": 1}]}},
+    {"key": "done", "doc_count": 1, "avg_n": {"value": 1}, "by_day": {"buckets": []}}]},
+    "n_stats": {"count": 5, "min": 1, "max": 3, "avg": 2, "sum": 10}}
+  r = es_search_result({"took": 1, "hits": {"total": {"value": 5, "relation": "eq"}, "hits": []}, "aggregations": aggs}, 100)
+  assert_eq(len(r["rows"]), 3)
+  row = r["rows"][0]
+  assert_eq(row["by_status"], "open")
+  assert_eq(row["avg_n"], 2.5)
+  assert_eq(row["by_day"], "2025-01-01")
+  assert_eq(row["doc_count"], 3)
+  assert_eq(row["n_stats.max"], 3)
+  assert_eq(r["rows"][2]["by_status"], "done")
+  assert_eq(r["rows"][2]["doc_count"], 1)
+  assert_eq(index_of(r["note"], "aggregation buckets as rows") >= 0, true)
+  keyed = es_agg_rows({}, {"f": {"buckets": {"errors": {"doc_count": 2}, "warns": {"doc_count": 5}}}})
+  assert_eq(len(keyed), 2)
+  single = es_agg_rows({}, {"only_open": {"doc_count": 4, "p": {"values": {"50.0": 2, "99.0": 9}}}})
+  assert_eq(single[0]["only_open.doc_count"], 4)
+  assert_eq(single[0]["p.99.0"], 9)
+}
+
+test "search mappings list fields, objects and sub-fields" {
+  props = {"status": {"type": "text", "fields": {"keyword": {"type": "keyword"}}}, "n": {"type": "long"},
+    "user": {"properties": {"name": {"type": "keyword"}}}, "items": {"type": "nested", "properties": {"sku": {"type": "keyword", "index": false}}}}
+  f = es_mapping_fields(props, "", [])
+  names = []
+  for x in f { push(names, x["name"]) }
+  assert_eq(names, ["items", "items.sku", "n", "status", "status.keyword", "user", "user.name"])
+  assert_eq(f[0]["type"], "nested")
+  assert_eq(f[1]["description"], "stored, not searchable")
+  assert_eq(f[5]["type"], "object")
+  assert_eq(es_props_of({"_doc": {"properties": {"a": {"type": "long"}}}})["a"]["type"], "long")
+}
+
+test "search SQL replies from both engines become rows" {
+  os = es_sql_result({"schema": [{"name": "status", "type": "keyword"}, {"name": "count(*)", "alias": "c", "type": "integer"}], "datarows": [["open", 4], ["done", 1]], "total": 2}, 1)
+  assert_eq(os["columns"], ["status", "c"])
+  assert_eq(os["rows"], [{"status": "open", "c": 4}])
+  assert_eq(os["total"], 2)
+  es = es_sql_result({"columns": [{"name": "status", "type": "keyword"}], "rows": [["open"]]}, 10)
+  assert_eq(es["rows"][0]["status"], "open")
+}
+
+test "search helpers: paths, params and hints" {
+  assert_eq(es_api("orders/_search?size=1"), "_search")
+  assert_eq(es_api(""), "")
+  assert_eq(es_index_prefix("orders,logs/_search"), "orders,logs")
+  assert_eq(es_with_param("_cat/indices", "format", "json"), "_cat/indices?format=json")
+  assert_eq(es_with_param("_cat/indices?v", "format", "json"), "_cat/indices?v&format=json")
+  assert_eq(es_with_param("_cat/indices?format=yaml", "format", "json"), "_cat/indices?format=yaml")
+  h = es_hints({"query": {"wildcard": {"name": "*x"}}, "from": 9990, "size": 20})
+  assert_eq(len(h), 3)
+  assert_eq(es_error_text({"error": {"type": "index_not_found_exception", "reason": "no such index [x]", "root_cause": [{"reason": "no such index [x]"}]}}, ""), "index_not_found_exception: no such index [x]")
+}
+
+test "aws_sigv4 auth is only for search targets over https" {
+  base = {"host": "search.example.com", "port": 443, "auth": {"type": "aws_sigv4"}, "aws_region": "us-east-1"}
+  ok = es_copy(base)
+  ok["type"] = "opensearch"
+  assert_eq(validate_config({"targets": {"s": ok}}), [])
+  bad = es_copy(base)
+  bad["type"] = "postgres"
+  bad["user"] = "app"
+  bad["database"] = "app"
+  assert_eq(index_of(join(validate_config({"targets": {"s": bad}}), " "), "only for opensearch") >= 0, true)
+  plain = es_copy(ok)
+  plain["tls"] = {"mode": "disable"}
+  assert_eq(index_of(join(validate_config({"targets": {"s": plain}}), " "), "cannot be disable") >= 0, true)
+}

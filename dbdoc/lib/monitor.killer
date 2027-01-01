@@ -1,0 +1,631 @@
+# Monitoring: an activity log of everything dbdoc does (searchable, like a log console), stats and
+# graphs over that log, and live health metrics read from the databases themselves.
+#
+# Today's events are appended to <dbdoc dir>/activity/events-YYYY-MM-DD.log, one tab-separated line
+# each (appends are safe from several UI workers at once). Finished days are compacted into
+# events-YYYY-MM-DD.kore (typed, columnar) and files older than LOG_KEEP_DAYS are removed.
+
+import "drivers.killer"
+
+LOG_FIELDS = ["ts", "source", "action", "target", "type", "ok", "ms", "rows", "error", "text"]
+LOG_TEXT_MAX = 2000
+LOG_KEEP_DAYS = 30
+DAY_MS = 86400000
+
+fn log_dir() {
+  return pathJoin(dbdoc_dir(), "activity")
+}
+
+fn pad2(n) {
+  if n < 10 { return "0" + str(n) }
+  return str(n)
+}
+
+# UTC calendar day (YYYY-MM-DD) of a unix time in milliseconds.
+fn ms_day(ms) {
+  z = int(ms / DAY_MS) + 719468
+  era = int(z / 146097)
+  doe = z - era * 146097
+  yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+  y = yoe + era * 400
+  doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+  mp = int((5 * doy + 2) / 153)
+  d = doy - int((153 * mp + 2) / 5) + 1
+  m = mp + 3
+  if mp >= 10 { m = mp - 9 }
+  if m <= 2 { y = y + 1 }
+  return str(y) + "-" + pad2(m) + "-" + pad2(d)
+}
+
+fn log_clean(s, max) {
+  if s == null { return "" }
+  s = str(s)
+  for ch in ["\t", "\r", "\n"] { s = replace(s, ch, " ") }
+  if len(s) > max { s = slice(s, 0, max) + "..." }
+  return s
+}
+
+fn log_num(v) {
+  if v == null { return "" }
+  try { return str(int(v)) } catch e { return "" }
+}
+
+fn log_line(ev) {
+  ok = "0"
+  if ev["ok"] == true { ok = "1" }
+  ts = ev["ts"]
+  if ts == null { ts = time_ms() }
+  parts = [str(int(ts)), log_clean(ev["source"], 20), log_clean(ev["action"], 40), log_clean(ev["target"], 200),
+    log_clean(ev["type"], 40), ok, log_num(ev["ms"]), log_num(ev["rows"]), log_clean(ev["error"], LOG_TEXT_MAX), log_clean(ev["text"], LOG_TEXT_MAX)]
+  return join(parts, "\t") + "\n"
+}
+
+# Record one event. Logging must never break the action it records, so failures are ignored.
+fn log_event(ev) {
+  try {
+    mkdir(dbdoc_dir())
+    mkdir(log_dir())
+    ts = ev["ts"]
+    if ts == null { ts = time_ms() }
+    file_append(pathJoin(log_dir(), "events-" + ms_day(ts) + ".log"), log_line(ev))
+  } catch e { }
+}
+
+fn log_parse_line(line) {
+  f = split(line, "\t")
+  if len(f) != len(LOG_FIELDS) { return null }
+  ts = null
+  try { ts = int(f[0]) } catch e { return null }
+  ms = null
+  if f[6] != "" { try { ms = int(f[6]) } catch e1 { ms = null } }
+  rows = null
+  if f[7] != "" { try { rows = int(f[7]) } catch e2 { rows = null } }
+  err = f[8]
+  if err == "" { err = null }
+  return {"ts": ts, "source": f[1], "action": f[2], "target": f[3], "type": f[4], "ok": f[5] == "1", "ms": ms, "rows": rows, "error": err, "text": f[9]}
+}
+
+fn log_read_text(path) {
+  out = []
+  text = ""
+  try { text = readFile(path) } catch e { return out }
+  for line in split(text, "\n") {
+    ev = log_parse_line(replace(line, "\r", ""))
+    if ev != null { push(out, ev) }
+  }
+  return out
+}
+
+fn log_read_kore(path) {
+  out = []
+  rows = []
+  try { rows = kore2_read(path) } catch e { return out }
+  for r in rows {
+    ev = {}
+    i = 0
+    for f in LOG_FIELDS {
+      ev[f] = r[i]
+      i = i + 1
+    }
+    push(out, ev)
+  }
+  return out
+}
+
+fn log_as_rows(events) {
+  rows = []
+  for ev in events {
+    r = {}
+    for f in LOG_FIELDS { r[f] = ev[f] }
+    if r["error"] == "" { r["error"] = null }
+    push(rows, r)
+  }
+  return rows
+}
+
+# Days that have a file: {"YYYY-MM-DD": {"log": path or null, "kore": path or null}}.
+fn log_days() {
+  days = {}
+  if !fileExists(log_dir()) { return days }
+  for f in listDir(log_dir()) {
+    if starts_with(f, "events-") && len(f) >= 17 {
+      day = slice(f, 7, 17)
+      ext = slice(f, 17, len(f))
+      if ext == ".log" || ext == ".kore" {
+        if days[day] == null { days[day] = {"log": null, "kore": null} }
+        days[day][slice(ext, 1, len(ext))] = pathJoin(log_dir(), f)
+      }
+    }
+  }
+  return days
+}
+
+# Turn finished days into .kore files and drop days past the retention window.
+fn log_compact() {
+  today = ms_day(time_ms())
+  oldest = ms_day(time_ms() - LOG_KEEP_DAYS * DAY_MS)
+  days = log_days()
+  for day in keys(days) {
+    d = days[day]
+    if day < oldest {
+      if d["log"] != null { try { deleteFile(d["log"]) } catch e { } }
+      if d["kore"] != null { try { deleteFile(d["kore"]) } catch e2 { } }
+    } else if day < today && d["log"] != null {
+      try {
+        events = []
+        if d["kore"] != null { events = log_read_kore(d["kore"]) }
+        for ev in log_read_text(d["log"]) { push(events, ev) }
+        target = pathJoin(log_dir(), "events-" + day + ".kore")
+        tmp = target + ".tmp"
+        kore2_write(tmp, LOG_FIELDS, log_as_rows(events))
+        if fileExists(target) { deleteFile(target) }
+        renameFile(tmp, target)
+        deleteFile(d["log"])
+      } catch e3 { }
+    }
+  }
+}
+
+# Every event between two unix-ms times, oldest first.
+fn log_read(since, until) {
+  log_compact()
+  days = log_days()
+  first = ms_day(since)
+  last = ms_day(until)
+  events = []
+  for day in sorted(keys(days)) {
+    if day >= first && day <= last {
+      d = days[day]
+      if d["kore"] != null { for ev in log_read_kore(d["kore"]) { push(events, ev) } }
+      if d["log"] != null { for ev in log_read_text(d["log"]) { push(events, ev) } }
+    }
+  }
+  out = []
+  for ev in events {
+    if ev["ts"] >= since && ev["ts"] <= until { push(out, ev) }
+  }
+  return sort_by(out, "ts")
+}
+
+# Stable merge sort of dicts by a numeric key (ascending).
+fn sort_by(list, key) {
+  n = len(list)
+  if n < 2 { return list }
+  mid = int(n / 2)
+  a = sort_by(slice(list, 0, mid), key)
+  b = sort_by(slice(list, mid, n), key)
+  out = []
+  i = 0
+  j = 0
+  while i < len(a) && j < len(b) {
+    if b[j][key] < a[i][key] {
+      push(out, b[j])
+      j = j + 1
+    } else {
+      push(out, a[i])
+      i = i + 1
+    }
+  }
+  while i < len(a) {
+    push(out, a[i])
+    i = i + 1
+  }
+  while j < len(b) {
+    push(out, b[j])
+    j = j + 1
+  }
+  return out
+}
+
+fn log_matches(ev, f) {
+  if !blank(f["target"]) && ev["target"] != f["target"] { return false }
+  if !blank(f["action"]) && ev["action"] != f["action"] { return false }
+  if f["status"] == "ok" && ev["ok"] != true { return false }
+  if f["status"] == "error" && ev["ok"] == true { return false }
+  if !blank(f["text"]) {
+    hay = lower(str(ev["text"]) + " " + str(ev["error"]) + " " + str(ev["target"]) + " " + str(ev["action"]))
+    if index_of(hay, lower(f["text"])) < 0 { return false }
+  }
+  return true
+}
+
+# Search the log: newest first, at most `limit` events.
+fn log_search(f) {
+  until = f["until"]
+  if until == null { until = time_ms() }
+  since = f["since"]
+  if since == null { since = until - DAY_MS }
+  limit = f["limit"]
+  if limit == null { limit = 500 }
+  all = log_read(since, until)
+  hits = []
+  for ev in all {
+    if log_matches(ev, f) { push(hits, ev) }
+  }
+  out = []
+  i = len(hits) - 1
+  while i >= 0 && len(out) < limit {
+    push(out, hits[i])
+    i = i - 1
+  }
+  return {"events": out, "matched": len(hits), "scanned": len(all), "since": since, "until": until}
+}
+
+# Nearest-rank percentile of an ascending list of numbers.
+fn percentile(vals, p) {
+  n = len(vals)
+  if n == 0 { return null }
+  k = int(p * n + 0.999999) - 1
+  if k < 0 { k = 0 }
+  if k >= n { k = n - 1 }
+  return vals[k]
+}
+
+fn num_sort(vals) {
+  return sorted(vals)
+}
+
+fn latency_summary(ms_list) {
+  v = num_sort(ms_list)
+  total = 0
+  for x in v { total = total + x }
+  avg = null
+  if len(v) > 0 { avg = int(total / len(v)) }
+  mx = null
+  if len(v) > 0 { mx = v[len(v) - 1] }
+  return {"p50": percentile(v, 0.5), "p95": percentile(v, 0.95), "avg": avg, "max": mx}
+}
+
+# Counts and latency over time (`buckets` slots) and per target, for the activity graphs.
+fn log_stats(f) {
+  until = f["until"]
+  if until == null { until = time_ms() }
+  since = f["since"]
+  if since == null { since = until - DAY_MS }
+  nb = f["buckets"]
+  if nb == null || nb < 1 { nb = 60 }
+  if nb > 500 { nb = 500 }
+  width = int((until - since) / nb) + 1
+  if width < 1000 { width = 1000 }
+  nb = int((until - since) / width) + 1
+  evs = []
+  for ev in log_read(since, until) {
+    if log_matches(ev, f) { push(evs, ev) }
+  }
+  slots = []
+  i = 0
+  while i < nb {
+    push(slots, {"start": since + i * width, "count": 0, "errors": 0, "ms": []})
+    i = i + 1
+  }
+  per = {}
+  actions = {}
+  slow = []
+  for ev in evs {
+    b = int((ev["ts"] - since) / width)
+    if b >= nb { b = nb - 1 }
+    s = slots[b]
+    s["count"] = s["count"] + 1
+    if ev["ok"] != true { s["errors"] = s["errors"] + 1 }
+    if ev["ms"] != null { push(s["ms"], ev["ms"]) }
+    t = ev["target"]
+    if blank(t) { t = "(none)" }
+    if per[t] == null { per[t] = {"target": t, "type": ev["type"], "count": 0, "errors": 0, "ms": [], "rows": 0, "last": 0} }
+    p = per[t]
+    p["count"] = p["count"] + 1
+    if ev["ok"] != true { p["errors"] = p["errors"] + 1 }
+    if ev["ms"] != null { push(p["ms"], ev["ms"]) }
+    if ev["rows"] != null { p["rows"] = p["rows"] + ev["rows"] }
+    if ev["ts"] > p["last"] { p["last"] = ev["ts"] }
+    a = ev["action"]
+    if actions[a] == null { actions[a] = 0 }
+    actions[a] = actions[a] + 1
+    if ev["ms"] != null && (ev["action"] == "query" || ev["action"] == "export") { push(slow, ev) }
+  }
+  series = []
+  for s in slots {
+    l = latency_summary(s["ms"])
+    push(series, {"start": s["start"], "count": s["count"], "errors": s["errors"], "p50": l["p50"], "p95": l["p95"]})
+  }
+  targets = []
+  for t in sorted(keys(per)) {
+    p = per[t]
+    l = latency_summary(p["ms"])
+    push(targets, {"target": t, "type": p["type"], "count": p["count"], "errors": p["errors"], "p50": l["p50"], "p95": l["p95"], "avg": l["avg"], "max": l["max"], "rows": p["rows"], "last": p["last"]})
+  }
+  asc = sort_by(slow, "ms")
+  slowest = []
+  k = len(asc) - 1
+  while k >= 0 && len(slowest) < 10 {
+    push(slowest, asc[k])
+    k = k - 1
+  }
+  all_ms = []
+  errors = 0
+  for ev in evs {
+    if ev["ms"] != null { push(all_ms, ev["ms"]) }
+    if ev["ok"] != true { errors = errors + 1 }
+  }
+  return {"since": since, "until": until, "bucket_ms": width, "series": series, "targets": targets, "actions": actions,
+    "slowest": slowest, "total": len(evs), "errors": errors, "latency": latency_summary(all_ms)}
+}
+
+# ---- live database metrics ----------------------------------------------------------------------
+
+PG_METRICS_SQL = "select numbackends as connections, (select count(*) from pg_stat_activity where datname = current_database() and state = 'active' and pid <> pg_backend_pid()) as active, (select count(*) from pg_stat_activity where datname = current_database() and state like 'idle in transaction%' and pid <> pg_backend_pid()) as idle_in_tx, (select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock') as waiting_on_locks, (select coalesce(max(extract(epoch from now() - query_start)), 0) from pg_stat_activity where datname = current_database() and state = 'active' and pid <> pg_backend_pid()) as longest_query_s, (select setting::int from pg_settings where name = 'max_connections') as max_connections, xact_commit, xact_rollback, blks_hit, blks_read, tup_returned, tup_fetched, tup_inserted + tup_updated + tup_deleted as tup_written, deadlocks, temp_bytes, pg_database_size(current_database()) as size_bytes from pg_stat_database where datname = current_database()"
+
+PG_SESSIONS_SQL = "select pid, usename as user_name, application_name as app, client_addr::text as client, state, wait_event_type as waiting, round(extract(epoch from now() - query_start)::numeric, 1) as running_s, left(query, 300) as query from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle' order by query_start nulls last limit 20"
+
+MYSQL_STATUS = ["Threads_connected", "Threads_running", "Questions", "Slow_queries", "Com_select", "Innodb_buffer_pool_read_requests", "Innodb_buffer_pool_reads", "Bytes_received", "Bytes_sent", "Aborted_connects", "Uptime"]
+
+MYSQL_SESSIONS_SQL = "select id, user as user_name, host as client, db, command, time as running_s, state, left(info, 300) as query from information_schema.processlist where command <> 'Sleep' order by time desc limit 20"
+
+REDIS_INFO = ["connected_clients", "blocked_clients", "used_memory", "used_memory_rss", "mem_fragmentation_ratio", "instantaneous_ops_per_sec", "total_commands_processed", "keyspace_hits", "keyspace_misses", "expired_keys", "evicted_keys", "uptime_in_seconds"]
+
+fn to_num(v) {
+  if v == null || v == "" { return null }
+  try { return float(v) } catch e { return null }
+}
+
+fn file_bytes(path) {
+  p = expand_home(path)
+  if blank(p) || !fileExists(p) { return null }
+  try { return fileSize(p) } catch e { return null }
+}
+
+fn metrics_result(ty, values, sessions, note, started) {
+  return {"type": ty, "values": values, "sessions": sessions, "note": note, "ms": time_ms() - started, "ts": time_ms()}
+}
+
+# One snapshot of a target's health. Counters (commits, hits, ...) are totals since the server
+# started; the page turns two snapshots into per-second rates.
+# Postgres connections kept open between metric samples (per UI worker), so a sample costs one
+# round trip instead of a TLS handshake. A broken connection is replaced once.
+MON_PG = {}
+
+fn mon_pg_conn(cfg, name, target, fresh) {
+  old = MON_PG[name]
+  if old != null && !fresh { return old }
+  if old != null {
+    try { pg_close(old) } catch e { }
+    MON_PG[name] = null
+  }
+  c = pg_open(cfg, name, target)
+  MON_PG[name] = c
+  return c
+}
+
+# Runs each read-only query; the first must succeed, later ones become null on error.
+fn mon_pg_queries(cfg, name, target, sqls) {
+  out = null
+  try { out = mon_pg_run_all(mon_pg_conn(cfg, name, target, false), sqls) } catch e {
+    out = mon_pg_run_all(mon_pg_conn(cfg, name, target, true), sqls)
+  }
+  return out
+}
+
+fn mon_pg_run_all(conn, sqls) {
+  out = [pg_read_only_query(conn, sqls[0])]
+  i = 1
+  while i < len(sqls) {
+    r = null
+    try { r = pg_read_only_query(conn, sqls[i]) } catch e { r = null }
+    push(out, r)
+    i = i + 1
+  }
+  return out
+}
+
+fn mongo_metrics(cfg, name, target, started) {
+  return mongo_with(cfg, name, target, fn(c) {
+    s = null
+    note = null
+    try { s = mongo_command(c, "admin", "serverStatus", 1) } catch e {
+      s = {}
+      note = "this login cannot read serverStatus (" + str(e) + "); give it the clusterMonitor role to see connections, operations, network and memory"
+    }
+    v = {"uptime": to_num(s["uptime"])}
+    conn = s["connections"]
+    if type(conn) == "dict" {
+      v["connections"] = to_num(conn["current"])
+      v["available"] = to_num(conn["available"])
+    }
+    ops = s["opcounters"]
+    if type(ops) == "dict" { for k in keys(ops) { v["op_" + k] = to_num(ops[k]) } }
+    net = s["network"]
+    if type(net) == "dict" {
+      v["bytes_in"] = to_num(net["bytesIn"])
+      v["bytes_out"] = to_num(net["bytesOut"])
+    }
+    mem = s["mem"]
+    if type(mem) == "dict" && mem["resident"] != null { v["resident_bytes"] = to_num(mem["resident"]) * 1048576 }
+    sessions = null
+    try {
+      rows = []
+      for op in mongo_command(c, "admin", "currentOp", 1)["inprog"] {
+        if op["active"] == true && op["op"] != "none" && len(rows) < 20 {
+          push(rows, {"opid": op["opid"], "secs": op["secs_running"], "op": op["op"], "ns": op["ns"], "client": op["client"], "command": json_stringify(op["command"])})
+        }
+      }
+      sessions = {"columns": ["opid", "secs", "op", "ns", "client", "command"], "rows": rows}
+    } catch e { sessions = null }
+    return metrics_result("mongodb", v, sessions, note, started)
+  })
+}
+
+# DynamoDB has no server to ask; CloudWatch has the region-wide numbers (see dynamo.killer).
+fn dynamo_metrics(cfg, name, target, started) {
+  now = time_ms()
+  r = dynamo_call(cfg, target, ["cloudwatch", "get-metric-data", "--metric-data-queries", json_stringify(dynamo_metric_queries()), "--start-time", str(int((now - 900000) / 1000)), "--end-time", str(int(now / 1000)), "--scan-by", "TimestampDescending"])
+  v = {}
+  latest = null
+  for res in r["MetricDataResults"] {
+    vals = res["Values"]
+    if type(vals) == "array" && len(vals) > 0 {
+      x = vals[0]
+      if res["Id"] != "latency_ms" { x = x / 60 }
+      v[res["Id"]] = x
+      if latest == null && type(res["Timestamps"]) == "array" && len(res["Timestamps"]) > 0 { latest = res["Timestamps"][0] }
+    } else {
+      v[res["Id"]] = 0
+    }
+  }
+  v["tables"] = len(dynamo_list(cfg, target))
+  note = "CloudWatch, all tables in the region, per second over the latest minute"
+  if latest != null { note = note + " (" + str(latest) + "; CloudWatch lags 1-3 minutes)" } else { note = note + " (no traffic in the last 15 minutes)" }
+  return metrics_result("dynamodb", v, null, note, started)
+}
+
+# Elasticsearch / OpenSearch: cluster health plus node stats summed (counters) or maxed (heap, CPU)
+# over the nodes, and the searches running now as sessions.
+fn es_metrics(cfg, name, target, started) {
+  h = es_call(cfg, name, target, "GET", "_cluster/health", null, 30)
+  levels = {"green": 0, "yellow": 1, "red": 2}
+  level = levels[h["status"]]
+  v = {"status": h["status"], "status_level": level, "nodes": to_num(h["number_of_nodes"]), "data_nodes": to_num(h["number_of_data_nodes"]),
+    "active_shards": to_num(h["active_shards"]), "unassigned_shards": to_num(h["unassigned_shards"]), "relocating_shards": to_num(h["relocating_shards"]),
+    "initializing_shards": to_num(h["initializing_shards"]), "pending_tasks": to_num(h["number_of_pending_tasks"])}
+  note = null
+  try {
+    nodes = es_call(cfg, name, target, "GET", "_nodes/stats/jvm,os,indices,fs?filter_path=" + ES_NODE_FILTER, null, 30)["nodes"]
+    sums = {"search_total": 0, "searches_now": 0, "index_total": 0, "docs": 0, "store_bytes": 0, "disk_free_bytes": 0, "disk_total_bytes": 0}
+    heap = null
+    cpu = null
+    for id in keys(nodes) {
+      n = nodes[id]
+      ix = n["indices"]
+      if type(ix) == "dict" {
+        if type(ix["search"]) == "dict" {
+          sums["search_total"] = sums["search_total"] + to_num(ix["search"]["query_total"])
+          sums["searches_now"] = sums["searches_now"] + to_num(ix["search"]["query_current"])
+        }
+        if type(ix["indexing"]) == "dict" { sums["index_total"] = sums["index_total"] + to_num(ix["indexing"]["index_total"]) }
+        if type(ix["docs"]) == "dict" { sums["docs"] = sums["docs"] + to_num(ix["docs"]["count"]) }
+        if type(ix["store"]) == "dict" { sums["store_bytes"] = sums["store_bytes"] + to_num(ix["store"]["size_in_bytes"]) }
+      }
+      if type(n["fs"]) == "dict" && type(n["fs"]["total"]) == "dict" {
+        sums["disk_free_bytes"] = sums["disk_free_bytes"] + to_num(n["fs"]["total"]["available_in_bytes"])
+        sums["disk_total_bytes"] = sums["disk_total_bytes"] + to_num(n["fs"]["total"]["total_in_bytes"])
+      }
+      if type(n["jvm"]) == "dict" {
+        x = to_num(n["jvm"]["mem"]["heap_used_percent"])
+        if heap == null || x > heap { heap = x }
+      }
+      if type(n["os"]) == "dict" && type(n["os"]["cpu"]) == "dict" {
+        x = to_num(n["os"]["cpu"]["percent"])
+        if cpu == null || x > cpu { cpu = x }
+      }
+    }
+    for k in keys(sums) { v[k] = sums[k] }
+    v["heap_pct"] = heap
+    v["cpu_pct"] = cpu
+  } catch e { note = "this login cannot read node stats (" + str(e) + "); cluster health is still shown" }
+  sessions = null
+  try {
+    t = es_call(cfg, name, target, "GET", "_tasks?detailed=true&actions=*search*", null, 30)
+    rows = []
+    for nid in keys(t["nodes"]) {
+      node = t["nodes"][nid]
+      for tid in keys(node["tasks"]) {
+        x = node["tasks"][tid]
+        d = str(x["description"])
+        if len(d) > 300 { d = slice(d, 0, 300) }
+        push(rows, {"task": tid, "node": node["name"], "action": x["action"], "running_s": int(to_num(x["running_time_in_nanos"]) / 10000000) / 100, "description": d})
+      }
+    }
+    rows = sort_by(rows, "running_s")
+    top = []
+    k = len(rows) - 1
+    while k >= 0 && len(top) < 20 {
+      push(top, rows[k])
+      k = k - 1
+    }
+    sessions = {"columns": ["task", "node", "action", "running_s", "description"], "rows": top}
+  } catch e { sessions = null }
+  return metrics_result(target["type"], v, sessions, note, started)
+}
+
+fn db_metrics(cfg, name, target) {
+  ty = target["type"]
+  started = time_ms()
+  if ty == "postgres" {
+    res = mon_pg_queries(cfg, name, target, [PG_METRICS_SQL, PG_SESSIONS_SQL])
+    m = res[0]
+    values = {}
+    if len(m["rows"]) > 0 {
+      for c in m["columns"] { values[c] = to_num(m["rows"][0][c]) }
+    }
+    sessions = null
+    s = res[1]
+    if s != null {
+      rows = s["rows"]
+      if len(rows) > 20 { rows = slice(rows, 0, 20) }
+      sessions = {"columns": s["columns"], "rows": rows}
+    }
+    return metrics_result(ty, values, sessions, null, started)
+  }
+  if ty == "mysql" {
+    r = run_query(cfg, name, target, "show global status", 2000, 60)
+    values = {}
+    for row in r["rows"] {
+      k = row["Variable_name"]
+      if k in MYSQL_STATUS { values[lower(k)] = to_num(row["Value"]) }
+    }
+    sessions = null
+    try {
+      s = run_query(cfg, name, target, MYSQL_SESSIONS_SQL, 20, 60)
+      sessions = {"columns": s["columns"], "rows": s["rows"]}
+    } catch e { sessions = null }
+    return metrics_result(ty, values, sessions, null, started)
+  }
+  if ty == "redis" {
+    r = run_query(cfg, name, target, "INFO", 2000, 60)
+    values = {}
+    keys_total = 0
+    for row in r["rows"] {
+      k = row["key"]
+      if k in REDIS_INFO { values[k] = to_num(row["value"]) }
+      if starts_with(str(k), "db") {
+        for part in split(str(row["value"]), ",") {
+          if starts_with(part, "keys=") { keys_total = keys_total + to_num(slice(part, 5, len(part))) }
+        }
+      }
+    }
+    values["keys"] = keys_total
+    return metrics_result(ty, values, null, null, started)
+  }
+  if ty == "mongodb" { return mongo_metrics(cfg, name, target, started) }
+  if ty == "kore" {
+    total = 0
+    for k in keys(kore_tables(target)) {
+      b = file_bytes(kore_tables(target)[k])
+      if b != null { total = total + b }
+    }
+    driver_ping(cfg, name, target)
+    return metrics_result(ty, {"size_bytes": total}, null, "KORE files are read on demand; there is no server to watch.", started)
+  }
+  if ty == "sqlite" || ty == "duckdb" {
+    driver_ping(cfg, name, target)
+    return metrics_result(ty, {"size_bytes": file_bytes(target["path"])}, null, "File databases have no server; dbdoc shows the file size and open time.", started)
+  }
+  if ty == "dynamodb" {
+    try { return dynamo_metrics(cfg, name, target, started) } catch e {
+      driver_ping(cfg, name, target)
+      return metrics_result(ty, {}, null, "CloudWatch metrics are not readable with this login (" + str(e) + "); it needs cloudwatch:GetMetricData.", started)
+    }
+  }
+  if ty == "elasticsearch" || ty == "opensearch" { return es_metrics(cfg, name, target, started) }
+  if ty == "clickhouse" || ty == "sqlserver" {
+    m = null
+    if ty == "clickhouse" { m = ch_metrics(cfg, name, target) } else { m = ms_metrics(cfg, name, target) }
+    out = metrics_result(ty, m["values"], m["sessions"], m["note"], started)
+    if m["waits"] != null { out["waits"] = m["waits"] }
+    return out
+  }
+  if ty == "athena" {
+    driver_ping(cfg, name, target)
+    return metrics_result(ty, {}, null, "Athena is serverless; the activity graphs below show your query times and errors.", started)
+  }
+  driver_ping(cfg, name, target)
+  return metrics_result(ty, {}, null, "No live metrics for this database type yet; response time is still measured.", started)
+}

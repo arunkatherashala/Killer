@@ -1,0 +1,134 @@
+# Opening targets, running read-only queries, and handing connections to desktop tools.
+
+import "aws.killer"
+import "tunnels.killer"
+
+fn ensure_reachable(cfg, name, target) {
+  ep = target_endpoint(target)
+  if ep["tunnel"] { tunnel_start(cfg, name, target) }
+  return ep
+}
+
+fn pg_options(target, ep, creds, timeout_ms=120000) {
+  db = target["database"]
+  # Postgres itself falls back to a database named like the user, which rarely exists on RDS.
+  if blank(db) { db = "postgres" }
+  opts = {
+    "host": ep["host"],
+    "port": ep["port"],
+    "user": creds["user"],
+    "database": db,
+    "sslmode": tls_mode(target),
+    "application_name": "dbdoc",
+    "connect_timeout_ms": 15000,
+    "timeout_ms": timeout_ms
+  }
+  if creds["password"] != null { opts["password"] = creds["password"] }
+  t = target["tls"]
+  if type(t) == "dict" && !blank(t["ca_file"]) { opts["sslrootcert"] = expand_home(t["ca_file"]) }
+  # Through a tunnel the certificate names the real server, not 127.0.0.1.
+  if ep["tunnel"] && !blank(target["host"]) { opts["ssl_server_name"] = target["host"] }
+  if type(t) == "dict" && !blank(t["server_name"]) { opts["ssl_server_name"] = t["server_name"] }
+  # RDS IAM tokens are sent as a cleartext password, which is only allowed over verified TLS.
+  if auth_type(target) == "iam_rds" { opts["allow_cleartext"] = true }
+  return opts
+}
+
+# timeout_ms is the client-side limit per request (writes may run longer than reads).
+fn pg_open(cfg, name, target, timeout_ms=120000) {
+  ep = ensure_reachable(cfg, name, target)
+  creds = resolve_credentials(cfg, target)
+  if blank(creds["user"]) { throw f"no user for target '{name}'" }
+  try { return pg_connect(pg_options(target, ep, creds, timeout_ms)) } catch e {
+    # A cached secret may have been rotated: fetch it again once.
+    if index_of(lower(str(e)), "password") < 0 && index_of(lower(str(e)), "authentication") < 0 { throw e }
+    forget_credentials()
+    return pg_connect(pg_options(target, ep, resolve_credentials(cfg, target), timeout_ms))
+  }
+}
+
+# The query runs inside a READ ONLY transaction, so the server refuses writes the guard cannot see
+# (for example a function that modifies data).
+fn pg_read_only_query(conn, sql) {
+  pg_exec(conn, "BEGIN TRANSACTION READ ONLY")
+  res = null
+  err = null
+  try { res = pg_query(conn, sql) } catch e { err = e }
+  try { pg_exec(conn, "ROLLBACK") } catch e2 { }
+  if err != null { throw err }
+  return res
+}
+
+fn pg_run(cfg, name, target, sql, max_rows) {
+  conn = pg_open(cfg, name, target)
+  res = null
+  err = null
+  try { res = pg_read_only_query(conn, sql) } catch e { err = e }
+  try { pg_close(conn) } catch e2 { }
+  if err != null { throw err }
+  rows = res["rows"]
+  if len(rows) > max_rows { rows = slice(rows, 0, max_rows) }
+  return {"columns": res["columns"], "rows": rows, "total": res["row_count"]}
+}
+
+# ---- desktop tools -------------------------------------------------------------------------------
+
+fn tool_path(cfg, key, names) {
+  configured = section(cfg, "tools")[key]
+  if !blank(configured) {
+    p = expand_home(configured)
+    if fileExists(p) { return p }
+    throw f"tools.{key} does not exist: {configured}"
+  }
+  for n in names {
+    w = which(n)
+    if w != null { return w }
+  }
+  return null
+}
+
+# DBeaver's -con option; the password is left out so it never shows in the process list.
+fn dbeaver_con(name, target, ep, user) {
+  ty = target["type"]
+  drivers = {"postgres": "postgresql", "mysql": "mysql8", "sqlite": "sqlite_jdbc", "duckdb": "duckdb_jdbc"}
+  drv = drivers[ty]
+  if drv == null { throw f"DBeaver cannot open {ty} targets from dbdoc yet" }
+  parts = ["driver=" + drv, "name=dbdoc-" + name, "connect=true", "openConsole=true", "savePassword=false"]
+  if DRIVERS[ty]["kind"] == "file" {
+    push(parts, "database=" + expand_home(target["path"]))
+    return join(parts, "|")
+  }
+  push(parts, "host=" + ep["host"])
+  push(parts, "port=" + str(ep["port"]))
+  if !blank(target["database"]) { push(parts, "database=" + target["database"]) }
+  if !blank(user) { push(parts, "user=" + user) }
+  return join(parts, "|")
+}
+
+fn mongo_uri(target, ep, user) {
+  auth = ""
+  if !blank(user) { auth = user + "@" }
+  db = target["database"]
+  if blank(db) { db = "" }
+  q = ["directConnection=true"]
+  mode = tls_mode(target)
+  if mode == "require" {
+    push(q, "tls=true")
+    if ep["tunnel"] { push(q, "tlsAllowInvalidHostnames=true") }
+  }
+  return f"mongodb://{auth}{ep['host']}:{ep['port']}/{db}?" + join(q, "&")
+}
+
+fn launch_gui(cfg, name, target, ep) {
+  user = target["user"]
+  if target["type"] == "mongodb" {
+    exe = tool_path(cfg, "compass", ["mongodb-compass", "MongoDBCompass"])
+    if exe == null { throw "MongoDB Compass was not found; set tools.compass in the config" }
+    proc_spawn([exe, mongo_uri(target, ep, user)], {"detach": true})
+    return "MongoDB Compass"
+  }
+  exe = tool_path(cfg, "dbeaver", ["dbeaver", "dbeaver-cli"])
+  if exe == null { throw "DBeaver was not found; set tools.dbeaver in the config" }
+  proc_spawn([exe, "-con", dbeaver_con(name, target, ep, user)], {"detach": true})
+  return "DBeaver"
+}

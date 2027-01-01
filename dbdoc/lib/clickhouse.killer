@@ -1,0 +1,430 @@
+# ClickHouse over its HTTP interface (the Killer http_request builtin: no client library, the user,
+# password and SQL never reach a command line).
+#
+# The SQL is POSTed as the request body with `FORMAT JSON` appended. Every request also carries the
+# settings readonly=1 (the server refuses writes and settings changes), max_result_rows with
+# result_overflow_mode=break (the server stops sending after the limit) and max_execution_time.
+# A user whose profile is already readonly=1 may not change settings at all; then the request is
+# sent without them (the server is read-only for that user anyway). Writes (ch_write_call, used by
+# write_sql.killer for targets with "access": "write") send neither readonly=1 nor FORMAT JSON.
+#
+# Ports: 8123 is plain HTTP, 8443 is HTTPS. tls.mode require (or port 8443 / 443) uses HTTPS;
+# a password is only sent over plain HTTP to a local address or a tunnel, or with tls.mode disable.
+
+CH_FIRST = ["select", "with", "show", "describe", "desc", "explain", "exists"]
+# Words that write or change server state anywhere in a statement.
+CH_WRITE_WORDS = ["insert", "into", "delete", "update", "alter", "drop", "truncate", "create", "optimize", "kill",
+  "grant", "revoke", "attach", "detach", "rename", "exchange", "undrop"]
+# Table functions that reach files, other servers or programs: refused even in a SELECT.
+CH_EXTERNAL = ["url", "urlcluster", "file", "filecluster", "s3", "s3cluster", "gcs", "hdfs", "hdfscluster", "azureblobstorage",
+  "azureblobstoragecluster", "remote", "remotesecure", "mysql", "postgresql", "mongodb", "redis", "sqlite", "jdbc", "odbc",
+  "executable", "input", "deltalake", "iceberg", "hudi"]
+CH_SYSTEM_DBS = ["system", "INFORMATION_SCHEMA", "information_schema"]
+
+# Users whose profile is readonly=1 (they may not send settings), per target.
+CH_NOSET = {}
+
+# Local copies of inspect/monitor helpers (those files import this one, so it cannot import them).
+fn ch_num(v) {
+  if v == null || v == "" { return null }
+  try { return float(v) } catch e { return null }
+}
+
+fn ch_truthy(v) {
+  return v == true || v == 1 || v == "1" || v == "true"
+}
+
+# ---- the read-only guard -------------------------------------------------------------------------
+
+# Names of the functions a statement calls (a word followed by "(").
+fn ch_called(body) {
+  out = []
+  text = lower(body)
+  cur = ""
+  i = 0
+  n = len(text)
+  while i < n {
+    c = text[i]
+    if index_of(WORD_CHARS, c) >= 0 {
+      cur = cur + c
+      i = i + 1
+    } else {
+      if cur != "" {
+        j = i
+        while j < n && (text[j] == " " || text[j] == "\t" || text[j] == "\n" || text[j] == "\r") { j = j + 1 }
+        if j < n && text[j] == "(" { push(out, cur) }
+        cur = ""
+      }
+      i = i + 1
+    }
+  }
+  return out
+}
+
+fn ch_problem(sql) {
+  body = trim(sql_strip(str(sql)))
+  while ends_with(body, ";") { body = trim(slice(body, 0, len(body) - 1)) }
+  if body == "" { return "the query is empty" }
+  if index_of(body, ";") >= 0 { return "only one statement is allowed per query" }
+  words = sql_words(body)
+  if len(words) == 0 { return "the query has no SQL keywords" }
+  if !(words[0] in CH_FIRST) {
+    return f"'{words[0]}' statements are not allowed; dbdoc only runs read-only ClickHouse queries (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, EXISTS)"
+  }
+  for w in words {
+    if w in CH_WRITE_WORDS { return f"the query uses '{w}', which can change data; dbdoc only runs read-only queries" }
+  }
+  for f in ch_called(body) {
+    if f in CH_EXTERNAL { return f"the table function {f}() reaches outside the server; dbdoc does not run it" }
+  }
+  return null
+}
+
+# ---- requests ------------------------------------------------------------------------------------
+
+# True when the statement ends with its own FORMAT clause (then dbdoc does not add FORMAT JSON).
+fn ch_has_format(sql) {
+  words = sql_words(sql_strip(sql))
+  n = len(words)
+  return n >= 2 && words[n - 2] == "format"
+}
+
+fn ch_body(sql, write=false) {
+  s = trim(str(sql))
+  while ends_with(s, ";") { s = trim(slice(s, 0, len(s) - 1)) }
+  if write || ch_has_format(s) { return s }
+  return s + "\nFORMAT JSON"
+}
+
+# The URL query string: the read-only settings, unless the user may not send settings. A write
+# (write true) sends only max_execution_time: no readonly=1 and no result limits.
+fn ch_params(max_rows, timeout_s, settings_ok, write=false) {
+  if !settings_ok { return "" }
+  p = []
+  if !write { p = ["readonly=1", "max_result_rows=" + str(int(max_rows) + 1), "result_overflow_mode=break"] }
+  if timeout_s != null && timeout_s > 0 { push(p, "max_execution_time=" + str(int(timeout_s))) }
+  if len(p) == 0 { return "" }
+  return "?" + join(p, "&")
+}
+
+fn ch_is_local(host) {
+  h = lower(str(host))
+  return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+# "https" or "http" for an endpoint: tls.mode require or a TLS port means HTTPS.
+fn ch_scheme(target, ep) {
+  mode = tls_mode(target)
+  if mode == "disable" { return "http" }
+  if mode == "require" { return "https" }
+  port = ep["port"]
+  if ep["tunnel"] { port = target["via"]["remote_port"] }
+  if port == 8443 || port == 443 { return "https" }
+  return "http"
+}
+
+fn ch_headers(creds, database) {
+  h = {"Content-Type": "text/plain; charset=utf-8", "Accept": "application/json"}
+  user = creds["user"]
+  if blank(user) { user = "default" }
+  h["X-ClickHouse-User"] = user
+  if creds["password"] != null { h["X-ClickHouse-Key"] = creds["password"] }
+  if !blank(database) { h["X-ClickHouse-Database"] = database }
+  return h
+}
+
+# {base, opts, scheme}: the URL prefix and the http_request options (TLS, tunnel route, login).
+fn ch_request(cfg, name, target) {
+  ep = ensure_reachable(cfg, name, target)
+  scheme = ch_scheme(target, ep)
+  creds = resolve_credentials(cfg, target)
+  if scheme == "http" && creds["password"] != null && tls_mode(target) != "disable" && !ep["tunnel"] && !ch_is_local(ep["host"]) {
+    throw "refusing to send the password over plain HTTP; use tls.mode require (HTTPS, port 8443), or tls.mode disable if that is really what you want"
+  }
+  t = target["tls"]
+  o = {"allow_private": true, "headers": ch_headers(creds, target["database"])}
+  if scheme == "http" { o["allow_http"] = true }
+  host = ep["host"]
+  port = ep["port"]
+  # Through a tunnel the certificate names the real server: connect to the tunnel, check that name.
+  if ep["tunnel"] && scheme == "https" {
+    real = target["host"]
+    if type(t) == "dict" && !blank(t["server_name"]) { real = t["server_name"] }
+    if !blank(real) {
+      rport = target["via"]["remote_port"]
+      o["connect_to"] = real + ":" + str(rport) + ":127.0.0.1:" + str(port)
+      host = real
+      port = rport
+    }
+  }
+  if type(t) == "dict" && !blank(t["ca_file"]) { o["ca_file"] = expand_home(t["ca_file"]) }
+  return {"base": scheme + "://" + host + ":" + str(port) + "/", "opts": o, "scheme": scheme}
+}
+
+# First line of a ClickHouse error ("Code: 60. DB::Exception: Table x doesn't exist. (UNKNOWN_TABLE)").
+fn ch_error_text(text) {
+  s = first_line(str(text))
+  if len(s) > 500 { s = slice(s, 0, 500) + "..." }
+  return s
+}
+
+fn ch_settings_refused(msg) {
+  m = lower(msg)
+  return index_of(m, "readonly") >= 0 && (index_of(m, "cannot modify") >= 0 || index_of(m, "cannot override") >= 0 || index_of(m, "setting") >= 0)
+}
+
+fn ch_post(req, sql, max_rows, timeout_s, settings_ok, write=false) {
+  o = {}
+  for k in keys(req["opts"]) { o[k] = req["opts"][k] }
+  o["method"] = "POST"
+  o["url"] = req["base"] + ch_params(max_rows, timeout_s, settings_ok, write)
+  o["body"] = ch_body(sql, write)
+  o["timeout"] = timeout_s + 15
+  return http_request(o)
+}
+
+# One request; the response ({status, headers, body}) or an error with ClickHouse's message.
+fn ch_send(cfg, name, target, sql, max_rows, timeout_s, write) {
+  req = ch_request(cfg, name, target)
+  settings_ok = CH_NOSET[name] != true
+  resp = ch_post(req, sql, max_rows, timeout_s, settings_ok, write)
+  status = int(resp["status"])
+  if status >= 400 && settings_ok && ch_settings_refused(str(resp["body"])) {
+    if !write { CH_NOSET[name] = true }
+    resp = ch_post(req, sql, max_rows, timeout_s, false, write)
+    status = int(resp["status"])
+  }
+  if status >= 400 {
+    msg = ch_error_text(str(resp["body"]))
+    if status == 401 || status == 403 || index_of(msg, "AUTHENTICATION_FAILED") >= 0 { msg = msg + " (check the user and password)" }
+    throw f"ClickHouse refused the query ({status}): {msg}"
+  }
+  return resp
+}
+
+# The raw reply to one statement: parsed JSON, or the text when the user asked for another format.
+fn ch_call(cfg, name, target, sql, max_rows, timeout_s=120) {
+  text = str(ch_send(cfg, name, target, sql, max_rows, timeout_s, false)["body"])
+  if trim(text) == "" { return null }
+  try { return json_parse(text) } catch e { return text }
+}
+
+# A statement that changes data (no readonly=1, no FORMAT added): {status, headers, body}.
+fn ch_write_call(cfg, name, target, sql, timeout_s=300) {
+  return ch_send(cfg, name, target, sql, 0, timeout_s, true)
+}
+
+# ---- results -------------------------------------------------------------------------------------
+
+# FORMAT JSON reply -> {columns, rows, total, note}. Other formats come back one line per row.
+fn ch_result(reply, max_rows) {
+  if type(reply) == "string" {
+    rows = []
+    for l in split(replace(reply, "\r\n", "\n"), "\n") { if l != "" { push(rows, {"line": l}) } }
+    return result_of(rows, max_rows)
+  }
+  if reply == null { return {"columns": [], "rows": [], "total": 0} }
+  cols = []
+  types = []
+  if type(reply["meta"]) == "array" {
+    for m in reply["meta"] {
+      push(cols, m["name"])
+      push(types, m["type"])
+    }
+  }
+  data = reply["data"]
+  if type(data) != "array" { data = [] }
+  if len(cols) == 0 && len(data) > 0 { cols = keys(data[0]) }
+  total = len(data)
+  rows = data
+  if total > max_rows { rows = slice(data, 0, max_rows) }
+  out = {"columns": cols, "rows": rows, "total": total, "types": types}
+  parts = []
+  st = reply["statistics"]
+  if type(st) == "dict" {
+    if st["elapsed"] != null { push(parts, str(int(st["elapsed"] * 100000) / 100) + " ms on the server") }
+    if st["rows_read"] != null { push(parts, str(st["rows_read"]) + " rows read") }
+  }
+  if reply["rows_before_limit_at_least"] != null { push(parts, "at least " + str(reply["rows_before_limit_at_least"]) + " rows before LIMIT") }
+  if len(parts) > 0 { out["note"] = join(parts, ", ") }
+  return out
+}
+
+fn ch_rows(cfg, name, target, sql, max_rows=10000) {
+  return ch_result(ch_call(cfg, name, target, sql, max_rows, 120), max_rows)["rows"]
+}
+
+fn ch_run(cfg, name, target, sql, max_rows, timeout_s) {
+  return ch_result(ch_call(cfg, name, target, sql, max_rows, timeout_s), max_rows)
+}
+
+# ---- browsing ------------------------------------------------------------------------------------
+
+fn ch_system_list() {
+  out = []
+  for d in CH_SYSTEM_DBS { push(out, sql_literal(d)) }
+  return join(out, ", ")
+}
+
+fn ch_ping(cfg, name, target) {
+  row = ch_rows(cfg, name, target, "select currentUser() as login, currentDatabase() as db, version() as v", 1)[0]
+  scheme = ch_scheme(target, target_endpoint(target))
+  return f"login OK as {row['login']} on {row['db']} (ClickHouse {row['v']}, {scheme})"
+}
+
+fn ch_tables_sql() {
+  return "select database as `schema`, name, concat(lower(engine), if(total_rows is null, '', concat(', ', toString(total_rows), ' rows'))) as kind from system.tables where database not in (" + ch_system_list() + ") and not is_temporary order by database, name"
+}
+
+fn ch_tables(cfg, name, target) {
+  rows = ch_rows(cfg, name, target, ch_tables_sql(), 20000)
+  for r in rows { r["query"] = sql_open_query(target, r["schema"], r["name"]) }
+  return rows
+}
+
+fn ch_columns_sql(schema, table) {
+  return "select name, type, if(startsWith(type, 'Nullable'), 'YES', 'NO') as nullable from system.columns where database = " + sql_literal(schema) + " and table = " + sql_literal(table) + " order by position"
+}
+
+fn ch_columns(cfg, name, target, schema, table) {
+  return ch_rows(cfg, name, target, ch_columns_sql(schema, table), 5000)
+}
+
+fn ch_section(cfg, name, target, sql, label, notes) {
+  try { return ch_rows(cfg, name, target, sql, 5000) } catch e {
+    push(notes, label + ": " + first_line(str(e)))
+    return []
+  }
+}
+
+fn ch_table_info(cfg, name, target, schema, table) {
+  notes = []
+  info = {"schema": schema, "table": table, "type": "clickhouse", "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "stats": {}, "ddl": null, "notes": notes}
+  where = "database = " + sql_literal(schema) + " and table = " + sql_literal(table)
+  for c in ch_section(cfg, name, target, "select name, type, default_kind, default_expression, is_in_primary_key, is_in_sorting_key, comment from system.columns where " + where + " order by position", "columns", notes) {
+    d = null
+    if !blank(c["default_expression"]) { d = str(c["default_kind"]) + " " + str(c["default_expression"]) }
+    desc = c["comment"]
+    if blank(desc) { desc = null }
+    if ch_truthy(c["is_in_sorting_key"]) && !ch_truthy(c["is_in_primary_key"]) { desc = "sorting key" }
+    nullable = "NO"
+    if starts_with(str(c["type"]), "Nullable") { nullable = "YES" }
+    push(info["columns"], {"name": c["name"], "type": c["type"], "nullable": nullable, "default": d, "pk": ch_truthy(c["is_in_primary_key"]), "description": desc})
+  }
+  tw = "database = " + sql_literal(schema) + " and name = " + sql_literal(table)
+  t = ch_section(cfg, name, target, "select lower(engine) as kind, engine_full, total_rows, total_bytes, partition_key, sorting_key, primary_key, create_table_query, comment, metadata_modification_time from system.tables where " + tw, "table", notes)
+  if len(t) > 0 {
+    r = t[0]
+    info["ddl"] = r["create_table_query"]
+    info["stats"] = {"kind": r["kind"], "engine": r["engine_full"], "rows_estimate": ch_num(r["total_rows"]), "total_bytes": ch_num(r["total_bytes"]),
+      "partition_key": r["partition_key"], "sorting_key": r["sorting_key"], "description": r["comment"], "updated": r["metadata_modification_time"]}
+    if !blank(r["primary_key"]) {
+      push(info["indexes"], {"name": "PRIMARY KEY", "is_unique": false, "is_primary": true, "definition": "primary key (" + str(r["primary_key"]) + "), sorted by (" + str(r["sorting_key"]) + ")", "bytes": null})
+    }
+  }
+  for ix in ch_section(cfg, name, target, "select name, type_full, expr, granularity, data_compressed_bytes from system.data_skipping_indices where " + where + " order by name", "skipping indexes", notes) {
+    push(info["indexes"], {"name": ix["name"], "is_unique": false, "is_primary": false, "definition": "INDEX " + str(ix["name"]) + " " + str(ix["expr"]) + " TYPE " + str(ix["type_full"]) + " GRANULARITY " + str(ix["granularity"]), "bytes": ch_num(ix["data_compressed_bytes"])})
+  }
+  p = ch_section(cfg, name, target, "select count() as parts, uniqExact(partition_id) as partitions, sum(bytes_on_disk) as bytes_on_disk, sum(data_compressed_bytes) as compressed_bytes, sum(data_uncompressed_bytes) as uncompressed_bytes, sum(rows) as part_rows from system.parts where active and " + where, "parts", notes)
+  if len(p) > 0 && ch_num(p[0]["parts"]) != null && ch_num(p[0]["parts"]) > 0 {
+    for k in keys(p[0]) { info["stats"][k] = ch_num(p[0][k]) }
+  }
+  push(notes, "ClickHouse has no foreign keys; the primary key is a sparse index over the sorting key.")
+  return info
+}
+
+# ---- explain -------------------------------------------------------------------------------------
+
+fn ch_text(rows) {
+  out = []
+  for r in rows {
+    for k in keys(r) { push(out, str(r[k])) }
+  }
+  return join(out, "\n")
+}
+
+# EXPLAIN with index use; analyze adds the processing pipeline. Neither runs the query.
+fn ch_explain(cfg, name, target, sql, analyze) {
+  words = sql_words(sql_strip(sql))
+  if !(words[0] in ["select", "with"]) { throw "Explain works for SELECT queries" }
+  plan = null
+  try { plan = ch_text(ch_rows(cfg, name, target, "EXPLAIN indexes = 1 " + sql, 5000)) } catch e {
+    plan = ch_text(ch_rows(cfg, name, target, "EXPLAIN " + sql, 5000))
+  }
+  text = plan
+  if analyze {
+    text = text + "\n\nPipeline (EXPLAIN PIPELINE):\n" + ch_text(ch_rows(cfg, name, target, "EXPLAIN PIPELINE " + sql, 5000))
+  } else {
+    text = text + "\n\nExplain (analyze) adds the processing pipeline (EXPLAIN PIPELINE). ClickHouse plans are estimates; nothing is run."
+  }
+  return {"kind": "text", "analyzed": false, "text": text}
+}
+
+# ---- metrics -------------------------------------------------------------------------------------
+
+# system.metrics (gauges) and system.events (counters since start) -> metric keys.
+CH_GAUGES = {"Query": "queries_running", "Merge": "merges_running", "TCPConnection": "tcp_connections", "HTTPConnection": "http_connections",
+  "MemoryTracking": "memory_bytes", "PartMutation": "mutations_running", "ReplicatedChecks": "replicated_checks", "DelayedInserts": "delayed_inserts_now"}
+CH_COUNTERS = {"Query": "queries_total", "SelectQuery": "select_queries", "InsertQuery": "insert_queries", "FailedQuery": "failed_queries",
+  "SelectedRows": "read_rows", "SelectedBytes": "read_bytes", "InsertedRows": "inserted_rows", "InsertedBytes": "inserted_bytes",
+  "MergedRows": "merged_rows", "DelayedInserts": "delayed_inserts", "RejectedInserts": "rejected_inserts"}
+
+fn ch_in_list(names) {
+  out = []
+  for k in names { push(out, sql_literal(k)) }
+  return join(out, ", ")
+}
+
+fn ch_metric_values(gauges, counters) {
+  v = {}
+  for r in gauges {
+    k = CH_GAUGES[r["metric"]]
+    if k != null { v[k] = ch_num(r["value"]) }
+  }
+  for r in counters {
+    k = CH_COUNTERS[r["event"]]
+    if k != null { v[k] = ch_num(r["value"]) }
+  }
+  for k in keys(CH_COUNTERS) {
+    if v[CH_COUNTERS[k]] == null { v[CH_COUNTERS[k]] = 0 }
+  }
+  if v["tcp_connections"] != null || v["http_connections"] != null {
+    t = v["tcp_connections"]
+    if t == null { t = 0 }
+    h = v["http_connections"]
+    if h == null { h = 0 }
+    v["connections"] = t + h
+  }
+  return v
+}
+
+fn ch_metrics(cfg, name, target) {
+  v = ch_metric_values(
+    ch_rows(cfg, name, target, "select metric, value from system.metrics where metric in (" + ch_in_list(keys(CH_GAUGES)) + ")", 100),
+    ch_rows(cfg, name, target, "select event, value from system.events where event in (" + ch_in_list(keys(CH_COUNTERS)) + ")", 100))
+  notes = []
+  extra = [
+    ["select uptime() as uptime", "uptime"],
+    ["select count() as parts_active, sum(bytes_on_disk) as disk_used_bytes, sum(rows) as rows_total, uniqExact(database, table) as tables from system.parts where active", "parts"],
+    ["select max(c) as max_parts_per_partition from (select count() as c from system.parts where active group by database, table, partition_id)", "parts per partition"],
+    ["select sum(free_space) as disk_free_bytes, sum(total_space) as disk_total_bytes from system.disks", "disks"]]
+  for x in extra {
+    try {
+      r = ch_rows(cfg, name, target, x[0], 1)
+      if len(r) > 0 { for k in keys(r[0]) { v[k] = ch_num(r[0][k]) } }
+    } catch e { push(notes, x[1] + ": " + first_line(str(e))) }
+  }
+  # query_log exists only when the server logs queries; its numbers cover the last 5 minutes.
+  try {
+    r = ch_rows(cfg, name, target, "select count() as log_queries_5m, countIf(exception != '') as log_errors_5m, quantile(0.95)(query_duration_ms) as log_p95_ms from system.query_log where event_time > now() - interval 5 minute and type != 'QueryStart'", 1)
+    if len(r) > 0 { for k in keys(r[0]) { v[k] = ch_num(r[0][k]) } }
+  } catch e { push(notes, "system.query_log is not available (query logging is off or not readable)") }
+  sessions = null
+  try {
+    rows = ch_rows(cfg, name, target, "select query_id, user, round(elapsed, 1) as running_s, read_rows, memory_usage, substring(replaceAll(query, '\\n', ' '), 1, 300) as query from system.processes where query_id != queryID() order by elapsed desc limit 20", 20)
+    sessions = {"columns": ["query_id", "user", "running_s", "read_rows", "memory_usage", "query"], "rows": rows}
+  } catch e { sessions = null }
+  note = null
+  if len(notes) > 0 { note = join(notes, "; ") }
+  return {"values": v, "sessions": sessions, "note": note}
+}

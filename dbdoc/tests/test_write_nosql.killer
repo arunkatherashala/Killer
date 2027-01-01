@@ -1,0 +1,208 @@
+import "../lib/write.killer"
+
+fn wt_err(f) {
+  err = null
+  try { f() } catch e { err = str(e) }
+  return err
+}
+
+test "mongo writes become insert/update/delete/findAndModify commands" {
+  p = wmg_plan("db.orders.insertMany([{a: 1}, {a: 2}], {ordered: false})", "shop")
+  s = p["steps"][0]
+  assert_eq(s["cmd"], "insert")
+  assert_eq(s["value"], "orders")
+  assert_eq(len(s["opts"]["documents"]), 2)
+  assert_eq(s["opts"]["ordered"], false)
+  assert_eq(s["inserts"], 2)
+  s = wmg_plan("use reports; db.orders.updateMany({status: 'open'}, {$set: {status: 'closed'}}, {upsert: true})", "shop")["steps"][0]
+  assert_eq(s["db"], "reports")
+  assert_eq(s["opts"]["updates"][0], {"q": {"status": "open"}, "u": {"$set": {"status": "closed"}}, "multi": true, "upsert": true})
+  assert_eq(s["cap"], null)
+  assert_eq(s["upsert"], true)
+  s = wmg_plan("db.orders.updateOne({_id: ObjectId('65a1b2c3d4e5f60718293a4b')}, [{$set: {n: 1}}])", "shop")["steps"][0]
+  assert_eq(s["opts"]["updates"][0]["q"]["_id"]["$oid"], "65a1b2c3d4e5f60718293a4b")
+  assert_eq(s["opts"]["updates"][0]["multi"], false)
+  assert_eq(s["cap"], 1)
+  s = wmg_plan("db.getCollection('a.b').deleteOne({x: 1})", "shop")["steps"][0]
+  assert_eq(s["value"], "a.b")
+  assert_eq(s["opts"]["deletes"][0]["limit"], 1)
+  assert_eq(wmg_plan("db.a.deleteMany({x: {$lt: 3}})", "shop")["steps"][0]["opts"]["deletes"][0]["limit"], 0)
+  s = wmg_plan("db.a.findOneAndUpdate({x: 1}, {$inc: {n: 1}}, {returnDocument: 'after', sort: {n: -1}, projection: {n: 1}})", "shop")["steps"][0]
+  assert_eq(s["cmd"], "findAndModify")
+  assert_eq(s["opts"], {"query": {"x": 1}, "update": {"$inc": {"n": 1}}, "new": true, "sort": {"n": -1}, "fields": {"n": 1}})
+  assert_eq(wmg_plan("db.a.findOneAndDelete({x: 1})", "shop")["steps"][0]["opts"]["remove"], true)
+  s = wmg_plan("db.a.createIndex({status: 1, day: -1}, {unique: true})", "shop")["steps"][0]
+  assert_eq(s["opts"]["indexes"][0], {"key": {"status": 1, "day": -1}, "name": "status_1_day_-1", "unique": true})
+  s = wmg_plan("db.a.renameCollection('b')", "shop")["steps"][0]
+  assert_eq(s["db"], "admin")
+  assert_eq(s["value"], "shop.a")
+  assert_eq(s["opts"]["to"], "shop.b")
+  assert_eq(wmg_plan("db.a.dropIndexes()", "shop")["steps"][0]["opts"]["index"], "*")
+  assert_eq(wmg_plan("db.dropDatabase()", "shop")["steps"][0]["cmd"], "dropDatabase")
+  assert_eq(wmg_plan("db.createCollection('logs', {capped: true, size: 1000})", "shop")["steps"][0]["opts"]["capped"], true)
+  b = wmg_plan("db.a.bulkWrite([{insertOne: {document: {x: 1}}}, {updateMany: {filter: {}, update: {$set: {y: 2}}}}, {deleteOne: {filter: {x: 1}}}])", "shop")
+  assert_eq(len(b["steps"]), 3)
+  assert_eq(b["steps"][1]["opts"]["updates"][0]["multi"], true)
+  assert_eq(len(b["danger"]), 1)
+}
+
+test "mongo write parsing refuses bad shapes" {
+  assert(index_of(wt_err(fn() { wmg_plan("db.a.updateOne({x: 1}, {y: 2})", "s") }), "update operators") >= 0)
+  assert(index_of(wt_err(fn() { wmg_plan("db.a.replaceOne({x: 1}, {$set: {y: 2}})", "s") }), "without $ operators") >= 0)
+  assert(index_of(wt_err(fn() { wmg_plan("db.a.deleteMany()", "s") }), "needs a filter") >= 0)
+  assert(index_of(wt_err(fn() { wmg_plan("db.a.insertOne([1])", "s") }), "needs a document") >= 0)
+  assert(index_of(wt_err(fn() { wmg_plan("db.a.insertOne({}).limit(1)", "s") }), "cannot be chained") >= 0)
+  assert(index_of(wt_err(fn() { wmg_plan("db.a.mapReduce()", "s") }), "not supported") >= 0)
+  assert(index_of(wt_err(fn() { wmg_plan("db.shutdownServer()", "s") }), "not supported") >= 0)
+  assert(index_of(wt_err(fn() { wmg_plan("{insert: 'a'}", "s") }), "start with db.") >= 0)
+}
+
+test "mongo write danger" {
+  assert_eq(mongo_write_danger("db.a.deleteMany({x: 1})"), [])
+  assert_eq(mongo_write_danger("db.a.updateMany({x: 1}, {$set: {y: 1}})"), [])
+  assert_eq(mongo_write_danger("db.a.insertOne({})"), [])
+  assert_eq(mongo_write_danger("db.a.deleteOne({})"), [])
+  assert_eq(len(mongo_write_danger("db.a.deleteMany({})")), 1)
+  assert_eq(len(mongo_write_danger("db.a.updateMany({}, {$set: {y: 1}})")), 1)
+  assert_eq(len(mongo_write_danger("db.a.drop()")), 1)
+  assert_eq(len(mongo_write_danger("db.dropDatabase()")), 1)
+  assert_eq(len(mongo_write_danger("db.a.dropIndex('x_1')")), 1)
+  assert_eq(len(mongo_write_danger("db.a.dropIndexes()")), 1)
+  assert_eq(len(mongo_write_danger("db.a.renameCollection('b', true)")), 1)
+  assert_eq(mongo_write_danger("not mongo"), [])
+}
+
+test "mongo insert dry run estimates without a server" {
+  t = {"type": "mongodb", "host": "127.0.0.1", "port": 1, "access": "write", "database": "shop"}
+  r = mongo_write({}, "m", t, "db.a.insertMany([{x: 1}, {x: 2}, {x: 3}])", false, 100, 30)
+  assert_eq(r["committed"], false)
+  assert_eq(r["estimate"], true)
+  assert_eq(r["affected"], 3)
+  assert_eq(r["note"], "estimate: 3 documents would be inserted; nothing was changed")
+  r = mongo_write({}, "m", t, "db.a.createIndex({x: 1})", false, 100, 30)
+  assert_eq(r["previewed"], false)
+  assert_eq(r["affected"], null)
+  assert_eq(r["note"], "cannot preview; nothing was run")
+  assert(index_of(r["rows"][0]["command"], "createIndexes") >= 0)
+  r = run_write({}, "m", t, "db.a.deleteMany({})", {})
+  assert_eq(r["needs_confirm"], true)
+}
+
+test "redis write refusals and danger" {
+  assert(wrd_refusal(["SHUTDOWN"]) != null)
+  assert(wrd_refusal(["config", "SET", "maxmemory", "1"]) != null)
+  assert(wrd_refusal(["ACL", "setuser", "bob"]) != null)
+  assert(wrd_refusal(["replicaof", "h", "1"]) != null)
+  assert(wrd_refusal(["MIGRATE", "h", "1", "k", "0", "5"]) != null)
+  assert(wrd_refusal(["debug", "sleep", "1"]) != null)
+  assert(wrd_refusal(["MODULE", "load", "x"]) != null)
+  assert(wrd_refusal(["subscribe", "c"]) != null)
+  assert(wrd_refusal(["multi"]) != null)
+  assert_eq(wrd_refusal(["SET", "k", "v"]), null)
+  assert_eq(wrd_refusal(["acl", "whoami"]), null)
+  assert_eq(redis_write_danger("SET k v"), [])
+  assert_eq(redis_write_danger("DEL a b"), [])
+  assert_eq(len(redis_write_danger("FLUSHALL")), 1)
+  assert_eq(len(redis_write_danger("flushdb async")), 1)
+  assert_eq(len(redis_write_danger("DEL a user:* b?")), 2)
+  assert_eq(len(redis_write_danger("UNLINK 'sess:*'")), 1)
+  assert_eq(len(redis_write_danger("EVALSHA abc 0")), 1)
+  assert_eq(len(redis_write_danger("EVAL \"for _, k in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('DEL', k) end\" 0 x*")), 2)
+  assert_eq(redis_write_danger("SET \"unclosed"), [])
+  t = {"type": "redis", "host": "127.0.0.1", "port": 1, "access": "write"}
+  assert(index_of(wt_err(fn() { redis_write({}, "r", t, "CONFIG SET save ''", true, 10, 10) }), "refused") >= 0)
+  r = redis_write({}, "r", t, "SET k v", false, 10, 10)
+  assert_eq(r["previewed"], false)
+  assert_eq(r["note"], "cannot preview; nothing was run")
+  assert_eq(r["rows"][0]["command"], "SET k v")
+}
+
+test "dynamodb PartiQL writes parse, and danger flags a missing WHERE" {
+  p = wdy_parse("UPDATE \"orders\" SET \"status\" = 'where' WHERE \"pk\" = 'a1' AND \"sk\" = 2 RETURNING ALL NEW *;")
+  assert_eq(p["kind"], "update")
+  assert_eq(p["table"], "orders")
+  assert_eq(p["where"], "\"pk\" = 'a1' AND \"sk\" = 2")
+  assert_eq(p["returning"], true)
+  p = wdy_parse("delete from orders\nwhere pk = 'a1'")
+  assert_eq(p["table"], "orders")
+  assert_eq(p["where"], "pk = 'a1'")
+  assert_eq(wdy_parse("INSERT INTO \"my table\" VALUE {'pk': 'a1'}")["table"], "my table")
+  assert(index_of(wt_err(fn() { wdy_parse("SELECT * FROM t") }), "INSERT, UPDATE or DELETE") >= 0)
+  assert(index_of(wt_err(fn() { wdy_parse("DELETE FROM t WHERE pk = 1; DELETE FROM t WHERE pk = 2") }), "one statement") >= 0)
+  assert_eq(wdy_full_key("\"pk\" = 'a1' AND sk = 2", ["pk", "sk"]), true)
+  assert_eq(wdy_full_key("pk = 'a1'", ["pk", "sk"]), false)
+  assert_eq(wdy_full_key("pk IN ['a', 'b']", ["pk"]), false)
+  assert_eq(dynamo_write_danger("UPDATE t SET a = 1 WHERE pk = 'x'"), [])
+  assert_eq(dynamo_write_danger("INSERT INTO t VALUE {'pk': 'x'}"), [])
+  assert_eq(len(dynamo_write_danger("UPDATE t SET a = 'where'")), 1)
+  assert_eq(len(dynamo_write_danger("DELETE FROM t")), 1)
+  r = dynamo_write({}, "d", {"type": "dynamodb", "access": "write"}, "INSERT INTO t VALUE {'pk': 'x'}", false, 10, 10)
+  assert_eq(r["affected"], 1)
+  assert_eq(r["estimate"], true)
+  assert_eq(r["committed"], false)
+  r = dynamo_write({}, "d", {"type": "dynamodb", "access": "write"}, "DELETE FROM t", false, 10, 10)
+  assert_eq(r["previewed"], false)
+}
+
+test "search writes: allowed APIs, refused admin, bulk NDJSON" {
+  assert_eq(wes_check(wes_parse("PUT orders"))["op"], "index_create")
+  assert_eq(wes_check(wes_parse("DELETE orders"))["op"], "index_delete")
+  assert_eq(wes_check(wes_parse("POST orders/_doc\n{a: 1}"))["op"], "doc_put")
+  assert_eq(wes_check(wes_parse("PUT orders/_doc/1\n{a: 1}"))["id"], "1")
+  assert_eq(wes_check(wes_parse("DELETE orders/_doc/1"))["op"], "doc_delete")
+  assert_eq(wes_check(wes_parse("PUT orders/_create/1\n{a: 1}"))["op"], "doc_create")
+  assert_eq(wes_check(wes_parse("POST orders/_update/1\n{doc: {a: 2}}"))["op"], "doc_update")
+  assert_eq(wes_check(wes_parse("POST orders/_update_by_query?conflicts=proceed\n{query: {term: {a: 1}}, script: {source: 'ctx._source.a = 2'}}"))["op"], "ubq")
+  assert_eq(wes_check(wes_parse("POST orders/_delete_by_query\n{query: {term: {a: 1}}}"))["op"], "dbq")
+  assert_eq(wes_check(wes_parse("PUT orders/_mapping\n{properties: {b: {type: 'keyword'}}}"))["op"], "mapping")
+  assert_eq(wes_check(wes_parse("PUT orders/_settings\n{index: {number_of_replicas: 0}}"))["op"], "settings")
+  assert_eq(wes_check(wes_parse("POST _aliases\n{actions: [{add: {index: 'orders', alias: 'o'}}]}"))["op"], "aliases")
+  assert_eq(wes_check(wes_parse("PUT orders/_alias/o"))["op"], "alias")
+  assert_eq(wes_check(wes_parse("POST orders/_refresh"))["op"], "refresh")
+  b = wes_parse("POST _bulk\n{index: {_index: 'orders', _id: '1'}}\n{a: 1}\n{delete: {_index: 'orders', _id: '2'}}\n{update: {_index: 'orders', _id: '3'}}\n{doc: {a: 3}}")
+  assert_eq(wes_check(b)["op"], "bulk")
+  assert_eq(len(b["bulk"]), 3)
+  assert_eq(b["body"], "{\"index\":{\"_index\":\"orders\",\"_id\":\"1\"}}\n{\"a\":1}\n{\"delete\":{\"_index\":\"orders\",\"_id\":\"2\"}}\n{\"update\":{\"_index\":\"orders\",\"_id\":\"3\"}}\n{\"doc\":{\"a\":3}}\n")
+  assert(index_of(wt_err(fn() { wes_parse("POST _bulk\n{index: {}}") }), "next line") >= 0)
+  assert(index_of(wt_err(fn() { wes_parse("POST _bulk\n{a: 1}") }), "expected an action") >= 0)
+  for bad in ["PUT _cluster/settings\n{persistent: {}}", "PUT _snapshot/repo\n{type: 'fs'}", "POST _security/user/bob\n{}",
+      "POST _plugins/_security/api/internalusers/bob\n{}", "POST _nodes/_shutdown", "DELETE _all", "POST _reindex\n{}",
+      "POST orders/_close", "PUT _template/t\n{}", "DELETE orders/_doc", "PUT orders/_doc\n{a: 1}", "POST orders/_update/1",
+      "PUT _settings\n{a: 1}", "SELECT * FROM orders", "GET _snapshot", "PATCH orders"] {
+    assert(index_of(wt_err(fn() { wes_check(wes_parse(bad)) }), "refused") >= 0)
+  }
+}
+
+test "search write danger and dry-run counts" {
+  assert_eq(es_write_danger("POST orders/_doc\n{a: 1}"), [])
+  assert_eq(es_write_danger("POST orders/_delete_by_query\n{query: {term: {a: 1}}}"), [])
+  assert_eq(es_write_danger("POST orders/_delete_by_query?q=a:1"), [])
+  assert_eq(len(es_write_danger("DELETE orders")), 1)
+  assert_eq(len(es_write_danger("POST orders/_delete_by_query\n{query: {match_all: {}}}")), 1)
+  assert_eq(len(es_write_danger("POST orders/_delete_by_query")), 1)
+  assert_eq(len(es_write_danger("POST orders/_update_by_query\n{script: {source: 'x'}}")), 1)
+  assert_eq(len(es_write_danger("DELETE logs-*")), 2)
+  assert_eq(len(es_write_danger("POST a,b/_doc\n{x: 1}")), 1)
+  assert_eq(es_write_danger("POST logs-*/_refresh"), [])
+  assert_eq(len(es_write_danger("POST _aliases\n{actions: [{remove_index: {index: 'old'}}]}")), 1)
+  assert_eq(es_write_danger("PUT _cluster/settings\n{}"), [])
+  c = wes_count_request(wes_parse("POST orders/_delete_by_query?conflicts=proceed&q=a:1"), "orders")
+  assert_eq(c, {"path": "orders/_count?q=a:1", "body": null})
+  c = wes_count_request(wes_parse("POST orders/_update_by_query\n{query: {term: {a: 1}}, script: {source: 'x'}}"), "orders")
+  assert_eq(c, {"path": "orders/_count", "body": {"query": {"term": {"a": 1}}}})
+  t = {"type": "opensearch", "host": "127.0.0.1", "port": 1, "access": "write"}
+  r = es_write({}, "o", t, "PUT orders/_doc/1\n{a: 1}", false, 10, 10)
+  assert_eq(r["affected"], 1)
+  assert_eq(r["estimate"], true)
+  assert_eq(r["note"], "estimate: 1 documents would be written; nothing was changed")
+  r = es_write({}, "o", t, "PUT orders/_mapping\n{properties: {}}", false, 10, 10)
+  assert_eq(r["previewed"], false)
+  assert_eq(r["note"], "cannot preview; nothing was run")
+  r = wes_bulk_result({"errors": true, "items": [{"index": {"_index": "o", "_id": "1", "status": 201, "result": "created"}},
+    {"delete": {"_index": "o", "_id": "2", "status": 404, "result": "not_found"}},
+    {"update": {"_index": "o", "_id": "3", "status": 404, "error": {"type": "document_missing_exception", "reason": "missing"}}}]}, 10)
+  assert_eq(r["affected"], 1)
+  assert_eq(r["committed"], true)
+  assert_eq(len(r["rows"]), 3)
+  assert(index_of(r["note"], "1 of 3 actions failed") >= 0)
+}

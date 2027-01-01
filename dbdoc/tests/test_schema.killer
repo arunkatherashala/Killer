@@ -1,0 +1,88 @@
+import "../lib/schema.killer"
+
+fn schema_fixture(tag, ddl) {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  p = pathJoin(base, "dbdoc-test-schema-" + tag + "-" + str(time_ms()) + ".db")
+  c = conn_open("sqlite:" + p)
+  for s in ddl { conn_exec(c, s) }
+  conn_close(c)
+  return p
+}
+
+fn schema_find(changes, change, object, name) {
+  for c in changes { if c["change"] == change && c["object"] == object && c["name"] == name { return c } }
+  return null
+}
+
+test "schema diff finds added, removed and changed tables, columns and indexes" {
+  a = schema_fixture("a", ["create table customers (id integer primary key, name text, city text)", "create table old_stuff (x int)", "create index customers_city on customers(city)"])
+  b = schema_fixture("b", ["create table customers (id integer primary key, name text not null, email text)", "create table orders (id integer primary key, customer_id integer)", "create index customers_email on customers(email)"])
+  sa = schema_snapshot({}, "a", {"type": "sqlite", "path": a})
+  sb = schema_snapshot({}, "b", {"type": "sqlite", "path": b})
+  assert_eq(sa["notes"], [])
+  assert_eq(len(sa["tables"]["main.customers"]["columns"]), 3)
+  ch = schema_diff(sa, sb)
+  assert(schema_find(ch, "-", "table", "") != null)
+  assert_eq(schema_find(ch, "-", "table", "")["table"], "main.old_stuff")
+  assert_eq(schema_find(ch, "+", "table", "")["table"], "main.orders")
+  assert_eq(schema_find(ch, "-", "column", "city")["before"], "TEXT")
+  assert_eq(schema_find(ch, "+", "column", "email")["after"], "TEXT")
+  assert_eq(schema_find(ch, "~", "column", "name")["after"], "TEXT not null")
+  assert(schema_find(ch, "-", "index", "customers_city") != null)
+  assert(schema_find(ch, "+", "index", "customers_email") != null)
+  assert_eq(schema_diff(sa, sa), [])
+  assert_eq(schema_diff_summary([]), "no differences")
+}
+
+test "migration SQL makes the first schema match the second" {
+  a = schema_fixture("ma", ["create table customers (id integer primary key, name text, city text)", "create table old_stuff (x int)", "create index customers_city on customers(city)"])
+  b = schema_fixture("mb", ["create table customers (id integer primary key, name text, email text default 'none')", "create table orders (id integer primary key, customer_id integer not null)", "create index customers_email on customers(email)"])
+  ta = {"type": "sqlite", "path": a}
+  sa = schema_snapshot({}, "a", ta)
+  sb = schema_snapshot({}, "b", {"type": "sqlite", "path": b})
+  sql = schema_migration_sql(sa, sb, schema_diff(sa, sb))
+  assert(index_of(sql, "DROP TABLE \"old_stuff\";") >= 0)
+  assert(index_of(sql, "ALTER TABLE \"customers\" DROP COLUMN \"city\";") >= 0)
+  body = []
+  for line in split(sql, "\n") { if !starts_with(line, "--") { push(body, line) } }
+  c = conn_open("sqlite:" + a)
+  for st in split(join(body, "\n"), ";\n") { if !blank(trim(st)) { conn_exec(c, st) } }
+  conn_close(c)
+  assert_eq(schema_diff(schema_snapshot({}, "a", ta), sb), [])
+}
+
+test "postgres and mysql migration statements" {
+  a = {"target": "a", "type": "postgres", "notes": [], "tables": {"public.t": {"schema": "public", "name": "t", "kind": "table", "columns": [{"name": "v", "type": "integer", "nullable": "YES", "default": null}], "indexes": []}}}
+  b = {"target": "b", "type": "postgres", "notes": [], "tables": {"public.t": {"schema": "public", "name": "t", "kind": "table", "columns": [{"name": "v", "type": "bigint", "nullable": "NO", "default": "0"}], "indexes": [{"name": "t_v", "definition": "CREATE INDEX t_v ON public.t USING btree (v)"}]}}}
+  sql = schema_migration_sql(a, b, schema_diff(a, b))
+  assert(index_of(sql, "ALTER TABLE \"public\".\"t\" ALTER COLUMN \"v\" TYPE bigint;") >= 0)
+  assert(index_of(sql, "ALTER COLUMN \"v\" SET NOT NULL;") >= 0)
+  assert(index_of(sql, "ALTER COLUMN \"v\" SET DEFAULT 0;") >= 0)
+  assert(index_of(sql, "CREATE INDEX t_v ON public.t USING btree (v);") >= 0)
+  ma = {"target": "a", "type": "mysql", "notes": [], "tables": {"s.t": {"schema": "s", "name": "t", "kind": "table", "columns": [{"name": "v", "type": "int", "nullable": "YES", "default": null}], "indexes": [{"name": "PRIMARY", "definition": "UNIQUE BTREE (v)"}]}}}
+  mb = {"target": "b", "type": "mysql", "notes": [], "tables": {"s.t": {"schema": "s", "name": "t", "kind": "table", "columns": [{"name": "v", "type": "bigint", "nullable": "YES", "default": null}], "indexes": [{"name": "i2", "definition": "UNIQUE BTREE (v)"}]}}}
+  msql = schema_migration_sql(ma, mb, schema_diff(ma, mb))
+  assert(index_of(msql, "ALTER TABLE `s`.`t` MODIFY COLUMN `v` bigint;") >= 0)
+  assert(index_of(msql, "ALTER TABLE `s`.`t` DROP PRIMARY KEY;") >= 0)
+  assert(index_of(msql, "CREATE UNIQUE INDEX `i2` ON `s`.`t` (`v`);") >= 0)
+}
+
+test "snapshots are saved per target and listed newest first" {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  old_home = env_get("DBDOC_HOME")
+  home = pathJoin(base, "dbdoc-test-snaps-" + str(time_ms()))
+  env_set("DBDOC_HOME", home)
+  snap = {"format": SCHEMA_FORMAT, "target": "shop/dev", "type": "sqlite", "taken_ms": 1700000000000, "tables": {}, "notes": []}
+  p1 = schema_save(snap)
+  snap["taken_ms"] = 1700000100000
+  p2 = schema_save(snap)
+  assert(index_of(p1, "shop_dev") >= 0)
+  assert(ends_with(p1, "2023-11-14T221320Z.json"))
+  assert_eq(schema_latest("shop/dev"), p2)
+  assert_eq(len(schema_list("shop/dev")), 2)
+  assert_eq(schema_load(p1)["taken_ms"], 1700000000000)
+  assert_eq(schema_latest("nothing-here"), null)
+  env_set("DBDOC_HOME", old_home == null ? "" : old_home)
+}

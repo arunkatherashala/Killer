@@ -1,0 +1,110 @@
+# kubectl port-forward tunnels that outlive the dbdoc command.
+# State lives in <dbdoc dir>/tunnels.json and logs in <dbdoc dir>/logs/<target>.log.
+
+import "config.killer"
+
+fn tunnel_state_path() {
+  return pathJoin(dbdoc_dir(), "tunnels.json")
+}
+
+fn tunnel_state_load() {
+  p = tunnel_state_path()
+  if !fileExists(p) { return {} }
+  s = null
+  try { s = json_parse(readFile(p)) } catch e { s = null }
+  if type(s) != "dict" { return {} }
+  return s
+}
+
+fn tunnel_state_save(state) {
+  mkdir(dbdoc_dir())
+  writeFile(tunnel_state_path(), json_pretty(state))
+}
+
+fn tunnel_log_path(name) {
+  return pathJoin(pathJoin(dbdoc_dir(), "logs"), name + ".log")
+}
+
+fn log_tail(path, n=5) {
+  if !fileExists(path) { return "" }
+  text = ""
+  try { text = readFile(path) } catch e { return "" }
+  lines = []
+  for l in split(text, "\n") {
+    if trim(l) != "" { push(lines, trim(l)) }
+  }
+  if len(lines) > n { lines = slice(lines, len(lines) - n, len(lines)) }
+  return join(lines, "\n")
+}
+
+fn tunnel_command(cfg, target) {
+  via = target["via"]
+  kube = section(cfg, "kube")[via["kube"]]
+  ep = target_endpoint(target)
+  return ["kubectl", "port-forward", via["resource"], f"{ep['port']}:{via['remote_port']}", "--address", "127.0.0.1"] + kube_flags(kube)
+}
+
+# Starts (or reuses) the tunnel for a target and returns {"port", "pid", "reused"}.
+fn tunnel_start(cfg, name, target, wait_s=30) {
+  via = target["via"]
+  if type(via) != "dict" { throw f"target '{name}' does not use a tunnel (no \"via\")" }
+  if which("kubectl") == null { throw "kubectl is not installed or not on PATH" }
+  kube = section(cfg, "kube")[via["kube"]]
+  if kube == null { throw f"kube '{via['kube']}' is not defined" }
+  port = target_endpoint(target)["port"]
+  state = tunnel_state_load()
+  if port_open("127.0.0.1", port, 500) {
+    prev = state[name]
+    if prev != null && prev["port"] == port { return {"port": port, "pid": prev["pid"], "reused": true} }
+    throw f"local port {port} is already in use by another program; set targets.{name}.local_port to a free port"
+  }
+  mkdir(pathJoin(dbdoc_dir(), "logs"))
+  log = tunnel_log_path(name)
+  h = proc_spawn(tunnel_command(cfg, target), {"log": log, "detach": true, "env": kube_env(cfg, kube)})
+  pid = proc_pid(h)
+  deadline = time_ms() + wait_s * 1000
+  while !port_open("127.0.0.1", port, 500) {
+    if !proc_alive(h) {
+      tail = log_tail(log)
+      throw f"kubectl port-forward for '{name}' exited:\n{tail}"
+    }
+    if time_ms() > deadline {
+      proc_kill(h)
+      throw f"tunnel for '{name}' did not open port {port} within {wait_s}s (log: {log})"
+    }
+    sleep_ms(250)
+  }
+  state[name] = {"pid": pid, "port": port, "resource": via["resource"], "kube": via["kube"], "started": now()["iso_string"], "log": log}
+  tunnel_state_save(state)
+  return {"port": port, "pid": pid, "reused": false}
+}
+
+# [{name, port, pid, up, resource, started}] for every recorded tunnel.
+fn tunnel_list() {
+  out = []
+  state = tunnel_state_load()
+  for name in sorted(keys(state)) {
+    e = state[name]
+    push(out, {"name": name, "port": e["port"], "pid": e["pid"], "up": port_open("127.0.0.1", e["port"], 300), "resource": e["resource"], "started": e["started"]})
+  }
+  return out
+}
+
+# Stops a recorded tunnel. A tunnel whose port is already closed is only forgotten: its pid may now
+# belong to an unrelated process.
+fn tunnel_stop(name) {
+  state = tunnel_state_load()
+  e = state[name]
+  if e == null { return "no tunnel recorded" }
+  msg = "already stopped"
+  if port_open("127.0.0.1", e["port"], 300) {
+    proc_kill_pid(e["pid"])
+    msg = f"stopped (pid {e['pid']}, port {e['port']})"
+  }
+  remaining = {}
+  for k in state {
+    if k != name { remaining[k] = state[k] }
+  }
+  tunnel_state_save(remaining)
+  return msg
+}

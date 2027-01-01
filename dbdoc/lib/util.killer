@@ -1,0 +1,293 @@
+# Helpers shared by every dbdoc command: paths, merging, the read-only SQL guard, output formatting.
+
+DBDOC_VERSION = "0.1.0"
+
+fn blank(v) {
+  return v == null || v == ""
+}
+
+fn home_dir() {
+  h = env_get("HOME")
+  if blank(h) { h = env_get("USERPROFILE") }
+  if blank(h) { throw "cannot find your home directory (set HOME)" }
+  return h
+}
+
+# Where dbdoc keeps its user config, tunnel state and logs. DBDOC_HOME overrides ~/.dbdoc.
+fn dbdoc_dir() {
+  d = env_get("DBDOC_HOME")
+  if blank(d) { d = pathJoin(home_dir(), ".dbdoc") }
+  return d
+}
+
+fn expand_home(p) {
+  if p == null { return null }
+  if p == "~" { return home_dir() }
+  if starts_with(p, "~/") || starts_with(p, "~\\") { return pathJoin(home_dir(), slice(p, 2, len(p))) }
+  return p
+}
+
+# Dicts merge key by key; any other value in `over` replaces the one in `base`.
+fn deep_merge(base, over) {
+  if type(base) != "dict" || type(over) != "dict" { return over }
+  out = {}
+  for k in base { out[k] = base[k] }
+  for k in over {
+    if contains(out, k) { out[k] = deep_merge(out[k], over[k]) } else { out[k] = over[k] }
+  }
+  return out
+}
+
+fn first_line(text) {
+  if text == null { return "" }
+  for line in split(trim(text), "\n") {
+    if trim(line) != "" { return trim(line) }
+  }
+  return ""
+}
+
+# ---- read-only SQL guard -------------------------------------------------------------------------
+
+READ_ONLY_FIRST = ["select", "with", "show", "describe", "desc", "explain", "values", "table"]
+
+# Words that change data or state anywhere in a statement (a CTE can wrap DELETE, SELECT ... INTO
+# creates a table, EXPLAIN ANALYZE executes its statement, FOR UPDATE takes row locks).
+WRITE_WORDS = ["insert", "update", "delete", "merge", "upsert", "replace", "create", "alter", "drop",
+  "truncate", "grant", "revoke", "copy", "call", "do", "execute", "vacuum", "analyze", "refresh",
+  "reindex", "cluster", "comment", "lock", "set", "reset", "unload", "msck", "into", "listen",
+  "notify", "prepare", "deallocate", "discard", "import", "load", "optimize"]
+
+WORD_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
+
+# Blanks out comments and quoted text so keyword checks only see the SQL structure.
+fn sql_strip(sql) {
+  out = ""
+  i = 0
+  n = len(sql)
+  while i < n {
+    c = sql[i]
+    nx = ""
+    if i + 1 < n { nx = sql[i + 1] }
+    if c == "-" && nx == "-" {
+      while i < n && sql[i] != "\n" { i = i + 1 }
+      out = out + " "
+    } else if c == "/" && nx == "*" {
+      i = i + 2
+      done = false
+      while i < n && !done {
+        if sql[i] == "*" && i + 1 < n && sql[i + 1] == "/" {
+          done = true
+          i = i + 2
+        } else {
+          i = i + 1
+        }
+      }
+      out = out + " "
+    } else if c == "'" || c == "\"" || c == "`" {
+      q = c
+      i = i + 1
+      while i < n && sql[i] != q { i = i + 1 }
+      i = i + 1
+      out = out + " q "
+    } else {
+      out = out + c
+      i = i + 1
+    }
+  }
+  return out
+}
+
+fn sql_words(text) {
+  words = []
+  cur = ""
+  for c in lower(text) {
+    if index_of(WORD_CHARS, c) >= 0 {
+      cur = cur + c
+    } else if cur != "" {
+      push(words, cur)
+      cur = ""
+    }
+  }
+  if cur != "" { push(words, cur) }
+  return words
+}
+
+# Returns null when `sql` is a single read-only statement, otherwise the reason it is refused.
+fn read_only_problem(sql) {
+  body = trim(sql_strip(sql))
+  while ends_with(body, ";") { body = trim(slice(body, 0, len(body) - 1)) }
+  if body == "" { return "the query is empty" }
+  if index_of(body, ";") >= 0 { return "only one statement is allowed per query" }
+  words = sql_words(body)
+  if len(words) == 0 { return "the query has no SQL keywords" }
+  first = words[0]
+  if !(first in READ_ONLY_FIRST) {
+    return f"'{first}' statements are not allowed; dbdoc only runs read-only queries (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, VALUES)"
+  }
+  for w in words {
+    if w in WRITE_WORDS { return f"the query uses '{w}', which can change data; dbdoc only runs read-only queries" }
+  }
+  return null
+}
+
+# ---- output --------------------------------------------------------------------------------------
+
+fn cell_text(v, max_width) {
+  if v == null { return "NULL" }
+  t = str(v)
+  if type(v) == "dict" || type(v) == "array" { t = json_stringify(v) }
+  t = replace(replace(replace(t, "\r\n", " "), "\n", " "), "\t", " ")
+  if max_width > 3 && len(t) > max_width { t = slice(t, 0, max_width - 3) + "..." }
+  return t
+}
+
+# rows are dicts keyed by column name (the shape pg_query returns).
+fn format_table(columns, rows, max_width=60) {
+  if len(columns) == 0 { return "(no columns)" }
+  widths = []
+  for c in columns { push(widths, len(c)) }
+  cells = []
+  for r in rows {
+    line = []
+    for idx in range(0, len(columns)) {
+      t = cell_text(r[columns[idx]], max_width)
+      push(line, t)
+      if len(t) > widths[idx] { widths[idx] = len(t) }
+    }
+    push(cells, line)
+  }
+  head = []
+  sep = []
+  for idx in range(0, len(columns)) {
+    push(head, pad_right(columns[idx], widths[idx], " "))
+    push(sep, repeat("-", widths[idx]))
+  }
+  out = [rstrip(join(head, " | ")), join(sep, "-+-")]
+  for line in cells {
+    parts = []
+    for idx in range(0, len(columns)) { push(parts, pad_right(line[idx], widths[idx], " ")) }
+    push(out, rstrip(join(parts, " | ")))
+  }
+  n = len(rows)
+  noun = "rows"
+  if n == 1 { noun = "row" }
+  push(out, f"({n} {noun})")
+  return join(out, "\n")
+}
+
+fn format_csv(columns, rows) {
+  table = [columns]
+  for r in rows {
+    line = []
+    for c in columns {
+      v = r[c]
+      if v == null { v = "" }
+      push(line, v)
+    }
+    push(table, line)
+  }
+  return to_csv(table)
+}
+
+fn format_result(columns, rows, fmt) {
+  if fmt == "json" { return json_pretty(rows) }
+  if fmt == "csv" { return format_csv(columns, rows) }
+  return format_table(columns, rows)
+}
+
+# Save a result by file extension: .kore (typed columnar, nulls kept), .csv, .json, .xlsx (Excel),
+# .parquet or .sql (INSERT statements into `table`).
+fn write_result(path, columns, rows) {
+  return write_result_table(path, columns, rows, "result")
+}
+
+fn sql_ident(name) {
+  return "\"" + replace(str(name), "\"", "\"\"") + "\""
+}
+
+fn sql_value(v) {
+  if v == null { return "NULL" }
+  if v == true { return "TRUE" }
+  if v == false { return "FALSE" }
+  if type(v) == "number" { return str(v) }
+  if type(v) == "dict" || type(v) == "array" { v = json_stringify(v) }
+  return "'" + replace(str(v), "'", "''") + "'"
+}
+
+fn format_inserts(table, columns, rows) {
+  target = join(map(split(table, "."), sql_ident), ".")
+  head = "INSERT INTO " + target + " (" + join(map(columns, sql_ident), ", ") + ") VALUES ("
+  out = []
+  for r in rows {
+    vals = []
+    for c in columns { push(vals, sql_value(r[c])) }
+    push(out, head + join(vals, ", ") + ");")
+  }
+  return join(out, "\n") + "\n"
+}
+
+# Parquet and Excel cells are scalars: nested values (MongoDB documents) are written as JSON text.
+fn flat_rows(columns, rows) {
+  out = []
+  for r in rows {
+    d = {}
+    for c in columns {
+      v = r[c]
+      if type(v) == "dict" || type(v) == "array" { v = json_stringify(v) }
+      d[c] = v
+    }
+    push(out, d)
+  }
+  return out
+}
+
+fn write_result_table(path, columns, rows, table) {
+  p = lower(path)
+  if ends_with(p, ".kore") {
+    info = kore2_write(path, columns, rows)
+    return {"rows": info["rows"], "bytes": info["bytes"], "format": "kore"}
+  }
+  if ends_with(p, ".xlsx") {
+    xlsx_write(path, columns, rows)
+    return {"rows": len(rows), "bytes": fileSize(path), "format": "xlsx"}
+  }
+  if ends_with(p, ".parquet") {
+    if len(rows) == 0 { throw "parquet needs at least one row" }
+    parquet_write(path, flat_rows(columns, rows))
+    return {"rows": len(rows), "bytes": fileSize(path), "format": "parquet"}
+  }
+  text = null
+  fmt = null
+  if ends_with(p, ".csv") {
+    text = format_csv(columns, rows)
+    fmt = "csv"
+  } else if ends_with(p, ".json") {
+    text = json_pretty(rows)
+    fmt = "json"
+  } else if ends_with(p, ".sql") {
+    if blank(table) { table = "result" }
+    text = format_inserts(table, columns, rows)
+    fmt = "sql"
+  } else {
+    throw "--out file must end in .kore, .csv, .json, .xlsx, .parquet or .sql: " + path
+  }
+  writeFile(path, text)
+  return {"rows": len(rows), "bytes": len(text), "format": fmt}
+}
+
+# The table a simple query reads (`... from schema.table ...`), for naming INSERT statements.
+fn guess_table(sql) {
+  words = split(replace(replace(replace(trim(sql), "\n", " "), "\t", " "), ";", " "), " ")
+  for i in range(0, len(words) - 1) {
+    if lower(words[i]) == "from" {
+      w = trim(words[i + 1])
+      if !blank(w) && !starts_with(w, "(") { return replace(w, "\"", "") }
+    }
+  }
+  return "result"
+}
+
+fn status_line(kind, text) {
+  marks = {"ok": "[ ok ]", "warn": "[warn]", "fail": "[FAIL]", "info": "[info]"}
+  return marks[kind] + " " + text
+}

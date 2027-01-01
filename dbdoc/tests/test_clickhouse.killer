@@ -1,0 +1,96 @@
+import "../lib/monitor.killer"
+
+test "clickhouse guard only lets read statements through" {
+  assert_eq(ch_problem("select 1"), null)
+  assert_eq(ch_problem("SELECT count() FROM system.tables;"), null)
+  assert_eq(ch_problem("with x as (select 1 as a) select a from x"), null)
+  assert_eq(ch_problem("show tables from analytics"), null)
+  assert_eq(ch_problem("describe table analytics.events"), null)
+  assert_eq(ch_problem("EXPLAIN PIPELINE select 1"), null)
+  assert_eq(ch_problem("exists table analytics.events"), null)
+  assert_eq(ch_problem("select replace(name, 'a', 'b') from system.tables"), null)
+  assert_eq(ch_problem("select 'insert into x' as s"), null)
+  assert_eq(ch_problem("select 1 -- drop table x"), null)
+  assert_eq(ch_problem("insert into t values (1)") != null, true)
+  assert_eq(ch_problem("ALTER TABLE t DELETE WHERE 1") != null, true)
+  assert_eq(ch_problem("optimize table t final") != null, true)
+  assert_eq(ch_problem("system drop dns cache") != null, true)
+  assert_eq(ch_problem("select 1; drop table t") != null, true)
+  assert_eq(ch_problem("with 1 as a select a into outfile 'x.csv'") != null, true)
+  assert_eq(ch_problem("select * from url('http://example.test/x.csv', CSV)") != null, true)
+  assert_eq(ch_problem("select * from s3 ('https://bucket.example.test/x')") != null, true)
+  assert_eq(ch_problem("select * from remote('db.example.test', system.one)") != null, true)
+  assert_eq(ch_problem("") != null, true)
+}
+
+test "clickhouse request body, settings and headers" {
+  assert_eq(ch_body("select 1;"), "select 1\nFORMAT JSON")
+  assert_eq(ch_body("select 1 format CSV"), "select 1 format CSV")
+  assert_eq(ch_has_format("select 'format x' as f"), false)
+  assert_eq(ch_params(100, 30, true), "?readonly=1&max_result_rows=101&result_overflow_mode=break&max_execution_time=30")
+  assert_eq(ch_params(100, 30, false), "")
+  h = ch_headers({"user": "reader", "password": "example-pass"}, "analytics")
+  assert_eq(h["X-ClickHouse-User"], "reader")
+  assert_eq(h["X-ClickHouse-Key"], "example-pass")
+  assert_eq(h["X-ClickHouse-Database"], "analytics")
+  h2 = ch_headers({"user": null, "password": null}, null)
+  assert_eq(h2["X-ClickHouse-User"], "default")
+  assert_eq(h2["X-ClickHouse-Key"], null)
+  assert_eq(h2["X-ClickHouse-Database"], null)
+  assert_eq(ch_settings_refused("Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode. (READONLY)"), true)
+  assert_eq(ch_settings_refused("Code: 60. DB::Exception: Table x doesn't exist"), false)
+}
+
+test "clickhouse scheme and default port follow tls" {
+  t = {"type": "clickhouse", "host": "ch.example.test"}
+  assert_eq(ch_scheme(t, target_endpoint(t)), "http")
+  assert_eq(target_endpoint(t)["port"], 8123)
+  t2 = {"type": "clickhouse", "host": "ch.example.test", "tls": {"mode": "require"}}
+  assert_eq(target_endpoint(t2)["port"], 8443)
+  assert_eq(ch_scheme(t2, target_endpoint(t2)), "https")
+  t3 = {"type": "clickhouse", "host": "ch.example.test", "port": 8443}
+  assert_eq(ch_scheme(t3, target_endpoint(t3)), "https")
+  t4 = {"type": "clickhouse", "host": "ch.example.test", "port": 8443, "tls": {"mode": "disable"}}
+  assert_eq(ch_scheme(t4, target_endpoint(t4)), "http")
+  t5 = {"type": "clickhouse", "host": "ch.example.test", "via": {"remote_port": 8443}, "local_port": 18443}
+  assert_eq(ch_scheme(t5, target_endpoint(t5)), "https")
+  assert_eq(ch_is_local("LOCALHOST"), true)
+  assert_eq(ch_is_local("ch.example.test"), false)
+}
+
+test "clickhouse JSON replies become columns and rows" {
+  reply = {"meta": [{"name": "id", "type": "UInt64"}, {"name": "name", "type": "String"}],
+    "data": [{"id": "1", "name": "a"}, {"id": "2", "name": "b"}, {"id": "3", "name": "c"}],
+    "rows": 3, "statistics": {"elapsed": 0.0012, "rows_read": 3, "bytes_read": 24}}
+  r = ch_result(reply, 2)
+  assert_eq(r["columns"], ["id", "name"])
+  assert_eq(r["types"], ["UInt64", "String"])
+  assert_eq(len(r["rows"]), 2)
+  assert_eq(r["total"], 3)
+  assert_eq(r["rows"][1]["name"], "b")
+  assert_eq(index_of(r["note"], "3 rows read") >= 0, true)
+  t = ch_result("a,1\nb,2\n", 10)
+  assert_eq(t["columns"], ["line"])
+  assert_eq(t["rows"][1]["line"], "b,2")
+  assert_eq(ch_result(null, 10)["total"], 0)
+}
+
+test "clickhouse metrics map system tables to keys" {
+  v = ch_metric_values(
+    [{"metric": "Query", "value": "2"}, {"metric": "TCPConnection", "value": "3"}, {"metric": "HTTPConnection", "value": "4"}, {"metric": "Other", "value": "9"}],
+    [{"event": "SelectQuery", "value": "120"}, {"event": "FailedQuery", "value": "1"}])
+  assert_eq(v["queries_running"], 2)
+  assert_eq(v["connections"], 7)
+  assert_eq(v["select_queries"], 120)
+  assert_eq(v["failed_queries"], 1)
+  assert_eq(v["insert_queries"], 0)
+  assert_eq(ch_called(sql_strip("select count( ) from numbers(10) where lower(x) = 'url('")), ["count", "numbers", "lower"])
+}
+
+test "clickhouse targets validate and take SQL" {
+  cfg = {"targets": {"events": {"type": "clickhouse", "host": "ch.example.test", "database": "analytics"}}}
+  assert_eq(len(validate_config(cfg)), 0)
+  assert_eq(query_language(cfg["targets"]["events"]), "sql")
+  assert_eq(guard_problem(cfg["targets"]["events"], "optimize table t"), ch_problem("optimize table t"))
+  assert_eq(sql_open_query(cfg["targets"]["events"], "analytics", "events"), "select * from \"analytics\".\"events\" limit 100")
+}

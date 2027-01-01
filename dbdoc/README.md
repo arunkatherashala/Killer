@@ -1,0 +1,285 @@
+# dbdoc
+
+Database connections without the runbook. One command opens the Kubernetes tunnel, fetches the
+credentials, checks TLS and logs in. Another runs a **read-only** query, and targets you mark
+`"access": "write"` can also change data, with a preview first. `dbdoc doctor` tells you what is
+broken and how to fix it.
+
+```text
+$ dbdoc doctor
+[ ok ] config: ./dbdoc.json (5 targets)
+[ ok ] aws: /usr/local/bin/aws
+[ ok ] kubectl: /usr/local/bin/kubectl
+[FAIL] aws profile my-dev-profile: aws sts get-caller-identity failed: Token has expired
+       fix: aws sso login --profile my-dev-profile
+[ ok ] kube dev-cluster: reachable, port-forward allowed
+
+$ dbdoc query orders-dev "select status, count(*) from orders group by 1"
+status  | count
+--------+------
+open    | 12
+shipped | 873
+(2 rows)
+```
+
+dbdoc is written in Killer and runs on the Killer runtime.
+
+## Features
+
+- **Many databases, one tool**: PostgreSQL, MySQL / MariaDB, SQLite, DuckDB (including Parquet,
+  CSV and JSON files), Redis, Amazon Athena, MongoDB / Amazon DocumentDB, Amazon DynamoDB, Elasticsearch / OpenSearch,
+  ClickHouse and Microsoft SQL Server, either direct or through
+  `kubectl port-forward`. Each one is a small driver, so new databases plug in the same way.
+- **Per-person overrides**: a sibling `*.local.json` is merged over the shared config. A team can
+  commit `dbdoc.json` while each person keeps their own AWS profiles, ports and paths out of git.
+- **Credentials that never touch disk**: environment variables, AWS Secrets Manager or RDS IAM
+  tokens. They are fetched at connect time and never printed or saved.
+- **Verified TLS**: certificate and host-name checks, including through a tunnel. The certificate
+  is checked against the real server name, not `127.0.0.1`.
+- **Read-only by default, enforced twice**: a statement guard rejects writes, multiple statements, and
+  writes hidden in a CTE or `SELECT ... INTO`. Then the database itself refuses writes:
+  PostgreSQL and MySQL queries run inside a read-only transaction, and SQLite and DuckDB files are
+  opened read-only. Redis only accepts an allowlist of read commands (`KEYS` is refused because it
+  blocks the server; use `SCAN`). MongoDB only runs `find`, `aggregate` (without `$out` or
+  `$merge`, also inside `$lookup`/`$facet`), `countDocuments`, `distinct`, index and stats reads.
+  DynamoDB only runs one PartiQL `SELECT`. Elasticsearch / OpenSearch only run read APIs (`_search`,
+  `_count`, `_cat`, `_mapping`, `_cluster/health`, SQL ...); PUT, DELETE, `_bulk`, `*_by_query` and
+  `scroll` are refused. ClickHouse only runs `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN` and
+  `EXISTS` (no table functions that reach outside the server, such as `url()`, `s3()` or `remote()`),
+  and every request carries `readonly=1`. SQL Server only runs `SELECT`, `WITH` and read-only system
+  procedures (`sp_help`, `sp_helptext`, `sp_columns`, `sp_who`, ...), inside a transaction that is
+  always rolled back.
+- **Write access, when you ask for it**: a target with `"access": "write"` accepts changes through
+  `dbdoc exec` and the UI *Write mode* switch. Nothing is saved until you commit: PostgreSQL, MySQL,
+  SQLite, DuckDB and SQL Server run the change inside a transaction and roll it back, so you see the
+  real number of rows affected first. ClickHouse, MongoDB, Redis, DynamoDB and Elasticsearch /
+  OpenSearch have no rollback, so the preview runs nothing and, where it can, shows an estimate
+  (for example `countDocuments` for a `deleteMany` filter, or `_count` for a `_delete_by_query`).
+  Dangerous changes (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, `FLUSHALL`,
+  `deleteMany({})`, deleting an index, ...) also need the target name typed as a confirmation.
+  Changes are recorded in the activity log. The database user's own grants still decide what is
+  allowed, and Athena and KORE targets stay read-only.
+- **Grid editing** (UI, Write mode): double-click a cell to change it. Edited cells are marked, and
+  *Review changes* shows the `UPDATE ... WHERE <primary key> = ...` statements before the same
+  preview and commit. Only tables with a primary key that the query returns can be edited
+  (PostgreSQL, MySQL, SQLite, DuckDB and SQL Server).
+- **MongoDB and DocumentDB**: write queries the way you do in mongosh:
+  `db.orders.find({status: "open"}).sort({_id: -1}).limit(50)`, `db.orders.aggregate([...])`,
+  `db.orders.countDocuments({})`, `show dbs`, `show collections` and `use mydb; ...`. ObjectId,
+  ISODate, NumberLong and NumberDecimal values are understood. It uses a native driver
+  (SCRAM-SHA-1/256 login and TLS with a CA file such as the AWS RDS `global-bundle.pem`).
+  Collections are listed per database; fields come from a 200-document sample with their types
+  and how often each is present. The UI shows results as a grid or as documents, like Compass.
+- **Elasticsearch and OpenSearch**: write requests as in the Kibana / OpenSearch Dashboards console
+  (`GET orders/_search` and the JSON body on the next lines, relaxed syntax allowed), or plain SQL
+  (`SELECT status, count(*) FROM orders GROUP BY status`) through the cluster's SQL plugin. Hits show
+  as documents; with `"size": 0` aggregations come back as rows (one per bucket, nested buckets
+  flattened). Indices, aliases and data streams are listed; fields come from the mapping (with
+  sub-fields like `status.keyword`). Explain shows the Lucene query with hints, and Explain (analyze)
+  profiles each shard. The Monitor tab shows cluster status, nodes, heap, CPU, searches/s,
+  indexing/s, unassigned shards and disk free, with the running searches. Login with a user and
+  password, an API key (`"auth": {"type": "env", "var": "ES_KEY", "scheme": "apikey"}`), or
+  `{"type": "aws_sigv4"}` for Amazon OpenSearch Service (signed with the target's AWS profile).
+- **ClickHouse**: over the HTTP interface (port 8123, or HTTPS on 8443 with `tls.mode` `require`),
+  with the SQL in the request body and `FORMAT JSON`. The user and password go in the
+  `X-ClickHouse-User` / `X-ClickHouse-Key` headers, never in the URL, and the password is not sent
+  over plain HTTP except to `localhost`, a tunnel or `tls.mode` `disable`. The server caps the rows
+  (`max_result_rows`) and the run time (`max_execution_time`); users whose profile is already
+  read-only get their queries without settings. Tables come from `system.tables`, columns from
+  `system.columns`; the inspector shows the engine, sorting and partition keys, skipping indexes,
+  parts and the `CREATE TABLE`. Explain shows `EXPLAIN indexes = 1`, Explain (analyze) adds
+  `EXPLAIN PIPELINE`. The Monitor tab shows running queries, connections, memory, selects/inserts
+  per second, failed queries, parts and disk use, plus p95 time and errors from `system.query_log`
+  when query logging is on.
+- **SQL Server**: through the `sqlcmd` tool (go-sqlcmd or the ODBC one; `dbdoc doctor` checks it
+  and tells you how to install it). The password goes in the `SQLCMDPASSWORD` environment
+  variable, never on the command line; a target without `user` uses Windows login (`-E`).
+  `tls.mode` `require` encrypts and checks the certificate (set `"trust_server_certificate": true`
+  in `tls` to skip the check). Tables and columns come from `INFORMATION_SCHEMA`; the inspector
+  shows keys, indexes, foreign keys both ways, row counts and sizes. Explain shows the estimated
+  plan (`SET SHOWPLAN_TEXT ON`, the query is not run); Explain (analyze) runs it with
+  `SET STATISTICS PROFILE ON` and rolls it back. The Monitor tab shows batch requests, compilations,
+  transactions, connections, sessions, blocked processes, page life expectancy, buffer cache hit
+  ratio, memory, deadlocks, database size and the top waits. It needs `VIEW SERVER STATE`.
+- **DynamoDB**: PartiQL queries such as `SELECT * FROM "orders" WHERE "pk" = 'a1'`, through the
+  AWS CLI with the target's profile and region (or `endpoint` for DynamoDB Local). Results
+  page through `NextToken` and show the read capacity used. Fields come from the key schema
+  plus a 200-item sample; the inspector shows item count, size, billing mode, capacity, keys,
+  GSIs/LSIs and the table definition. Explain tells a key Query from a full Scan and names an
+  index that would help. The Monitor tab shows CloudWatch read/write units, throttles, errors
+  and latency for the region (needs `cloudwatch:GetMetricData`).
+- **Background tunnels**: started once, reused by later commands, and listed and stopped with
+  `dbdoc tunnel`.
+- **Desktop tools**: `connect --gui` opens DBeaver (SQL databases) or MongoDB Compass with the
+  connection filled in. The password is never put on the command line.
+- **Output**: aligned tables, `--json`, or `--csv`.
+- **Save results to a file**: `--out result.kore` writes a typed, compressed columnar
+  KORE file. Nulls and text are kept exactly, so a big extract is smaller
+  than CSV and Killer scripts can read it back with `kore2_read`. `--out` also writes `.csv`,
+  `.json`, `.xlsx` (Excel), `.parquet` and `.sql` (one `INSERT` per row).
+- **Web UI**: `dbdoc ui` opens a local page in your browser. You can pick a target, browse
+  tables and columns, run queries, sort and filter the results, save them to Downloads, run doctor,
+  and stop tunnels. It is read-only unless you switch on *Write mode* for a write target, and it is
+  only reachable from your own machine.
+- **Discover** (UI, Discover button, or `dbdoc init --scan`): tick AWS profiles and kube contexts,
+  scan, review the databases found (RDS/Aurora, DocumentDB, DynamoDB, OpenSearch, database services
+  in kube) and add only the ones you choose. Existing targets are never changed, and the previous
+  config is kept as `.bak`. Aurora clusters are added on their reader endpoint, with the writer
+  endpoint kept as `writer_host`; the AWS RDS CA bundle is downloaded once so TLS is verified.
+- **Monitoring** (UI, Monitor tab): live health panels with sparklines, polled every 5-60 s.
+  PostgreSQL shows connections vs the maximum, active and idle-in-transaction sessions, lock
+  waits, the longest running query, commits/rollbacks per second, cache hit, rows read/written
+  per second, temp files, deadlocks, database size and the sessions doing work now. MySQL,
+  Redis and MongoDB have their own sets (queries/s, buffer pool or keyspace hit rate, memory,
+  clients, operations per second, network...). MongoDB needs the `clusterMonitor` role for these.
+  The monitor keeps one connection open per target, so after the first sample each one costs a
+  single round trip.
+- **Activity graphs** (Monitor tab): requests over time (ok vs errors), p50/p95 response time,
+  per-target totals and the slowest queries, from 15 minutes up to 30 days.
+- **Logs** (UI, Logs tab): every query, export, connection test and table browse from the CLI and
+  the UI is recorded with its time, target, duration, rows and error. Filter by time, target,
+  action, status or text, follow it live, open a query again, or save the log as KORE, CSV or JSON.
+- **Table inspector** (UI, *Details* next to a table): columns with primary key, default and
+  comment; indexes with size and scan count; foreign keys both ways; size and row estimates; and
+  the generated `CREATE TABLE`. PostgreSQL, MySQL, SQLite and DuckDB. All catalog reads share one
+  read-only connection, and if one section fails the others still show.
+- **Relations diagram**: the tables this one references and the tables that reference it, drawn
+  around it. Click a table to open it.
+- **Column profile** (UI, *Profile*): reads the first rows (5,000 by default, up to 50,000) and
+  shows per column the nulls, distinct count, min/max/mean, text lengths and most common values,
+  like the Compass schema view.
+- **Visual EXPLAIN**: the *Explain* button shows the plan as a tree with cost and time bars, and
+  warns about full scans that keep few rows, sorts that spill to disk and row estimates that are
+  far off. *analyze* runs the query for real timings (PostgreSQL in a read-only transaction).
+  MySQL, SQLite, DuckDB and Athena plans are shown too.
+- **Editor help**: table and column autocomplete that knows aliases (Ctrl+Space), a SQL formatter
+  (Ctrl+Shift+F), and *Run* runs only the selected text when there is a selection.
+- **Query tabs and saved queries**: several query tabs per target, each keeping its own result;
+  *Saved* (or Ctrl+S) keeps named queries in your browser to open again later.
+- **Results**: click a cell to see the whole value (JSON is shown as a tree), click a row number
+  to see the row as JSON, and copy the rows shown as TSV, JSON, `INSERT`s or a Markdown table.
+- **Alerts** (Monitor tab): click a panel title to set a limit, for example connections above 80
+  or cache hit below 95 (`<95`). A crossed limit turns the panel red, shows a banner and a
+  desktop notification. Monitoring keeps running in the background while alerts are set.
+
+## Install
+
+1. Install the Killer runtime and put `killer` on your PATH, or set `KILLER` to the binary's path.
+2. Clone this repository and add it to your PATH. Use `dbdoc.cmd` on Windows and `dbdoc` on
+   macOS/Linux (`chmod +x dbdoc`).
+3. Install the tools your targets need: the AWS CLI v2 (for Athena, Secrets Manager, IAM and EKS)
+   and `kubectl` (for tunnels).
+
+## Configure
+
+Copy [examples/dbdoc.example.json](examples/dbdoc.example.json) to `./dbdoc.json` or
+`~/.dbdoc/config.json` and edit it. dbdoc looks for its config in this order:
+
+1. `--config FILE`
+2. `$DBDOC_CONFIG`
+3. `./dbdoc.json`
+4. `~/.dbdoc/config.json`
+
+The matching `*.local.json` file is merged on top.
+
+| Key | Meaning |
+| --- | --- |
+| `aws.profile`, `aws.region` | Defaults for every AWS call; a target or kube entry can set `aws_profile` / `aws_region` |
+| `kube.<name>` | `kubeconfig`, `context`, `namespace`, `aws_profile` (passed as `AWS_PROFILE` for EKS logins) |
+| `targets.<name>.type` | `postgres`, `mysql`, `sqlite`, `duckdb`, `redis`, `athena`, `mongodb`, `dynamodb`, `elasticsearch`, `opensearch`, `clickhouse`, `sqlserver` or `kore` |
+| `host`, `port` | The real server (default port per type). When tunnelling, `host` is the name checked on the TLS certificate |
+| `via` | `{ "kube", "resource" (svc/x or pod/x), "remote_port" }` to go through `kubectl port-forward` |
+| `local_port` | Local end of the tunnel (default: `remote_port`) |
+| `database`, `user` | Login database and user (Redis: `database` is the number, 0-15) |
+| `path` | SQLite / DuckDB: the database file, opened read-only (read-write only for `exec` / Write mode on a write target) |
+| `access` | `"read"` (default) or `"write"` to allow `dbdoc exec` and UI Write mode. Not for Athena or KORE |
+| `writer_host` | Writer endpoint of a cluster (set by Discover). Used instead of `host` when `access` is `"write"` |
+| `views` | DuckDB without `path`: `{"sales": "~/data/sales/*.parquet", "users": "~/data/users.csv"}` makes in-memory views over files |
+| `tables` | KORE: `{"orders": "~/data/orders.kore"}` names the `.kore` files you can query (or `path` for one file) |
+| `auth` | `{"type":"none"}`, `{"type":"env","var":"PGPASSWORD"}`, `{"type":"secret","secret_id":"...","user_key":"username","password_key":"password"}`, `{"type":"iam_rds"}`, `{"type":"aws_sigv4","service":"es"}` (OpenSearch / Elasticsearch on AWS; `aoss` for Serverless) |
+| `tls` | `{ "mode": "disable" \| "prefer" \| "require", "ca_file": "~/certs/bundle.pem", "server_name": "..." }` (SQL Server also `"trust_server_certificate": true`) |
+| `prod` | `true` marks a production target in `targets` and `connect` output |
+| `workgroup`, `catalog`, `output` | Athena settings (`output` is an `s3://` results location) |
+| `tools.dbeaver`, `tools.compass` | Paths to the desktop apps if they are not on PATH |
+| `tools.sqlcmd` | Path to `sqlcmd` (SQL Server targets) if it is not on PATH |
+
+## Use
+
+```text
+dbdoc init                            find AWS profiles + kube contexts, write a starter config
+dbdoc init --scan --profile a,b       also find RDS/Aurora, DocumentDB, DynamoDB, OpenSearch in those accounts
+dbdoc init --scan --context my-eks    also find database services in that kube context
+dbdoc init ... --dry-run              print the merged config, write nothing (existing entries are never changed; a .bak is kept)
+dbdoc targets                         list targets
+dbdoc doctor                          check everything, with a fix for each problem
+dbdoc connect orders-dev              tunnel + login test + connection details
+dbdoc connect orders-dev --gui        ...then open DBeaver
+dbdoc query orders-dev "select 1"     one read-only query (--json, --csv, --max-rows N, --file q.sql)
+dbdoc query lake "show tables"        Athena through the AWS CLI
+dbdoc query cache HGETALL user:42     Redis read commands (GET, HGETALL, LRANGE, SCAN, INFO, ...)
+dbdoc query docs 'db.orders.find({status: "open"}).limit(20)'   MongoDB / DocumentDB
+dbdoc query dyn "SELECT * FROM \"orders\" WHERE \"pk\" = 'a1'"           DynamoDB (PartiQL)
+dbdoc query search --file q.txt         Elasticsearch / OpenSearch (GET idx/_search + JSON body, or SQL)
+dbdoc query events "select kind, count() from analytics.events group by kind"   ClickHouse (HTTP)
+dbdoc query shop "select top 20 * from dbo.orders"   SQL Server (through sqlcmd)
+dbdoc query shop "exec sp_help 'dbo.orders'"         SQL Server read-only system procedures
+dbdoc query files "select region, sum(amount) from sales group by 1"   DuckDB over Parquet/CSV
+dbdoc query orders-dev "select * from orders" --max-rows 100000 --out orders.kore
+dbdoc exec orders-dev "update orders set status = 'shipped' where id = 7"   preview only: runs and rolls back
+dbdoc exec orders-dev --file fix.sql --commit                           apply the change for real
+dbdoc exec orders-dev "delete from orders" --commit --confirm orders-dev   dangerous changes need the target name
+dbdoc exec cache "SET feature:x on" --commit                           Redis, MongoDB, DynamoDB, OpenSearch: no rollback, so commit runs it
+dbdoc tunnel list | stop <target> | stop --all
+dbdoc ui [--port N] [--no-open]       local web page (127.0.0.1 only)
+dbdoc config path | check | show
+```
+
+Read a saved `.kore` result from any Killer script:
+
+```killer
+rows = kore2_read("orders.kore")          # [[1, "shipped", 20.5], [2, nil, nil], ...]
+cols = kore2_schema("orders.kore")        # [{"name": "id", "type": "int"}, ...]
+```
+
+Exit codes: `0` for success, `1` when `doctor` or `config check` finds problems, `2` for errors.
+
+`DBDOC_HOME` moves the state directory, which defaults to `~/.dbdoc` and holds `tunnels.json`,
+`logs/` and `activity/`. The activity log is one tab-separated file per day (UTC); finished days
+are compacted into `.kore` files and days older than 30 are deleted. It stores the query text
+and error messages, but never passwords or result rows.
+
+AWS secrets and RDS IAM tokens are cached in memory for 10 minutes, so repeated queries and live
+monitoring skip the AWS CLI call. A login failure clears the cache and fetches the secret again.
+
+## Security notes
+
+- Targets are read-only unless the config says `"access": "write"`; no command-line flag can
+  turn writes on. For read-only targets, still give dbdoc a read-only database user: the guard is a
+  safety net, not a permission system. For write targets, the database user's grants are the real
+  limit, and every change is previewed first, needs a typed confirmation when it is dangerous, and
+  is recorded in the activity log.
+- Secrets live only in memory. DBeaver and Compass are started without the password, and they ask
+  for it.
+- Tunnels listen on `127.0.0.1` only.
+- `dbdoc ui` listens on `127.0.0.1` only and makes a new random token each time it starts.
+  The page needs the printed link, and every API call needs the token. Requests with another
+  `Host` header are refused, which stops DNS rebinding. It uses the same guards as the CLI. A
+  `prod` target also needs the "I know this is production" box ticked, for reads and for writes. Saved
+  files go to `~/Downloads`.
+
+## Development
+
+```text
+cd tests
+killer test
+```
+
+## Roadmap
+
+- Trino, Snowflake, BigQuery, Databricks (over HTTP)
+- Oracle, Cassandra, and an ODBC driver for everything else
+- Release packages
+
+## License
+
+MIT. See [LICENSE](LICENSE).

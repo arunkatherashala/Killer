@@ -1,0 +1,438 @@
+# Looking inside a database, like DBeaver's table properties and Compass's schema tab:
+#
+#   table_info(cfg, name, target, schema, table)            -> columns, indexes, foreign keys, size, DDL
+#   profile_table(cfg, name, target, schema, table, n)     -> per-column stats from a sample of n rows
+#   explain_query(cfg, name, target, sql, analyze)          -> the query plan
+#
+# The metadata SQL here is fixed by dbdoc (names only go in as quoted literals), so it skips the
+# statement guard and runs through the drivers' own read-only paths: a READ ONLY transaction for
+# PostgreSQL and MySQL, and read-only files for SQLite and DuckDB.
+
+import "monitor.killer"
+
+INSPECT_SQL_TYPES = ["postgres", "mysql", "sqlite", "duckdb"]
+
+# One connection for all the catalog queries of a call (a TLS login costs seconds), inside a
+# read-only transaction. `ctx` = {cfg, name, target, conn}; inspect_close() ends it.
+fn inspect_open(cfg, name, target) {
+  ctx = {"cfg": cfg, "name": name, "target": target, "conn": null}
+  ty = target["type"]
+  if ty == "postgres" {
+    ctx["conn"] = pg_open(cfg, name, target)
+    pg_exec(ctx["conn"], "BEGIN TRANSACTION READ ONLY")
+  } else if ty == "mysql" {
+    ctx["conn"] = mysql_open(cfg, name, target)
+    mysql_exec(ctx["conn"], "START TRANSACTION READ ONLY")
+  } else if ty == "sqlite" || ty == "duckdb" {
+    ctx["conn"] = file_open(target)
+  }
+  return ctx
+}
+
+fn inspect_close(ctx) {
+  c = ctx["conn"]
+  if c == null { return null }
+  ty = ctx["target"]["type"]
+  if ty == "postgres" {
+    try { pg_exec(c, "ROLLBACK") } catch e { }
+    try { pg_close(c) } catch e2 { }
+  } else if ty == "mysql" {
+    try { mysql_exec(c, "ROLLBACK") } catch e3 { }
+    try { mysql_close(c) } catch e4 { }
+  } else {
+    try { conn_close(c) } catch e5 { }
+  }
+  ctx["conn"] = null
+}
+
+fn ctx_rows(ctx, sql) {
+  ty = ctx["target"]["type"]
+  c = ctx["conn"]
+  if ty == "postgres" {
+    # A failed statement aborts the transaction; a savepoint keeps the rest of the sections working.
+    pg_exec(c, "SAVEPOINT s")
+    try {
+      r = pg_query(c, sql)["rows"]
+      pg_exec(c, "RELEASE SAVEPOINT s")
+      return r
+    } catch e {
+      try { pg_exec(c, "ROLLBACK TO SAVEPOINT s") } catch e2 { }
+      throw e
+    }
+  }
+  if ty == "mysql" { return mysql_query(c, sql) }
+  if ty == "sqlite" || ty == "duckdb" { return conn_query(c, sql) }
+  throw f"inspecting {ty} is not supported"
+}
+
+# One section of the inspector. A failure leaves the section empty and explains why, so one
+# missing permission doesn't hide everything else.
+fn inspect_section(ctx, sql, label, notes) {
+  try { return ctx_rows(ctx, sql) } catch e {
+    push(notes, label + ": " + first_line(str(e)))
+    return []
+  }
+}
+
+fn qualified(target, schema, table) {
+  q = quote_ident(target, table)
+  if !blank(schema) && target["type"] != "sqlite" { q = quote_ident(target, schema) + "." + q }
+  return q
+}
+
+fn truthy(v) {
+  return v == true || v == 1 || v == "1" || v == "t" || v == "true" || v == "YES"
+}
+
+# ---- table structure -----------------------------------------------------------------------------
+
+fn table_info(cfg, name, target, schema, table) {
+  ty = target["type"]
+  if ty == "mongodb" { return mongo_table_info(cfg, name, target, schema, table) }
+  if ty == "dynamodb" { return dynamo_table_info(cfg, name, target, schema, table) }
+  if ty == "elasticsearch" || ty == "opensearch" { return es_table_info(cfg, name, target, schema, table) }
+  if ty == "clickhouse" { return ch_table_info(cfg, name, target, schema, table) }
+  if ty == "sqlserver" {
+    info = ms_table_info(cfg, name, target, schema, table)
+    if info["ddl"] == null && len(info["columns"]) > 0 { info["ddl"] = generated_ddl(target, info) }
+    return info
+  }
+  if !(ty in INSPECT_SQL_TYPES) {
+    info = {"schema": schema, "table": table, "type": ty, "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "stats": {}, "ddl": null, "notes": []}
+    for c in driver_columns(cfg, name, target, schema, table) {
+      push(info["columns"], {"name": c["name"], "type": c["type"], "nullable": c["nullable"], "default": null, "pk": false, "description": null})
+    }
+    push(info["notes"], f"{driver_info(ty)['label']} only shows columns here")
+    return info
+  }
+  ctx = inspect_open(cfg, name, target)
+  out = null
+  err = null
+  try { out = table_info_ctx(ctx, schema, table) } catch e { err = e }
+  inspect_close(ctx)
+  if err != null { throw err }
+  return out
+}
+
+fn table_info_ctx(ctx, schema, table) {
+  target = ctx["target"]
+  ty = target["type"]
+  notes = []
+  info = {"schema": schema, "table": table, "type": ty, "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "stats": {}, "ddl": null, "notes": notes}
+  s = sql_literal(schema)
+  t = sql_literal(table)
+  if ty == "postgres" {
+    rel = f"(select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = {s} and c.relname = {t})"
+    info["columns"] = inspect_section(ctx,
+      "select a.attname as name, format_type(a.atttypid, a.atttypmod) as type, case when a.attnotnull then 'NO' else 'YES' end as nullable, pg_get_expr(d.adbin, d.adrelid) as default_value, exists (select 1 from pg_index i where i.indrelid = a.attrelid and i.indisprimary and a.attnum = any(i.indkey)) as pk, col_description(a.attrelid, a.attnum) as description from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = " + rel + " and a.attnum > 0 and not a.attisdropped order by a.attnum",
+      "columns", notes)
+    info["indexes"] = inspect_section(ctx,
+      "select i.relname as name, ix.indisunique as is_unique, ix.indisprimary as is_primary, pg_get_indexdef(ix.indexrelid) as definition, pg_relation_size(ix.indexrelid) as bytes, coalesce(st.idx_scan, 0) as scans from pg_index ix join pg_class i on i.oid = ix.indexrelid left join pg_stat_user_indexes st on st.indexrelid = ix.indexrelid where ix.indrelid = " + rel + " order by ix.indisprimary desc, i.relname",
+      "indexes", notes)
+    fk_cols = "array_to_string(array(select attname from pg_attribute where attrelid = con.conrelid and attnum = any(con.conkey) order by array_position(con.conkey, attnum)), ', ') as columns, array_to_string(array(select attname from pg_attribute where attrelid = con.confrelid and attnum = any(con.confkey) order by array_position(con.confkey, attnum)), ', ') as ref_columns"
+    info["foreign_keys"] = inspect_section(ctx,
+      "select con.conname as name, " + fk_cols + ", fn.nspname as ref_schema, fc.relname as ref_table, pg_get_constraintdef(con.oid) as definition from pg_constraint con join pg_class fc on fc.oid = con.confrelid join pg_namespace fn on fn.oid = fc.relnamespace where con.contype = 'f' and con.conrelid = " + rel + " order by 1",
+      "foreign keys", notes)
+    info["referenced_by"] = inspect_section(ctx,
+      "select con.conname as name, " + fk_cols + ", sn.nspname as from_schema, sc.relname as from_table from pg_constraint con join pg_class sc on sc.oid = con.conrelid join pg_namespace sn on sn.oid = sc.relnamespace where con.contype = 'f' and con.confrelid = " + rel + " order by 4, 1",
+      "referenced by", notes)
+    st = inspect_section(ctx,
+      "select case c.relkind when 'r' then 'table' when 'p' then 'partitioned table' when 'v' then 'view' when 'm' then 'materialized view' when 'f' then 'foreign table' else c.relkind::text end as kind, greatest(c.reltuples, 0)::bigint as rows_estimate, pg_total_relation_size(c.oid) as total_bytes, pg_relation_size(c.oid) as table_bytes, pg_indexes_size(c.oid) as index_bytes, s.n_live_tup as live_rows, s.n_dead_tup as dead_rows, s.seq_scan as seq_scans, s.idx_scan as index_scans, s.last_autovacuum as last_autovacuum, s.last_autoanalyze as last_autoanalyze, pg_get_userbyid(c.relowner) as owner, obj_description(c.oid, 'pg_class') as description, case when c.relkind in ('v', 'm') then pg_get_viewdef(c.oid, true) end as view_sql from pg_class c left join pg_stat_user_tables s on s.relid = c.oid where c.oid = " + rel,
+      "size", notes)
+    if len(st) > 0 { info["stats"] = st[0] }
+  } else if ty == "mysql" {
+    where = f"table_schema = {s} and table_name = {t}"
+    info["columns"] = inspect_section(ctx,
+      "select column_name as name, column_type as type, is_nullable as nullable, column_default as default_value, column_key = 'PRI' as pk, column_comment as description, extra from information_schema.columns where " + where + " order by ordinal_position",
+      "columns", notes)
+    info["indexes"] = inspect_section(ctx,
+      "select index_name as name, max(non_unique) = 0 as is_unique, index_name = 'PRIMARY' as is_primary, concat(index_type, ' (', group_concat(column_name order by seq_in_index separator ', '), ')') as definition from information_schema.statistics where " + where + " group by index_name, index_type order by is_primary desc, index_name",
+      "indexes", notes)
+    info["foreign_keys"] = inspect_section(ctx,
+      "select constraint_name as name, group_concat(column_name order by ordinal_position separator ', ') as columns, referenced_table_schema as ref_schema, referenced_table_name as ref_table, group_concat(referenced_column_name order by ordinal_position separator ', ') as ref_columns from information_schema.key_column_usage where " + where + " and referenced_table_name is not null group by constraint_name, referenced_table_schema, referenced_table_name order by 1",
+      "foreign keys", notes)
+    info["referenced_by"] = inspect_section(ctx,
+      "select constraint_name as name, group_concat(column_name order by ordinal_position separator ', ') as columns, table_schema as from_schema, table_name as from_table, group_concat(referenced_column_name order by ordinal_position separator ', ') as ref_columns from information_schema.key_column_usage where referenced_table_schema = " + s + " and referenced_table_name = " + t + " group by constraint_name, table_schema, table_name order by 4, 1",
+      "referenced by", notes)
+    st = inspect_section(ctx,
+      "select lower(table_type) as kind, table_rows as rows_estimate, data_length + index_length as total_bytes, data_length as table_bytes, index_length as index_bytes, engine, table_collation as collation, create_time as created, update_time as updated, table_comment as description from information_schema.tables where " + where,
+      "size", notes)
+    if len(st) > 0 { info["stats"] = st[0] }
+    d = inspect_section(ctx, "show create table " + qualified(target, schema, table), "DDL", notes)
+    if len(d) > 0 {
+      r = d[0]
+      for k in keys(r) { if index_of(lower(k), "create") == 0 { info["ddl"] = r[k] } }
+    }
+  } else if ty == "sqlite" {
+    info["columns"] = inspect_section(ctx,
+      "select name, type, case when \"notnull\" = 1 then 'NO' else 'YES' end as nullable, dflt_value as default_value, pk > 0 as pk, null as description from pragma_table_info(" + t + ") order by cid",
+      "columns", notes)
+    info["indexes"] = inspect_section(ctx,
+      "select il.name as name, il.\"unique\" as is_unique, il.origin = 'pk' as is_primary, (select group_concat(ii.name, ', ') from pragma_index_info(il.name) ii) as definition from pragma_index_list(" + t + ") il order by 1",
+      "indexes", notes)
+    info["foreign_keys"] = inspect_section(ctx,
+      "select 'fk_' || id as name, group_concat(\"from\", ', ') as columns, '' as ref_schema, \"table\" as ref_table, group_concat(\"to\", ', ') as ref_columns from pragma_foreign_key_list(" + t + ") group by id, \"table\" order by id",
+      "foreign keys", notes)
+    info["referenced_by"] = inspect_section(ctx,
+      "select 'fk_' || f.id as name, group_concat(f.\"from\", ', ') as columns, '' as from_schema, m.name as from_table, group_concat(f.\"to\", ', ') as ref_columns from sqlite_master m join pragma_foreign_key_list(m.name) f where m.type = 'table' and f.\"table\" = " + t + " group by m.name, f.id order by 4",
+      "referenced by", notes)
+    st = inspect_section(ctx, "select type as kind, sql as ddl from sqlite_master where name = " + t, "DDL", notes)
+    if len(st) > 0 {
+      info["stats"] = {"kind": st[0]["kind"]}
+      ddl = st[0]["ddl"]
+      for ix in inspect_section(ctx, "select sql from sqlite_master where type = 'index' and tbl_name = " + t + " and sql is not null", "DDL", notes) {
+        ddl = ddl + ";\n" + ix["sql"]
+      }
+      info["ddl"] = ddl + ";"
+    }
+    cnt = inspect_section(ctx, "select count(*) as n from " + qualified(target, schema, table), "row count", notes)
+    if len(cnt) > 0 { info["stats"]["rows_exact"] = cnt[0]["n"] }
+  } else if ty == "duckdb" {
+    where = f"schema_name = {s} and table_name = {t}"
+    info["columns"] = inspect_section(ctx,
+      "select column_name as name, data_type as type, case when is_nullable then 'YES' else 'NO' end as nullable, column_default as default_value, false as pk, comment as description from duckdb_columns() where " + where + " order by column_index",
+      "columns", notes)
+    pks = inspect_section(ctx, "select constraint_column_names as cols from duckdb_constraints() where " + where + " and constraint_type = 'PRIMARY KEY'", "primary key", notes)
+    for p in pks {
+      for c in info["columns"] { if c["name"] in p["cols"] { c["pk"] = true } }
+    }
+    info["indexes"] = inspect_section(ctx,
+      "select index_name as name, is_unique, is_primary, sql as definition from duckdb_indexes() where " + where + " order by 1",
+      "indexes", notes)
+    info["foreign_keys"] = inspect_section(ctx,
+      "select constraint_name as name, array_to_string(constraint_column_names, ', ') as columns, '' as ref_schema, '' as ref_table, constraint_text as definition from duckdb_constraints() where " + where + " and constraint_type = 'FOREIGN KEY'",
+      "foreign keys", notes)
+    st = inspect_section(ctx,
+      "select 'table' as kind, estimated_size as rows_estimate, column_count as columns, sql as ddl from duckdb_tables() where " + where + " union all select 'view', null, column_count, sql from duckdb_views() where " + where,
+      "size", notes)
+    if len(st) > 0 {
+      info["ddl"] = st[0]["ddl"]
+      info["stats"] = {"kind": st[0]["kind"], "rows_estimate": st[0]["rows_estimate"]}
+    }
+  }
+  for c in info["columns"] {
+    c["pk"] = truthy(c["pk"])
+    c["default"] = c["default_value"]
+    c["default_value"] = null
+  }
+  for ix in info["indexes"] {
+    ix["is_unique"] = truthy(ix["is_unique"])
+    ix["is_primary"] = truthy(ix["is_primary"])
+  }
+  if info["ddl"] == null && len(info["columns"]) > 0 { info["ddl"] = generated_ddl(target, info) }
+  return info
+}
+
+# A CREATE TABLE rebuilt from the catalog (PostgreSQL has no SHOW CREATE TABLE).
+fn generated_ddl(target, info) {
+  st = info["stats"]
+  if st["view_sql"] != null {
+    kw = "VIEW"
+    if st["kind"] == "materialized view" { kw = "MATERIALIZED VIEW" }
+    return f"CREATE {kw} {qualified(target, info['schema'], info['table'])} AS\n" + trim(st["view_sql"])
+  }
+  lines = []
+  pk = []
+  for c in info["columns"] {
+    l = "  " + quote_ident(target, c["name"]) + " " + c["type"]
+    if c["nullable"] == "NO" { l = l + " NOT NULL" }
+    if c["default"] != null { l = l + " DEFAULT " + str(c["default"]) }
+    push(lines, l)
+    if c["pk"] { push(pk, quote_ident(target, c["name"])) }
+  }
+  if len(pk) > 0 { push(lines, "  PRIMARY KEY (" + join(pk, ", ") + ")") }
+  for fk in info["foreign_keys"] {
+    if fk["definition"] != null { push(lines, "  CONSTRAINT " + quote_ident(target, fk["name"]) + " " + fk["definition"]) }
+  }
+  out = "CREATE TABLE " + qualified(target, info["schema"], info["table"]) + " (\n" + join(lines, ",\n") + "\n);"
+  for ix in info["indexes"] {
+    if !ix["is_primary"] && ix["definition"] != null && starts_with(lower(ix["definition"]), "create") { out = out + "\n" + ix["definition"] + ";" }
+  }
+  return out
+}
+
+# ---- column profile (like Compass's Schema tab) --------------------------------------------------
+
+PROFILE_TOP = 5
+
+fn value_kind(v) {
+  t = type(v)
+  if t == "number" { return "number" }
+  if t == "bool" || t == "boolean" { return "bool" }
+  if t == "dict" { return "object" }
+  if t == "array" { return "array" }
+  return "text"
+}
+
+fn top_counts(counts, n) {
+  top = []
+  for k in keys(counts) {
+    c = counts[k]
+    if len(top) < n || c > top[len(top) - 1]["count"] {
+      i = len(top)
+      while i > 0 && top[i - 1]["count"] < c { i = i - 1 }
+      next = slice(top, 0, i)
+      push(next, {"value": k, "count": c})
+      for x in slice(top, i, len(top)) { push(next, x) }
+      if len(next) > n { next = slice(next, 0, n) }
+      top = next
+    }
+  }
+  return top
+}
+
+fn profile_rows(columns, rows) {
+  n = len(rows)
+  out = []
+  for col in columns {
+    nulls = 0
+    kinds = {}
+    counts = {}
+    distinct = 0
+    numeric = true
+    nmin = null
+    nmax = null
+    nsum = 0
+    smin = null
+    smax = null
+    lmin = null
+    lmax = null
+    lsum = 0
+    for row in rows {
+      v = row[col]
+      if v == null {
+        nulls = nulls + 1
+      } else {
+        k = value_kind(v)
+        if kinds[k] == null { kinds[k] = 0 }
+        kinds[k] = kinds[k] + 1
+        s = str(v)
+        if k == "object" || k == "array" { s = json_stringify(v) }
+        key = s
+        if len(key) > 120 { key = slice(key, 0, 120) + "..." }
+        if counts[key] == null {
+          counts[key] = 0
+          distinct = distinct + 1
+        }
+        counts[key] = counts[key] + 1
+        x = null
+        if k == "number" { x = v } else if numeric && k == "text" { x = to_num(s) }
+        if x == null {
+          numeric = false
+        } else {
+          if nmin == null || x < nmin { nmin = x }
+          if nmax == null || x > nmax { nmax = x }
+          nsum = nsum + x
+        }
+        if k == "text" {
+          if smin == null || s < smin { smin = s }
+          if smax == null || s > smax { smax = s }
+        }
+        l = len(s)
+        if lmin == null || l < lmin { lmin = l }
+        if lmax == null || l > lmax { lmax = l }
+        lsum = lsum + l
+      }
+    }
+    present = n - nulls
+    p = {"name": col, "kinds": kinds, "nulls": nulls, "distinct": distinct, "unique": present > 0 && distinct == present, "top": top_counts(counts, PROFILE_TOP)}
+    if present > 0 && numeric {
+      p["min"] = nmin
+      p["max"] = nmax
+      p["mean"] = nsum / present
+    } else if smin != null {
+      p["min"] = smin
+      p["max"] = smax
+    }
+    if present > 0 {
+      p["min_len"] = lmin
+      p["max_len"] = lmax
+      p["avg_len"] = lsum / present
+    }
+    push(out, p)
+  }
+  return out
+}
+
+fn profile_table(cfg, name, target, schema, table, sample) {
+  if sample == null || sample < 1 { sample = 5000 }
+  if sample > 50000 { sample = 50000 }
+  if query_language(target) != "sql" { throw f"profiling {driver_info(target['type'])['label']} is not supported" }
+  started = time_ms()
+  sample_sql = "select * from " + qualified(target, schema, table) + " limit " + str(sample)
+  if target["type"] == "sqlserver" { sample_sql = "select top " + str(sample) + " * from " + qualified(target, schema, table) }
+  r = run_query(cfg, name, target, sample_sql, sample, 300)
+  read_ms = time_ms() - started
+  cols = profile_rows(r["columns"], r["rows"])
+  return {"schema": schema, "table": table, "rows": len(r["rows"]), "sample": sample, "columns": cols, "read_ms": read_ms, "ms": time_ms() - started}
+}
+
+# ---- query plans ---------------------------------------------------------------------------------
+
+fn strip_semicolon(sql) {
+  s = trim(sql)
+  while len(s) > 0 && slice(s, len(s) - 1, len(s)) == ";" { s = trim(slice(s, 0, len(s) - 1)) }
+  return s
+}
+
+fn first_cell(r) {
+  if len(r["rows"]) == 0 { return null }
+  return r["rows"][0][r["columns"][0]]
+}
+
+fn text_rows(r) {
+  out = []
+  for row in r["rows"] {
+    parts = []
+    for c in r["columns"] { if row[c] != null { push(parts, str(row[c])) } }
+    push(out, join(parts, "  "))
+  }
+  return join(out, "\n")
+}
+
+# The statement must pass the read-only guard by itself. ANALYZE runs it (still inside a read-only
+# transaction or a read-only file) to show real times and row counts.
+fn explain_query(cfg, name, target, sql, analyze) {
+  sql = strip_semicolon(sql)
+  if blank(sql) { throw "nothing to explain" }
+  problem = guard_problem(target, sql)
+  if problem != null { throw "refused: " + problem }
+  ty = target["type"]
+  if ty == "elasticsearch" || ty == "opensearch" { return es_explain(cfg, name, target, sql, analyze) }
+  if sql_words(sql_strip(sql))[0] == "explain" { throw "write the query without EXPLAIN; the Explain button adds it" }
+  if ty == "clickhouse" { return ch_explain(cfg, name, target, sql, analyze) }
+  if ty == "sqlserver" { return ms_explain(cfg, name, target, sql, analyze) }
+  if ty == "postgres" {
+    opts = "format json"
+    if analyze { opts = "analyze, buffers, format json" }
+    v = first_cell(pg_run(cfg, name, target, "explain (" + opts + ") " + sql, 10))
+    if type(v) == "string" { v = json_parse(v) }
+    top = v[0]
+    return {"kind": "postgres", "analyzed": analyze, "plan": top["Plan"], "planning_ms": top["Planning Time"], "execution_ms": top["Execution Time"]}
+  }
+  if ty == "mysql" {
+    if analyze { return {"kind": "text", "analyzed": true, "text": text_rows(mysql_run(cfg, name, target, "explain analyze " + sql, 10))} }
+    v = first_cell(mysql_run(cfg, name, target, "explain format=json " + sql, 10))
+    if type(v) == "string" { v = json_parse(v) }
+    return {"kind": "json", "analyzed": false, "plan": v}
+  }
+  if ty == "sqlite" {
+    r = file_run(target, "explain query plan " + sql, 5000)
+    return {"kind": "sqlite", "analyzed": false, "rows": r["rows"]}
+  }
+  if ty == "duckdb" {
+    kw = "explain "
+    if analyze { kw = "explain analyze " }
+    r = file_run(target, kw + sql, 5000)
+    out = []
+    for row in r["rows"] { push(out, str(row[r["columns"][len(r["columns"]) - 1]])) }
+    return {"kind": "text", "analyzed": analyze, "text": join(out, "\n")}
+  }
+  if ty == "dynamodb" { return dynamo_explain(cfg, name, target, sql) }
+  if ty == "athena" {
+    kw = "explain "
+    if analyze { kw = "explain analyze " }
+    return {"kind": "text", "analyzed": analyze, "text": text_rows(athena_query(cfg, target, kw + sql, 5000, 300))}
+  }
+  throw f"plans for {driver_info(ty)['label']} are not supported"
+}

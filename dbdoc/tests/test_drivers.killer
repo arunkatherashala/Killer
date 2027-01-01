@@ -1,0 +1,154 @@
+import "../lib/drivers.killer"
+
+fn cfg_with(targets) {
+  return {"targets": targets}
+}
+
+test "every driver type validates its own required fields" {
+  p = validate_config(cfg_with({
+    "my": {"type": "mysql", "host": "db.example.test"},
+    "lite": {"type": "sqlite"},
+    "duck": {"type": "duckdb", "views": {"sales": "~/data/sales.parquet"}},
+    "cache": {"type": "redis", "host": "cache.example.test", "database": "zero"},
+    "bad": {"type": "mssqlx", "host": "x"}
+  }))
+  text = join(p, "\n")
+  assert(contains(text, "targets.my.user is required"))
+  assert(contains(text, "targets.lite needs \"path\""))
+  assert(!contains(text, "targets.duck"))
+  assert(contains(text, "targets.cache.database must be a number"))
+  assert(contains(text, "targets.bad.type must be one of"))
+  assert_eq(len(p), 4)
+}
+
+test "default ports come from the driver registry" {
+  assert_eq(target_endpoint({"type": "mysql", "host": "h"})["port"], 3306)
+  assert_eq(target_endpoint({"type": "redis", "host": "h"})["port"], 6379)
+  assert_eq(target_endpoint({"type": "mongodb", "host": "h"})["port"], 27017)
+  assert_eq(target_endpoint({"type": "postgres", "host": "h", "port": 6432})["port"], 6432)
+}
+
+test "redis guard allows reads and refuses writes, KEYS and unknown subcommands" {
+  assert_eq(redis_problem("HGETALL \"user:1\""), null)
+  assert_eq(redis_problem("scan 0 match a* count 10"), null)
+  assert_eq(redis_problem("CONFIG GET maxmemory"), null)
+  assert(contains(redis_problem("KEYS *"), "SCAN"))
+  assert(redis_problem("SET a 1") != null)
+  assert(redis_problem("CONFIG SET maxmemory 1") != null)
+  assert(redis_problem("EVAL \"return 1\" 0") != null)
+  assert(redis_problem("GET \"open") != null)
+  assert_eq(redis_words("GET \"my key\" 'a b'"), ["GET", "my key", "a b"])
+}
+
+test "redis replies become rows" {
+  assert_eq(redis_shape(["HGETALL", "h"], ["a", "1"]), [{"field": "a", "value": "1"}])
+  assert_eq(redis_shape(["ZRANGE", "z", "0", "-1", "WITHSCORES"], ["m", "2"]), [{"member": "m", "score": "2"}])
+  assert_eq(redis_shape(["GET", "k"], "v"), [{"value": "v"}])
+  assert_eq(redis_shape(["SCAN", "0"], ["0", ["k"]]), [{"key": "k"}])
+  assert_eq(redis_shape(["INFO"], "# Server\r\nredis_version:7.2.4\r\n"), [{"section": "Server", "key": "redis_version", "value": "7.2.4"}])
+  assert_eq(redis_open_command("a b", "list"), "LRANGE \"a b\" 0 99")
+}
+
+test "redis urls percent-encode credentials" {
+  u = redis_url({"database": 2}, {"host": "127.0.0.1", "port": 6379}, {"user": null, "password": "p@ss:w/d"}, true)
+  assert_eq(u, "rediss://:p%40ss%3Aw%2Fd@127.0.0.1:6379/2")
+}
+
+test "sql guard is used for sql targets and identifiers are quoted per database" {
+  assert(contains(guard_problem({"type": "mysql"}, "delete from t"), "not allowed"))
+  assert_eq(guard_problem({"type": "sqlite"}, "select 1"), null)
+  assert(contains(guard_problem({"type": "mongodb"}, "select 1"), "start with db."))
+  assert_eq(guard_problem({"type": "mongodb"}, "db.orders.find({})"), null)
+  assert_eq(sql_open_query({"type": "mysql"}, "shop", "a`b"), "select * from `shop`.`a``b` limit 100")
+  assert_eq(sql_open_query({"type": "sqlite"}, "main", "t"), "select * from \"t\" limit 100")
+}
+
+test "sqlite files open read-only: browse, query, and writes refused" {
+  if !("sqlite" in conn_engines()) { return }
+  base = env_get("TEMP")
+  if blank(base) { base = "/tmp" }
+  dir = pathJoin(base, "dbdoc-test-" + str(time_ms()))
+  mkdir(dir)
+  path = pathJoin(dir, "shop.db")
+  c = conn_open("sqlite:" + path)
+  conn_script(c, "create table items (id integer primary key, name text not null); insert into items values (1, 'pen'), (2, 'cup')")
+  conn_close(c)
+  t = {"type": "sqlite", "path": path}
+  tabs = driver_tables({}, "lite", t)
+  assert_eq(len(tabs), 1)
+  assert_eq(tabs[0]["name"], "items")
+  r = run_query({}, "lite", t, tabs[0]["query"], 1, 60)
+  assert_eq(r["total"], 2)
+  assert_eq(len(r["rows"]), 1)
+  cols = driver_columns({}, "lite", t, "main", "items")
+  assert_eq(cols[1]["name"], "name")
+  assert_eq(cols[1]["nullable"], "NO")
+  err = null
+  try { run_query({}, "lite", t, "with x as (select 1) select * from x; pragma query_only = off", 10, 60) } catch e { err = str(e) }
+  assert(err != null)
+  assert(contains(driver_ping({}, "lite", t), "read-only"))
+  deleteFile(path)
+}
+
+test "duckdb views query csv files in memory" {
+  if !("duckdb" in conn_engines()) { return }
+  base = env_get("TEMP")
+  if blank(base) { base = "/tmp" }
+  csv = pathJoin(base, "dbdoc-sales-" + str(time_ms()) + ".csv")
+  writeFile(csv, "region,amount\neast,10\nwest,5\neast,7\n")
+  t = {"type": "duckdb", "views": {"sales": csv}}
+  tabs = driver_tables({}, "files", t)
+  assert_eq(tabs[0]["name"], "sales")
+  r = run_query({}, "files", t, "select region, sum(amount) as total from sales group by 1 order by 1", 10, 60)
+  assert_eq(r["rows"][0]["region"], "east")
+  assert_eq(r["rows"][0]["total"], 17)
+  err = null
+  try { run_query({}, "files", t, "copy sales to 'x.csv'", 10, 60) } catch e { err = str(e) }
+  assert(err != null)
+  deleteFile(csv)
+}
+
+test "kore targets query .kore files read-only, only through their table names" {
+  p = validate_config(cfg_with({
+    "k1": {"type": "kore", "tables": {"sales": "~/data/sales.kore"}},
+    "k2": {"type": "kore"},
+    "k3": {"type": "sqlite", "path": "a.db", "tables": {"x": "y.kore"}}
+  }))
+  text = join(p, "\n")
+  assert(!contains(text, "targets.k1"))
+  assert(contains(text, "targets.k2 needs \"path\""))
+  assert(contains(text, "targets.k3.tables must be an object"))
+
+  base = env_get("TEMP")
+  if blank(base) { base = "/tmp" }
+  path = pathJoin(base, "dbdoc-orders-" + str(time_ms()) + ".kore")
+  kore2_write(path, ["region", "amount", "note"], [
+    {"region": "east", "amount": 10, "note": "a, \"quoted\" note"},
+    {"region": "west", "amount": 5, "note": null},
+    {"region": "east", "amount": 7, "note": "x"}
+  ])
+  t = {"type": "kore", "tables": {"orders": path}}
+  assert_eq(driver_tables({}, "k", t)[0]["name"], "orders")
+  assert_eq(driver_columns({}, "k", t, "", "orders")[1]["type"], "int")
+  assert(contains(driver_ping({}, "k", t), "3 rows"))
+  r = run_query({}, "k", t, "select region, sum(amount) as total, count(note) as notes from orders group by region order by total desc", 10, 60)
+  assert_eq(r["columns"], ["region", "total", "notes"])
+  assert_eq(r["rows"][0]["region"], "east")
+  assert_eq(r["rows"][0]["total"], 17)
+  assert_eq(r["rows"][1]["notes"], 0)
+  r = run_query({}, "k", t, "select note from orders where note contains 'quoted'", 1, 60)
+  assert_eq(r["rows"][0]["note"], "a, \"quoted\" note")
+  err = null
+  try { run_query({}, "k", t, "select * from \"" + path + "\"", 1, 60) } catch e { err = str(e) }
+  assert(contains(err, "unknown table"))
+  err = null
+  try { run_query({}, "k", t, "select nope from orders", 1, 60) } catch e { err = str(e) }
+  assert(contains(err, "unknown column"))
+  err = null
+  try { run_query({}, "k", t, "delete from orders", 1, 60) } catch e { err = str(e) }
+  assert(contains(err, "refused"))
+  stem = slice(replace(path, "\\", "/"), len(replace(base, "\\", "/")) + 1, len(path) - 5)
+  r = run_query({}, "k", {"type": "kore", "path": path}, "select count(*) as n from \"" + stem + "\"", 1, 60)
+  assert_eq(r["rows"][0]["n"], 3)
+  deleteFile(path)
+}

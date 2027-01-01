@@ -1,0 +1,119 @@
+import "../lib/init.killer"
+
+test "init reads AWS profiles from ~/.aws/config" {
+  text = "[default]\nregion = us-east-1\n\n[profile dev]\nsso_session = corp\nsso_account_id = 111122223333\nregion=us-west-2\n# note\n[sso-session corp]\nsso_start_url = https://example.awsapps.com/start\n[profile prod-ro]\nregion = us-east-1\n"
+  p = init_parse_aws_config(text)
+  assert_eq(len(p), 3)
+  assert_eq(p[0], {"name": "default", "region": "us-east-1", "sso": false, "account": null})
+  assert_eq(p[1]["name"], "dev")
+  assert_eq(p[1]["region"], "us-west-2")
+  assert_eq(p[1]["sso"], true)
+  assert_eq(p[1]["account"], "111122223333")
+  assert_eq(p[2]["name"], "prod-ro")
+  assert_eq(init_profile_for_account(p, "111122223333"), "dev")
+  assert_eq(init_profile_for_account(p, "999"), null)
+}
+
+test "init names: slugs, EKS contexts, prod" {
+  assert_eq(init_slug("Orders_DB Prod!"), "orders-db-prod")
+  assert_eq(init_slug("--"), "target")
+  ctx = "arn:aws:eks:us-east-1:111122223333:cluster/orders-dev"
+  assert_eq(init_context_short(ctx), "orders-dev")
+  assert_eq(init_context_account(ctx), "111122223333")
+  assert_eq(init_context_region(ctx), "us-east-1")
+  assert_eq(init_context_short("admin@kind-local"), "kind-local")
+  assert_eq(init_is_prod("orders-prd-1"), true)
+  assert_eq(init_is_prod("dev"), false)
+  assert_eq(init_dir("C:\\Users\\me\\.dbdoc\\config.json"), "C:\\Users\\me\\.dbdoc")
+  assert_eq(init_dir("dbdoc.json"), "")
+}
+
+test "init maps RDS, Aurora and DocumentDB to targets" {
+  clusters = [
+    {"DBClusterIdentifier": "orders", "Engine": "aurora-postgresql", "Endpoint": "orders.cluster-x.example.com", "ReaderEndpoint": "orders.cluster-ro-x.example.com", "Port": 5432, "DatabaseName": "orders", "MasterUserSecret": {"SecretArn": "arn:aws:secretsmanager:us-east-1:1:secret:rds!x"}},
+    {"DBClusterIdentifier": "events", "Engine": "docdb", "Endpoint": "events.cluster-x.example.com", "Port": 27017, "MasterUsername": "admin"},
+    {"DBClusterIdentifier": "cache", "Engine": "neptune", "Endpoint": "n.example.com", "Port": 8182}]
+  instances = [
+    {"DBInstanceIdentifier": "orders-1", "DBClusterIdentifier": "orders", "Engine": "aurora-postgresql", "Endpoint": {"Address": "a", "Port": 5432}},
+    {"DBInstanceIdentifier": "shop", "Engine": "mysql", "Endpoint": {"Address": "shop.x.example.com", "Port": 3306}, "IAMDatabaseAuthenticationEnabled": true, "DBName": "shop"}]
+  f = init_rds_targets("dev", "us-east-1", clusters, instances)
+  assert_eq(len(f), 3)
+  assert_eq(f[0]["name"], "orders")
+  assert_eq(f[0]["target"]["host"], "orders.cluster-ro-x.example.com")
+  assert_eq(f[0]["target"]["writer_host"], "orders.cluster-x.example.com")
+  assert_eq(f[0]["target"]["tls"]["ca_file"], "~/.dbdoc/certs/global-bundle.pem")
+  cfg = {"targets": {"ro": f[0]["target"], "rw": init_without(f[0]["target"], "x")}}
+  cfg["targets"]["rw"]["access"] = "write"
+  assert_eq(get_target(cfg, "ro")["host"], "orders.cluster-ro-x.example.com")
+  assert_eq(get_target(cfg, "rw")["host"], "orders.cluster-x.example.com")
+  assert_eq(cfg["targets"]["rw"]["host"], "orders.cluster-ro-x.example.com")
+  assert_eq(f[1]["target"]["writer_host"], null)
+  assert_eq(f[0]["target"]["auth"]["type"], "secret")
+  assert_eq(f[0]["target"]["user"], null)
+  assert_eq(f[1]["target"]["type"], "mongodb")
+  assert_eq(f[1]["target"]["user"], "admin")
+  assert_eq(f[1]["target"]["tls"]["ca_file"], "~/.dbdoc/certs/global-bundle.pem")
+  assert_eq(f[2]["target"]["type"], "mysql")
+  assert_eq(f[2]["target"]["auth"], {"type": "iam_rds"})
+  assert_eq(f[2]["target"]["database"], "shop")
+  assert_eq(f[2]["target"]["tls"]["ca_file"], "~/.dbdoc/certs/global-bundle.pem")
+  s = init_search_targets("prod-ro", "us-east-1", [{"DomainName": "logs", "EngineVersion": "OpenSearch_2.13", "Endpoints": {"vpc": "vpc-logs.example.com"}}])
+  assert_eq(s[0]["target"]["type"], "opensearch")
+  assert_eq(s[0]["target"]["host"], "vpc-logs.example.com")
+  assert_eq(s[0]["target"]["prod"], true)
+}
+
+test "init finds database services in kube" {
+  svcs = {"items": [
+    {"metadata": {"namespace": "data", "name": "orders-pg"}, "spec": {"ports": [{"port": 5432}]}},
+    {"metadata": {"namespace": "data", "name": "cache"}, "spec": {"ports": [{"port": 6379}]}},
+    {"metadata": {"namespace": "data", "name": "web"}, "spec": {"ports": [{"port": 80}, {"port": 443}]}},
+    {"metadata": {"namespace": "search", "name": "opensearch-cluster"}, "spec": {"ports": [{"port": 9200}, {"port": 9300}]}},
+    {"metadata": {"namespace": "kube-system", "name": "redis-x"}, "spec": {"ports": [{"port": 6379}]}}]}
+  f = init_kube_targets("ctx-a", "a", svcs, "dev")
+  assert_eq(len(f), 3)
+  assert_eq(f[0]["name"], "orders-pg-data")
+  assert_eq(f[0]["kube_name"], "a-data")
+  assert_eq(f[0]["kube"], {"context": "ctx-a", "namespace": "data", "aws_profile": "dev"})
+  assert_eq(f[0]["target"]["via"], {"kube": "a-data", "resource": "svc/orders-pg", "remote_port": 5432})
+  assert_eq(f[0]["target"]["user"], "CHANGE_ME")
+  assert_eq(f[1]["target"]["type"], "redis")
+  assert_eq(f[2]["target"]["type"], "opensearch")
+  assert_eq(f[2]["target"]["via"]["remote_port"], 9200)
+}
+
+test "init merge only adds, reuses kube entries and picks free local ports" {
+  existing = {"aws": {"region": "eu-west-1"}, "kube": {"mine": {"context": "ctx-a", "namespace": "data"}},
+    "targets": {"orders-pg-data": {"type": "redis", "host": "h", "port": 1}, "old": {"type": "postgres", "via": {"kube": "mine", "resource": "svc/orders-pg", "remote_port": 5432}, "local_port": 15432, "user": "me"}}}
+  svcs = {"items": [
+    {"metadata": {"namespace": "data", "name": "orders-pg"}, "spec": {"ports": [{"port": 5432}]}},
+    {"metadata": {"namespace": "data", "name": "other-pg"}, "spec": {"ports": [{"port": 5432}]}},
+    {"metadata": {"namespace": "data", "name": "cache"}, "spec": {"ports": [{"port": 6379}]}}]}
+  found = init_kube_targets("ctx-a", "a", svcs, null)
+  push(found, {"name": "orders-pg-data", "target": {"type": "mysql", "host": "m.example.com", "port": 3306, "user": "u"}, "source": "aws dev: mysql instance"})
+  m = init_merge(existing, {"region": "us-east-1", "profile": "dev"}, {"b": {"context": "ctx-b"}}, found)
+  c = m["config"]
+  assert_eq(c["aws"], {"region": "eu-west-1", "profile": "dev"})
+  assert_eq(c["kube"]["b"], {"context": "ctx-b"})
+  assert_eq(c["kube"]["a-data"], null)
+  assert_eq(m["skipped"][0]["name"], "old")
+  assert_eq(c["targets"]["other-pg-data"]["via"]["kube"], "mine")
+  assert_eq(c["targets"]["other-pg-data"]["local_port"], 15433)
+  assert_eq(c["targets"]["cache-data"]["local_port"], 16379)
+  assert_eq(c["targets"]["orders-pg-data-2"]["type"], "mysql")
+  assert_eq(c["targets"]["orders-pg-data"], {"type": "redis", "host": "h", "port": 1})
+  assert_eq(len(m["added"]), 3)
+  assert_eq(m["added"][0]["todo"], true)
+  assert_eq(existing["targets"]["old"]["local_port"], 15432)
+  assert_eq(len(keys(existing["kube"])), 1)
+  assert_eq(validate_config(c), [])
+}
+
+test "init pick keeps existing targets and only the chosen new ones" {
+  existing = {"targets": {"old": {"type": "redis", "host": "h", "port": 1}}}
+  merged = {"targets": {"old": {"type": "redis", "host": "h", "port": 1}, "a": {"type": "redis", "host": "a", "port": 2}, "b": {"type": "redis", "host": "b", "port": 3}}}
+  assert_eq(sorted(keys(init_pick(existing, merged, ["b"])["targets"])), ["b", "old"])
+  assert_eq(sorted(keys(init_pick(existing, merged, [])["targets"])), ["old"])
+  assert_eq(len(keys(init_pick(existing, merged, null)["targets"])), 3)
+  assert_eq(len(keys(merged["targets"])), 3)
+}

@@ -1,0 +1,92 @@
+{
+  "aws": {
+    "region": "us-east-1",
+    "profile": "my-dev-profile"
+  },
+  "kube": {
+    "dev-cluster": {
+      "kubeconfig": "~/.kube/config",
+      "context": "dev-cluster",
+      "namespace": "databases",
+      "aws_profile": "my-dev-profile"
+    }
+  },
+  "targets": {
+    "orders-dev": {
+      "type": "postgres",
+      "host": "orders-dev.cluster-abc123.us-east-1.rds.example.com",
+      "port": 5432,
+      "via": { "kube": "dev-cluster", "resource": "svc/orders-db-proxy", "remote_port": 5432 },
+      "local_port": 15432,
+      "database": "orders",
+      "user": "readonly_user",
+      "auth": { "type": "secret", "secret_id": "dev/orders/readonly" },
+      "tls": { "mode": "require", "ca_file": "~/.dbdoc/certs/rds-global-bundle.pem" }
+    },
+    "orders-prod": {
+      "type": "postgres",
+      "prod": true,
+      "host": "orders-prod.cluster-xyz789.us-east-1.rds.example.com",
+      "port": 5432,
+      "database": "orders",
+      "user": "analyst",
+      "aws_profile": "my-prod-readonly",
+      "auth": { "type": "iam_rds" },
+      "tls": { "mode": "require" }
+    },
+    "local-pg": {
+      "type": "postgres",
+      "host": "127.0.0.1",
+      "port": 5432,
+      "database": "postgres",
+      "user": "postgres",
+      "auth": { "type": "env", "var": "PGPASSWORD" },
+      "tls": { "mode": "disable" }
+    },
+    "events-mongo": {
+      "type": "mongodb",
+      "via": { "kube": "dev-cluster", "resource": "svc/events-mongo", "remote_port": 27017 },
+      "local_port": 27018,
+      "database": "events",
+      "user": "reader"
+    },
+    "lake": {
+      "type": "athena",
+      "workgroup": "primary",
+      "catalog": "AwsDataCatalog",
+      "database": "analytics",
+      "output": "s3://my-athena-results-bucket/dbdoc/"
+    },
+    "shop-mysql": {
+      "type": "mysql",
+      "host": "shop-db.example.com",
+      "database": "shop",
+      "user": "readonly_user",
+      "auth": { "type": "env", "var": "MYSQL_PASSWORD" },
+      "tls": { "mode": "require" }
+    },
+    "cache": {
+      "type": "redis",
+      "via": { "kube": "dev-cluster", "resource": "svc/redis", "remote_port": 6379 },
+      "local_port": 16379,
+      "database": 0,
+      "auth": { "type": "env", "var": "REDIS_PASSWORD" },
+      "tls": { "mode": "disable" }
+    },
+    "app-sqlite": {
+      "type": "sqlite",
+      "path": "~/data/app.db"
+    },
+    "files": {
+      "type": "duckdb",
+      "views": {
+        "sales": "~/data/sales/*.parquet",
+        "customers": "~/data/customers.csv"
+      }
+    }
+  },
+  "tools": {
+    "dbeaver": "",
+    "compass": ""
+  }
+}

@@ -1,0 +1,7 @@
+println(regex_match("123", "\\d+"))
+println(regex_match("123", "[0-9]{3}"))
+println(regex_match("123", "[0-9][0-9][0-9]"))
+println(regex_match("1-2", "[0-9]-[0-9]"))
+println(regex_match("a@b", "[^@]+@"))
+println(regex_match("a b", "\\s"))
+println(regex_match("aaa", "a{3}"))

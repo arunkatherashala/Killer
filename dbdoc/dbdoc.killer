@@ -1,0 +1,411 @@
+# dbdoc - connect to databases through tunnels, run read-only queries, and diagnose access problems.
+# Usage: killer run dbdoc.killer <command> [args]   (or the dbdoc / dbdoc.cmd launcher)
+
+import "lib/ui.killer"
+import "lib/init.killer"
+import "lib/write.killer"
+import "lib/schema.killer"
+
+USAGE = "dbdoc " + DBDOC_VERSION + """ - database connections without the runbook
+
+Usage: dbdoc [--config FILE] <command> [args]
+
+Commands:
+  init [--scan] [--dry-run]     create or extend the config from your AWS profiles and kube contexts;
+       [--profile a,b] [--context c]   --scan also finds RDS/Aurora, DocumentDB, DynamoDB, OpenSearch
+                                and database services in kube (only adds; keeps a .bak copy)
+  targets                       list the configured targets
+  config [path|check|show]      show which config is used, validate it, or print it merged
+  doctor                        check tools, config, AWS logins, cluster access and tunnels
+  tunnel start <target>         open the kubectl port-forward for a target (kept in the background)
+  tunnel list                   show recorded tunnels and whether they are up
+  tunnel stop <target>|--all    stop tunnels
+  connect <target> [--gui]      open the tunnel, test the login, print connection details;
+                                --gui opens DBeaver (SQL databases) or Compass (mongodb)
+  query <target> <text>         run one read-only query: SQL (SELECT/WITH/SHOW/DESCRIBE/EXPLAIN/VALUES)
+                                or, for redis, a read command (GET, HGETALL, SCAN, INFO, ...)
+        [--file F] [--json|--csv] [--max-rows N] [--timeout SECONDS]
+        [--out FILE.kore|.csv|.json|.xlsx|.parquet|.sql]  save the result to a file
+  exec <target> <text>          change data on a target with "access": "write" (INSERT/UPDATE/DELETE/DDL,
+       [--file F] [--commit]      redis SET/DEL, mongo updateMany, ...). Without --commit it only previews:
+       [--confirm TARGET]        SQL runs in a transaction and rolls back; others run nothing. Dangerous
+                                changes (DROP, TRUNCATE, no WHERE, FLUSHALL, ...) need --confirm <target>
+  snapshot <target>             save the target's schema (tables, columns, indexes) under ~/.dbdoc/snapshots
+  snapshots <target>            list the saved snapshots of a target
+  diff <a> [<b>] [--sql]        compare schemas; a and b are target names or snapshot files. With only a
+                                target, compares its last snapshot with now. --sql prints the statements
+                                that make a match b. Exits 1 when they differ (for CI drift checks)
+  ui [--port N] [--no-open]     open the web page: targets, tables, queries, export, doctor
+  version                       print the version
+
+Config lookup: --config, $DBDOC_CONFIG, ./dbdoc.json, ~/.dbdoc/config.json
+(a sibling *.local.json is merged on top for personal settings)."""
+
+fn parse_args(argv) {
+  opts = {"config": null, "format": "table", "max_rows": 500, "timeout": 300, "gui": false, "all": false, "file": null, "out": null, "port": 0, "open": true, "scan": false, "dry_run": false, "profile": null, "context": null, "commit": false, "confirm": null, "sql": false}
+  pos = []
+  i = 0
+  n = len(argv)
+  while i < n {
+    a = argv[i]
+    takes = ["--config", "--max-rows", "--timeout", "--file", "--out", "--port", "--profile", "--context", "--confirm"]
+    if a in takes {
+      if i + 1 >= n { throw a + " needs a value" }
+      v = argv[i + 1]
+      if starts_with(v, "--") { throw a + " needs a value (got " + v + ")" }
+      i = i + 2
+      if a == "--config" { opts["config"] = v }
+      if a == "--file" { opts["file"] = v }
+      if a == "--out" { opts["out"] = v }
+      if a == "--profile" { opts["profile"] = v }
+      if a == "--context" { opts["context"] = v }
+      if a == "--confirm" { opts["confirm"] = v }
+      if a == "--port" {
+        pn = null
+        try { pn = int(v) } catch e { pn = null }
+        if pn == null || pn < 1 || pn > 65535 { throw "--port needs a number from 1 to 65535" }
+        opts["port"] = pn
+      }
+      if a == "--max-rows" || a == "--timeout" {
+        num = null
+        try { num = int(v) } catch e { num = null }
+        if num == null || num < 1 { throw a + " needs a positive number" }
+        if a == "--max-rows" { opts["max_rows"] = num } else { opts["timeout"] = num }
+      }
+    } else {
+      i = i + 1
+      if a == "--json" {
+        opts["format"] = "json"
+      } else if a == "--csv" {
+        opts["format"] = "csv"
+      } else if a == "--gui" {
+        opts["gui"] = true
+      } else if a == "--no-open" {
+        opts["open"] = false
+      } else if a == "--scan" {
+        opts["scan"] = true
+      } else if a == "--commit" {
+        opts["commit"] = true
+      } else if a == "--sql" {
+        opts["sql"] = true
+      } else if a == "--dry-run" {
+        opts["dry_run"] = true
+      } else if a == "--all" {
+        opts["all"] = true
+      } else if a == "-h" || a == "--help" {
+        push(pos, "help")
+      } else if starts_with(a, "--") {
+        throw "unknown option " + a
+      } else {
+        push(pos, a)
+      }
+    }
+  }
+  return {"opts": opts, "pos": pos}
+}
+
+fn load_valid(opts) {
+  loaded = load_config(opts["config"])
+  problems = validate_config(loaded["config"])
+  if len(problems) > 0 {
+    throw "config problems in " + loaded["path"] + ":\n  - " + join(problems, "\n  - ") + "\nRun `dbdoc doctor` for details."
+  }
+  return loaded["config"]
+}
+
+fn need(pos, idx, what) {
+  if len(pos) <= idx { throw "missing " + what + " (see `dbdoc help`)" }
+  return pos[idx]
+}
+
+fn cmd_targets(opts) {
+  cfg = load_valid(opts)
+  rows = []
+  for t in target_summary(cfg) {
+    prod = ""
+    if t["prod"] { prod = "yes" }
+    push(rows, {"target": t["name"], "type": t["type"], "prod": prod, "where": t["where"], "database": t["database"]})
+  }
+  println(format_result(["target", "type", "prod", "database", "where"], rows, opts["format"]))
+  return 0
+}
+
+fn cmd_config(opts, pos) {
+  sub = "path"
+  if len(pos) > 1 { sub = pos[1] }
+  loaded = load_config(opts["config"])
+  if sub == "path" {
+    println(loaded["path"])
+    if loaded["local"] != null { println(loaded["local"] + " (local overrides)") }
+    return 0
+  }
+  if sub == "show" {
+    println(json_pretty(loaded["config"]))
+    return 0
+  }
+  if sub == "check" {
+    problems = validate_config(loaded["config"])
+    for w in config_warnings(loaded["config"]) { println("warning: " + w) }
+    if len(problems) == 0 {
+      println("config OK: " + loaded["path"])
+      return 0
+    }
+    for p in problems { println("- " + p) }
+    return 1
+  }
+  throw "unknown config subcommand " + sub
+}
+
+fn cmd_tunnel(opts, pos) {
+  sub = need(pos, 1, "tunnel subcommand (start, list, stop)")
+  if sub == "list" {
+    rows = []
+    for t in tunnel_list() {
+      st = "down"
+      if t["up"] { st = "up" }
+      push(rows, {"target": t["name"], "state": st, "port": t["port"], "pid": t["pid"], "resource": t["resource"], "started": t["started"]})
+    }
+    if len(rows) == 0 && opts["format"] == "table" {
+      println("no tunnels recorded")
+    } else {
+      println(format_result(["target", "state", "port", "pid", "resource", "started"], rows, opts["format"]))
+    }
+    return 0
+  }
+  if sub == "stop" {
+    names = slice(pos, 2, len(pos))
+    if opts["all"] {
+      names = []
+      for t in tunnel_list() { push(names, t["name"]) }
+    }
+    if len(names) == 0 { throw "tunnel stop needs a target name or --all" }
+    for n in names { println(n + ": " + tunnel_stop(n)) }
+    return 0
+  }
+  if sub == "start" {
+    cfg = load_valid(opts)
+    name = need(pos, 2, "target name")
+    r = tunnel_start(cfg, name, get_target(cfg, name))
+    if r["reused"] { println(f"{name}: tunnel already up on 127.0.0.1:{r['port']}") } else { println(f"{name}: tunnel up on 127.0.0.1:{r['port']} (pid {r['pid']}); stop it with `dbdoc tunnel stop {name}`") }
+    return 0
+  }
+  throw "unknown tunnel subcommand " + sub
+}
+
+fn cmd_connect(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  kind = driver_info(t["type"])["kind"]
+  ep = null
+  if kind == "network" {
+    ep = ensure_reachable(cfg, name, t)
+    println(f"{name}: {t['type']} at {ep['host']}:{ep['port']}")
+  } else {
+    println(f"{name}: {driver_info(t['type'])['label']}")
+  }
+  if t["prod"] == true { println("  !! production target - dbdoc only runs read-only queries") }
+  println("  " + driver_ping(cfg, name, t))
+  if opts["gui"] {
+    if ep == null { ep = target_endpoint(t) }
+    app = launch_gui(cfg, name, t, ep)
+    println(f"  opened {app}")
+  }
+  if ep != null && ep["tunnel"] { println(f"  tunnel stays up; stop it with `dbdoc tunnel stop {name}`") }
+  return 0
+}
+
+fn cmd_query(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  sql = null
+  if opts["file"] != null {
+    sql = readFile(opts["file"])
+  } else {
+    sql = join(slice(pos, 2, len(pos)), " ")
+  }
+  if blank(trim(sql)) { throw "query needs SQL text or --file FILE" }
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  started = time_ms()
+  r = run_query(cfg, name, t, sql, opts["max_rows"], opts["timeout"])
+  opts["_rows"] = len(r["rows"])
+  opts["_text"] = sql
+  if opts["out"] != null {
+    w = write_result_table(opts["out"], r["columns"], r["rows"], guess_table(sql))
+    cut = ""
+    if r["total"] != null && r["total"] > len(r["rows"]) { cut = f" - only the first {len(r['rows'])} of {r['total']} rows; use --max-rows {r['total']} to save all" }
+    eprintln(f"{name}: wrote {w['rows']} rows to {opts['out']} ({w['format']}, {w['bytes']} bytes) in {time_ms() - started} ms{cut}")
+    return 0
+  }
+  println(format_result(r["columns"], r["rows"], opts["format"]))
+  if opts["format"] == "table" {
+    ms = time_ms() - started
+    extra = ""
+    if r["total"] != null && r["total"] > len(r["rows"]) { extra = f", showing the first {len(r['rows'])} of {r['total']} (use --max-rows)" }
+    eprintln(f"{name}: {ms} ms{extra}")
+  }
+  return 0
+}
+
+fn cmd_exec(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  text = null
+  if opts["file"] != null { text = readFile(opts["file"]) } else { text = join(slice(pos, 2, len(pos)), " ") }
+  if blank(trim(text)) { throw "exec needs a statement or --file FILE" }
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  opts["_text"] = text
+  started = time_ms()
+  r = run_write(cfg, name, t, text, {"commit": opts["commit"], "confirm": opts["confirm"], "max_rows": opts["max_rows"], "timeout_s": opts["timeout"]})
+  if r["needs_confirm"] == true {
+    eprintln(f"{name}: this change is dangerous:")
+    for d in r["danger"] { eprintln("  - " + d) }
+    eprintln(f"nothing was run; repeat with --confirm {name} to allow it")
+    return 1
+  }
+  opts["_rows"] = len(r["rows"])
+  if r["affected"] != null { opts["_rows"] = r["affected"] }
+  opts["_committed"] = r["committed"] == true
+  if len(r["columns"]) > 0 { println(format_result(r["columns"], r["rows"], opts["format"])) }
+  ms = time_ms() - started
+  n = "?"
+  if r["affected"] != null { n = str(r["affected"]) }
+  if r["read"] == true {
+    eprintln(f"{name}: read-only statement, {len(r['rows'])} rows in {ms} ms")
+  } else if r["committed"] == true {
+    eprintln(f"{name}: committed, {n} rows affected in {ms} ms")
+  } else if r["estimate"] == true {
+    eprintln(f"{name}: ESTIMATE, about {n} would change; nothing was changed. Add --commit to apply.")
+  } else if r["previewed"] == true {
+    eprintln(f"{name}: PREVIEW, {n} rows would change; rolled back. Add --commit to apply.")
+  } else {
+    eprintln(f"{name}: nothing was run. Add --commit to apply.")
+  }
+  if !blank(r["note"]) { eprintln("  note: " + r["note"]) }
+  return 0
+}
+
+# A side of a diff: a snapshot file, or a target read now.
+fn diff_side(cfg, opts, s) {
+  if ends_with(lower(s), ".json") || fileExists(s) { return schema_load(s) }
+  t = get_target(cfg, s)
+  opts["_type"] = t["type"]
+  return schema_snapshot(cfg, s, t)
+}
+
+fn cmd_snapshot(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  t = get_target(cfg, name)
+  opts["_type"] = t["type"]
+  snap = schema_snapshot(cfg, name, t)
+  path = schema_save(snap)
+  ncol = 0
+  for k in keys(snap["tables"]) { ncol = ncol + len(snap["tables"][k]["columns"]) }
+  opts["_rows"] = len(snap["tables"])
+  println(f"{name}: saved {len(snap['tables'])} tables, {ncol} columns to {path}")
+  for n in snap["notes"] { eprintln("  note: " + n) }
+  return 0
+}
+
+fn cmd_snapshots(opts, pos) {
+  name = need(pos, 1, "target name")
+  rows = []
+  for s in schema_timeline(name, null) { push(rows, {"taken": s["taken"], "tables": s["tables"], "since previous": s["summary"], "file": s["file"]}) }
+  if len(rows) == 0 {
+    println(f"no snapshots of {name} yet; save one with `dbdoc snapshot {name}`")
+    return 0
+  }
+  println(format_result(["taken", "tables", "since previous", "file"], rows, opts["format"]))
+  return 0
+}
+
+fn cmd_diff(opts, pos) {
+  cfg = load_valid(opts)
+  first = need(pos, 1, "a target or snapshot file")
+  a = null
+  b = null
+  if len(pos) > 2 {
+    a = diff_side(cfg, opts, first)
+    b = diff_side(cfg, opts, pos[2])
+  } else {
+    last = schema_latest(first)
+    if last == null { throw f"no snapshot of {first} yet: save one with `dbdoc snapshot {first}`, or give two targets" }
+    a = schema_load(last)
+    b = diff_side(cfg, opts, first)
+    eprintln(f"comparing the snapshot {last} with {first} now")
+  }
+  changes = schema_diff(a, b)
+  opts["_rows"] = len(changes)
+  if opts["sql"] {
+    println(trim(schema_migration_sql(a, b, changes)))
+  } else if len(changes) > 0 {
+    println(format_result(["change", "object", "table", "name", "before", "after"], changes, opts["format"]))
+  }
+  eprintln(f"{a['target']} -> {b['target']}: " + schema_diff_summary(changes))
+  for n in a["notes"] { eprintln(f"  note ({a['target']}): {n}") }
+  for n in b["notes"] { eprintln(f"  note ({b['target']}): {n}") }
+  if len(changes) > 0 { return 1 }
+  return 0
+}
+fn main(argv) {
+  parsed = parse_args(argv)
+  opts = parsed["opts"]
+  pos = parsed["pos"]
+  if len(pos) == 0 || pos[0] == "help" {
+    println(USAGE)
+    return 0
+  }
+  cmd = pos[0]
+  if cmd == "version" {
+    println("dbdoc " + DBDOC_VERSION)
+    return 0
+  }
+  if cmd == "init" { return run_init(opts) }
+  if cmd == "targets" { return cmd_targets(opts) }
+  if cmd == "config" { return cmd_config(opts, pos) }
+  if cmd == "doctor" {
+    if run_doctor(opts["config"]) > 0 { return 1 }
+    return 0
+  }
+  if cmd == "tunnel" || cmd == "tunnels" { return cmd_tunnel(opts, pos) }
+  if cmd == "connect" || cmd == "query" || cmd == "exec" || cmd == "snapshot" || cmd == "diff" { return cmd_logged(cmd, opts, pos) }
+  if cmd == "snapshots" { return cmd_snapshots(opts, pos) }
+  if cmd == "ui" { return run_ui(opts["config"], opts["port"], opts["open"], opts["max_rows"], opts["timeout"]) }
+  throw "unknown command '" + cmd + "' (see `dbdoc help`)"
+}
+
+# Runs `query` or `connect` and records it in the activity log (see `dbdoc ui` > Logs).
+fn cmd_logged(cmd, opts, pos) {
+  started = time_ms()
+  code = null
+  err = null
+  try {
+    if cmd == "query" { code = cmd_query(opts, pos) }
+    if cmd == "exec" { code = cmd_exec(opts, pos) }
+    if cmd == "connect" { code = cmd_connect(opts, pos) }
+    if cmd == "snapshot" { code = cmd_snapshot(opts, pos) }
+    if cmd == "diff" { code = cmd_diff(opts, pos) }
+  } catch e { err = str(e) }
+  target = null
+  if len(pos) > 1 { target = pos[1] }
+  text = opts["_text"]
+  if text == null && cmd != "connect" { text = join(slice(pos, 2, len(pos)), " ") }
+  action = cmd
+  if cmd == "exec" && opts["_committed"] == true { action = "write" }
+  log_event({"source": "cli", "action": action, "target": target, "type": opts["_type"], "ok": err == null, "ms": time_ms() - started, "rows": opts["_rows"], "error": err, "text": text})
+  if err != null { throw err }
+  return code
+}
+
+if env_get("DBDOC_NO_MAIN") != "1" {
+  code = 2
+  try { code = main(args()) } catch e {
+    eprintln("dbdoc: " + str(e))
+    code = 2
+  }
+  exit(code)
+}

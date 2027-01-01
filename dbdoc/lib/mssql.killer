@@ -1,0 +1,580 @@
+# Microsoft SQL Server through the `sqlcmd` command-line tool (go-sqlcmd preferred, the ODBC sqlcmd
+# works too), the way Athena goes through the AWS CLI. There is no native client in Killer.
+#
+# - The password goes in the SQLCMDPASSWORD environment variable, never on the command line.
+# - The statement is written to a temporary script (`-i`) wrapped in SET NOCOUNT ON, SET ROWCOUNT and
+#   BEGIN TRANSACTION ... ROLLBACK, so anything the guard missed is rolled back. `-X` disables the
+#   sqlcmd shell / editor commands and `-x` variable substitution; the guard also refuses `:` lines.
+# - Output is read with `-s <0x1F> -W` (unit separator between columns, trailing spaces trimmed):
+#   a header line, a dash line, then one line per row. Values with line breaks are joined back.
+# - tls.mode require -> encrypt (-N), with the server certificate checked unless
+#   tls.trust_server_certificate is true (-C); prefer / disable -> no forced encryption, -C.
+
+MS_SEP = chr(31)
+
+# Local copies of inspect/monitor helpers (those files import this one, so it cannot import them).
+fn ms_num(v) {
+  if v == null || v == "" { return null }
+  try { return float(v) } catch e { return null }
+}
+
+fn ms_truthy(v) {
+  return v == true || v == 1 || v == "1" || v == "true" || v == "YES"
+}
+MS_INSTALL_HINT = "install go-sqlcmd (winget install sqlcmd, brew install sqlcmd, or see https://aka.ms/go-sqlcmd) or set tools.sqlcmd in the config"
+MS_FIRST = ["select", "with", "exec", "execute"]
+# Read-only system procedures that may be called (EXEC sp_help 'dbo.orders').
+MS_PROCS = ["sp_help", "sp_helptext", "sp_helpindex", "sp_helpconstraint", "sp_helpstats", "sp_helptrigger", "sp_columns",
+  "sp_tables", "sp_pkeys", "sp_fkeys", "sp_statistics", "sp_stored_procedures", "sp_sproc_columns", "sp_special_columns",
+  "sp_databases", "sp_helpdb", "sp_helpfile", "sp_helpfilegroup", "sp_helprole", "sp_helpuser", "sp_helprotect",
+  "sp_server_info", "sp_spaceused", "sp_who", "sp_who2", "sp_lock", "sp_depends", "sp_describe_first_result_set",
+  "sp_helpsort", "sp_helplanguage", "sp_column_privileges", "sp_table_privileges"]
+MS_PROC_SCHEMAS = ["sys", "dbo", "master"]
+# Words that write, change state or reach outside the server anywhere in a batch.
+MS_WRITE_WORDS = ["insert", "update", "delete", "merge", "truncate", "create", "alter", "drop", "grant", "revoke", "deny",
+  "backup", "restore", "dbcc", "kill", "shutdown", "bulk", "into", "set", "use", "declare", "waitfor", "openrowset",
+  "opendatasource", "openquery", "openxml", "reconfigure", "updatetext", "writetext", "updateusage", "go", "begin",
+  "commit", "rollback", "transaction", "tran", "receive", "send", "sp_executesql", "xp_cmdshell"]
+
+# ---- the read-only guard -------------------------------------------------------------------------
+
+# Blanks out comments, 'strings', "quoted" and [bracketed] identifiers, so keyword checks only see
+# the T-SQL structure.
+fn ms_strip(sql) {
+  out = ""
+  i = 0
+  n = len(sql)
+  while i < n {
+    c = sql[i]
+    nx = ""
+    if i + 1 < n { nx = sql[i + 1] }
+    if c == "-" && nx == "-" {
+      while i < n && sql[i] != "\n" { i = i + 1 }
+      out = out + " "
+    } else if c == "/" && nx == "*" {
+      i = i + 2
+      done = false
+      while i < n && !done {
+        if sql[i] == "*" && i + 1 < n && sql[i + 1] == "/" {
+          done = true
+          i = i + 2
+        } else {
+          i = i + 1
+        }
+      }
+      out = out + " "
+    } else if c == "'" || c == "\"" || c == "[" {
+      q = c
+      if c == "[" { q = "]" }
+      i = i + 1
+      while i < n && sql[i] != q { i = i + 1 }
+      i = i + 1
+      out = out + " q "
+    } else {
+      out = out + c
+      i = i + 1
+    }
+  }
+  return out
+}
+
+# The procedure an EXEC at word `i` calls, skipping a schema (EXEC sys.sp_help).
+fn ms_exec_target(words, i) {
+  j = i + 1
+  if j < len(words) && words[j] in MS_PROC_SCHEMAS && j + 1 < len(words) { j = j + 1 }
+  if j < len(words) { return words[j] }
+  return ""
+}
+
+fn ms_problem(sql) {
+  text = str(sql)
+  for line in split(replace(text, "\r\n", "\n"), "\n") {
+    t = trim(line)
+    if starts_with(t, ":") || starts_with(t, "!!") { return "sqlcmd commands (lines starting with : or !!) are not allowed" }
+  }
+  body = trim(ms_strip(text))
+  while ends_with(body, ";") { body = trim(slice(body, 0, len(body) - 1)) }
+  if body == "" { return "the query is empty" }
+  if index_of(body, ";") >= 0 { return "only one statement is allowed per query" }
+  words = sql_words(body)
+  if len(words) == 0 { return "the query has no SQL keywords" }
+  first = words[0]
+  if !(first in MS_FIRST) && !(first in MS_PROCS) {
+    return f"'{first}' statements are not allowed; dbdoc only runs read-only SQL Server queries (SELECT, WITH, and EXEC of sp_help, sp_helptext, sp_columns, sp_who, ...)"
+  }
+  i = 0
+  for w in words {
+    if w in MS_WRITE_WORDS { return f"the query uses '{w}', which can change data or state; dbdoc only runs read-only queries" }
+    if w == "exec" || w == "execute" {
+      p = ms_exec_target(words, i)
+      if !(p in MS_PROCS) { return f"EXEC {p} is not allowed; only read-only system procedures run (sp_help, sp_helptext, sp_columns, sp_who, ...)" }
+    }
+    if starts_with(w, "xp_") { return f"extended procedure {w} is not allowed" }
+    i = i + 1
+  }
+  return null
+}
+
+# ---- scripts -------------------------------------------------------------------------------------
+
+fn ms_quote(s) {
+  return "[" + replace(str(s), "]", "]]") + "]"
+}
+
+fn ms_literal(s) {
+  return "N" + sql_literal(s)
+}
+
+fn ms_trim_semicolons(sql) {
+  s = trim(str(sql))
+  while ends_with(s, ";") { s = trim(slice(s, 0, len(s) - 1)) }
+  return s
+}
+
+# A guarded statement inside a transaction that is always rolled back, with a server-side row limit.
+fn ms_query_script(sql, max_rows) {
+  s = ms_trim_semicolons(sql)
+  w = sql_words(ms_strip(s))
+  # A bare procedure name is only a call as the first statement of a batch; here it is not.
+  if len(w) > 0 && w[0] in MS_PROCS { s = "EXEC " + s }
+  lines = ["SET NOCOUNT ON;", "SET XACT_ABORT ON;", "SET ROWCOUNT " + str(int(max_rows) + 1) + ";", "BEGIN TRANSACTION;", s, ";", "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;"]
+  return join(lines, "\n") + "\n"
+}
+
+# Batches separated by GO, each preceded by a marker result set naming its section.
+fn ms_sections_script(sections) {
+  out = ["SET NOCOUNT ON;", "GO"]
+  for s in sections {
+    push(out, "SELECT " + sql_literal(s[0]) + " AS dbdoc_section;")
+    push(out, s[1] + ";")
+    push(out, "GO")
+  }
+  return join(out, "\n") + "\n"
+}
+
+# ---- running sqlcmd ------------------------------------------------------------------------------
+
+MS_FLAVOR = {}
+MS_SEQ = {"n": 0}
+
+fn ms_exe(cfg) {
+  p = tool_path(cfg, "sqlcmd", ["sqlcmd"])
+  if p == null { throw "sqlcmd was not found on PATH; " + MS_INSTALL_HINT }
+  return p
+}
+
+# "go" for go-sqlcmd, "odbc" for the older ODBC sqlcmd (their optional-value flags differ).
+fn ms_flavor(exe) {
+  hit = MS_FLAVOR[exe]
+  if hit != null { return hit }
+  f = "go"
+  r = null
+  try { r = proc_run([exe, "--version"], {"timeout_ms": 15000}) } catch e { r = null }
+  if r == null || !r["ok"] {
+    f = "odbc"
+  } else {
+    t = lower(str(r["stdout"]) + " " + str(r["stderr"]))
+    if index_of(t, "unknown option") >= 0 || index_of(t, "command line tool") >= 0 { f = "odbc" }
+  }
+  MS_FLAVOR[exe] = f
+  return f
+}
+
+# The sqlcmd arguments (the password is never one of them). read_intent false drops
+# ApplicationIntent=ReadOnly (writes must reach the primary, not a read-only replica).
+fn ms_args(exe, flavor, target, ep, creds, script_path, timeout_s, stop_on_error, read_intent=true) {
+  a = [exe, "-S", "tcp:" + str(ep["host"]) + "," + str(ep["port"])]
+  if blank(creds["user"]) {
+    push(a, "-E")
+  } else {
+    a = a + ["-U", creds["user"]]
+  }
+  if !blank(target["database"]) { a = a + ["-d", target["database"]] }
+  a = a + ["-i", script_path, "-s", MS_SEP, "-W", "-I", "-X", "-x", "-f", "65001", "-l", "15"]
+  if read_intent { a = a + ["-K", "ReadOnly"] }
+  if flavor == "odbc" { push(a, "-r1") } else { a = a + ["-r", "1"] }
+  if timeout_s != null && timeout_s > 0 { a = a + ["-t", str(int(timeout_s))] }
+  if stop_on_error { push(a, "-b") }
+  mode = tls_mode(target)
+  t = target["tls"]
+  trust = type(t) == "dict" && t["trust_server_certificate"] == true
+  if mode == "require" {
+    if flavor == "odbc" { push(a, "-N") } else { a = a + ["-N", "m"] }
+    if trust { push(a, "-C") }
+  } else {
+    if mode == "disable" && flavor != "odbc" { a = a + ["-N", "disable"] }
+    push(a, "-C")
+  }
+  return a
+}
+
+fn ms_env(creds) {
+  env = {"SQLCMDPASSWORD": ""}
+  if creds["password"] != null { env["SQLCMDPASSWORD"] = creds["password"] }
+  return env
+}
+
+fn ms_error_text(r) {
+  lines = []
+  for l in split(replace(str(r["stderr"]) + "\n" + str(r["stdout"]), "\r\n", "\n"), "\n") {
+    if trim(l) != "" && len(lines) < 3 { push(lines, trim(l)) }
+  }
+  s = join(lines, " ")
+  if len(s) > 600 { s = slice(s, 0, 600) + "..." }
+  return s
+}
+
+# Runs a script; {sets: [{columns, rows}], errors: stderr text, stdout: the raw output}. With
+# stop_on_error the first error ends it and throws. read_intent: see ms_args.
+fn ms_exec(cfg, name, target, script, timeout_s, stop_on_error, read_intent=true) {
+  exe = ms_exe(cfg)
+  ep = ensure_reachable(cfg, name, target)
+  creds = resolve_credentials(cfg, target)
+  dir = pathJoin(dbdoc_dir(), "tmp")
+  mkdir(dbdoc_dir())
+  mkdir(dir)
+  MS_SEQ["n"] = MS_SEQ["n"] + 1
+  path = pathJoin(dir, "sqlcmd-" + str(time_ms()) + "-" + str(MS_SEQ["n"]) + ".sql")
+  writeFile(path, script)
+  r = null
+  err = null
+  try {
+    r = proc_run(ms_args(exe, ms_flavor(exe), target, ep, creds, path, timeout_s, stop_on_error, read_intent), {"timeout_ms": int(timeout_s) * 1000 + 30000, "env": ms_env(creds)})
+  } catch e { err = e }
+  try { deleteFile(path) } catch e2 { }
+  if err != null { throw err }
+  if r["timed_out"] { throw f"sqlcmd did not finish within {timeout_s}s" }
+  if !r["ok"] && (stop_on_error || trim(str(r["stdout"])) == "") {
+    msg = ms_error_text(r)
+    if index_of(lower(msg), "login failed") >= 0 { msg = msg + " (check the user and password)" }
+    if index_of(lower(msg), "certificate") >= 0 { msg = msg + " (set tls.ca_file trust on this machine, or tls.trust_server_certificate: true)" }
+    throw "sqlcmd failed: " + msg
+  }
+  return {"sets": ms_parse(r["stdout"], MS_SEP), "errors": trim(str(r["stderr"])), "stdout": str(r["stdout"])}
+}
+
+# ---- parsing sqlcmd output -----------------------------------------------------------------------
+
+fn ms_count(line, sep) {
+  return len(split(line, sep)) - 1
+}
+
+fn ms_is_dash(line, sep) {
+  if line == "" { return false }
+  for c in line {
+    if c != "-" && c != sep { return false }
+  }
+  return true
+}
+
+fn ms_cell(v) {
+  if v == "NULL" { return null }
+  return v
+}
+
+fn ms_names(header, sep) {
+  out = []
+  seen = {}
+  i = 0
+  for h in split(header, sep) {
+    n = h
+    if n == "" { n = "column" + str(i + 1) }
+    if seen[n] != null { n = n + "_" + str(i + 1) }
+    seen[n] = true
+    push(out, n)
+    i = i + 1
+  }
+  return out
+}
+
+# Lines of one result set -> rows (lists of cells). A value with line breaks spans several lines:
+# a row is complete when it has all its separators, and a line without any separator after a
+# complete row continues that row's last value.
+fn ms_split_rows(data, ncols, sep) {
+  rows = []
+  if ncols <= 1 {
+    for l in data { push(rows, [l]) }
+    return rows
+  }
+  pending = null
+  for l in data {
+    if pending != null {
+      pending = pending + "\n" + l
+    } else if ms_count(l, sep) == 0 && len(rows) > 0 {
+      last = rows[len(rows) - 1]
+      last[len(last) - 1] = last[len(last) - 1] + "\n" + l
+      continue
+    } else {
+      pending = l
+    }
+    if ms_count(pending, sep) >= ncols - 1 {
+      push(rows, split(pending, sep))
+      pending = null
+    }
+  }
+  if pending != null { push(rows, split(pending, sep)) }
+  return rows
+}
+
+# sqlcmd output (-s sep -W) -> [{columns, rows}], one per result set.
+fn ms_parse(out, sep) {
+  lines = split(replace(str(out), "\r\n", "\n"), "\n")
+  n = len(lines)
+  heads = []
+  i = 0
+  while i + 1 < n {
+    d = lines[i + 1]
+    if ms_is_dash(d, sep) && ms_count(d, sep) == ms_count(lines[i], sep) && (index_of(d, "-") >= 0 || i == 0 || lines[i - 1] == "") {
+      push(heads, i)
+      i = i + 2
+    } else {
+      i = i + 1
+    }
+  }
+  sets = []
+  if len(heads) == 0 {
+    rows = []
+    for l in lines { if trim(l) != "" { push(rows, {"value": ms_cell(l)}) } }
+    if len(rows) > 0 { push(sets, {"columns": ["value"], "rows": rows}) }
+    return sets
+  }
+  k = 0
+  for h in heads {
+    stop = n
+    if k + 1 < len(heads) { stop = heads[k + 1] }
+    data = slice(lines, h + 2, stop)
+    while len(data) > 0 && data[len(data) - 1] == "" { data = slice(data, 0, len(data) - 1) }
+    cols = ms_names(lines[h], sep)
+    rows = []
+    for cells in ms_split_rows(data, len(cols), sep) {
+      row = {}
+      j = 0
+      for c in cols {
+        v = null
+        if j < len(cells) { v = ms_cell(cells[j]) }
+        row[c] = v
+        j = j + 1
+      }
+      push(rows, row)
+    }
+    push(sets, {"columns": cols, "rows": rows})
+    k = k + 1
+  }
+  return sets
+}
+
+# Result sets of a sections script -> {section name: {columns, rows}}.
+fn ms_by_section(sets) {
+  out = {}
+  cur = null
+  for s in sets {
+    if len(s["columns"]) == 1 && s["columns"][0] == "dbdoc_section" {
+      cur = null
+      if len(s["rows"]) > 0 { cur = s["rows"][0]["dbdoc_section"] }
+    } else if cur != null {
+      out[cur] = s
+      cur = null
+    }
+  }
+  return out
+}
+
+# ---- the interface -------------------------------------------------------------------------------
+
+fn ms_run(cfg, name, target, sql, max_rows, timeout_s) {
+  sets = ms_exec(cfg, name, target, ms_query_script(sql, max_rows), timeout_s, true)["sets"]
+  if len(sets) == 0 { return {"columns": [], "rows": [], "total": 0} }
+  first = sets[0]
+  rows = first["rows"]
+  total = len(rows)
+  if total > max_rows { rows = slice(rows, 0, max_rows) }
+  out = {"columns": first["columns"], "rows": rows, "total": total}
+  if len(sets) > 1 { out["note"] = str(len(sets) - 1) + " more result set(s) not shown; run them one at a time" }
+  return out
+}
+
+fn ms_rows(cfg, name, target, sql, max_rows=20000) {
+  return ms_run(cfg, name, target, sql, max_rows, 120)["rows"]
+}
+
+fn ms_ping(cfg, name, target) {
+  row = ms_rows(cfg, name, target, "select suser_sname() as login, db_name() as db, cast(serverproperty('ProductVersion') as nvarchar(128)) as v, cast(serverproperty('Edition') as nvarchar(128)) as edition", 1)[0]
+  return f"login OK as {row['login']} on {row['db']} (SQL Server {row['v']} {row['edition']}, tls {tls_mode(target)})"
+}
+
+fn ms_tables_sql() {
+  return "select table_schema as [schema], table_name as name, lower(table_type) as kind from information_schema.tables order by 1, 2"
+}
+
+fn ms_columns_sql(schema, table) {
+  return "select column_name as name, data_type + case when character_maximum_length = -1 then '(max)' when character_maximum_length is not null then '(' + cast(character_maximum_length as varchar(12)) + ')' when data_type in ('decimal', 'numeric') then '(' + cast(numeric_precision as varchar(4)) + ',' + cast(numeric_scale as varchar(4)) + ')' else '' end as type, is_nullable as nullable from information_schema.columns where table_schema = " + ms_literal(schema) + " and table_name = " + ms_literal(table) + " order by ordinal_position"
+}
+
+fn ms_tables(cfg, name, target) {
+  rows = ms_rows(cfg, name, target, ms_tables_sql(), 20000)
+  for r in rows { r["query"] = sql_open_query(target, r["schema"], r["name"]) }
+  return rows
+}
+
+fn ms_columns(cfg, name, target, schema, table) {
+  return ms_rows(cfg, name, target, ms_columns_sql(schema, table), 5000)
+}
+
+# ---- table inspector -----------------------------------------------------------------------------
+
+fn ms_xml_list(expr, from_where) {
+  return "stuff((select ', ' + " + expr + " " + from_where + " for xml path('')), 1, 2, '')"
+}
+
+fn ms_info_sections(schema, table) {
+  oid = "object_id(" + ms_literal(ms_quote(schema) + "." + ms_quote(table)) + ")"
+  type_expr = "type_name(c.user_type_id) + case when type_name(c.user_type_id) in ('varchar', 'char', 'varbinary', 'binary') then '(' + case when c.max_length = -1 then 'max' else cast(c.max_length as varchar(12)) end + ')' when type_name(c.user_type_id) in ('nvarchar', 'nchar') then '(' + case when c.max_length = -1 then 'max' else cast(c.max_length / 2 as varchar(12)) end + ')' when type_name(c.user_type_id) in ('decimal', 'numeric') then '(' + cast(c.precision as varchar(4)) + ',' + cast(c.scale as varchar(4)) + ')' else '' end"
+  fk_cols = ms_xml_list("col_name(fkc.parent_object_id, fkc.parent_column_id)", "from sys.foreign_key_columns fkc where fkc.constraint_object_id = fk.object_id order by fkc.constraint_column_id") + " as columns, " + ms_xml_list("col_name(fkc.referenced_object_id, fkc.referenced_column_id)", "from sys.foreign_key_columns fkc where fkc.constraint_object_id = fk.object_id order by fkc.constraint_column_id") + " as ref_columns"
+  return [
+    ["columns", "select c.name, " + type_expr + " as type, case when c.is_nullable = 1 then 'YES' else 'NO' end as nullable, object_definition(c.default_object_id) as default_value, case when exists (select 1 from sys.index_columns ic join sys.indexes i on i.object_id = ic.object_id and i.index_id = ic.index_id where i.is_primary_key = 1 and ic.object_id = c.object_id and ic.column_id = c.column_id) then 1 else 0 end as pk, cast(ep.value as nvarchar(4000)) as description from sys.columns c left join sys.extended_properties ep on ep.class = 1 and ep.major_id = c.object_id and ep.minor_id = c.column_id and ep.name = 'MS_Description' where c.object_id = " + oid + " order by c.column_id"],
+    ["indexes", "select i.name, i.is_unique, i.is_primary_key as is_primary, lower(i.type_desc) + ' (' + isnull(" + ms_xml_list("col_name(ic.object_id, ic.column_id)", "from sys.index_columns ic where ic.object_id = i.object_id and ic.index_id = i.index_id and ic.is_included_column = 0 order by ic.key_ordinal") + ", '') + ')' as definition, (select sum(ps.used_page_count) * 8192 from sys.dm_db_partition_stats ps where ps.object_id = i.object_id and ps.index_id = i.index_id) as bytes from sys.indexes i where i.object_id = " + oid + " and i.type > 0 order by i.is_primary_key desc, i.name"],
+    ["foreign_keys", "select fk.name, " + fk_cols + ", object_schema_name(fk.referenced_object_id) as ref_schema, object_name(fk.referenced_object_id) as ref_table from sys.foreign_keys fk where fk.parent_object_id = " + oid + " order by 1"],
+    ["referenced_by", "select fk.name, " + fk_cols + ", object_schema_name(fk.parent_object_id) as from_schema, object_name(fk.parent_object_id) as from_table from sys.foreign_keys fk where fk.referenced_object_id = " + oid + " order by 4, 1"],
+    ["stats", "select lower(o.type_desc) as kind, (select sum(p.rows) from sys.partitions p where p.object_id = o.object_id and p.index_id in (0, 1)) as rows_estimate, (select sum(a.total_pages) * 8192 from sys.partitions p join sys.allocation_units a on a.container_id = p.partition_id where p.object_id = o.object_id) as total_bytes, convert(varchar(19), o.create_date, 120) as created, convert(varchar(19), o.modify_date, 120) as updated, cast(ep.value as nvarchar(4000)) as description from sys.objects o left join sys.extended_properties ep on ep.class = 1 and ep.major_id = o.object_id and ep.minor_id = 0 and ep.name = 'MS_Description' where o.object_id = " + oid],
+    ["view_sql", "select object_definition(" + oid + ") as view_sql from sys.views where object_id = " + oid]]
+}
+
+fn ms_table_info(cfg, name, target, schema, table) {
+  notes = []
+  info = {"schema": schema, "table": table, "type": "sqlserver", "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "stats": {}, "ddl": null, "notes": notes}
+  r = ms_exec(cfg, name, target, ms_sections_script(ms_info_sections(schema, table)), 120, false)
+  got = ms_by_section(r["sets"])
+  for k in ["columns", "indexes", "foreign_keys", "referenced_by"] {
+    if got[k] != null { info[k] = got[k]["rows"] }
+  }
+  if got["stats"] != null && len(got["stats"]["rows"]) > 0 {
+    st = got["stats"]["rows"][0]
+    for k in ["rows_estimate", "total_bytes"] { st[k] = ms_num(st[k]) }
+    info["stats"] = st
+  }
+  if got["view_sql"] != null && len(got["view_sql"]["rows"]) > 0 { info["ddl"] = got["view_sql"]["rows"][0]["view_sql"] }
+  if !blank(r["errors"]) { push(notes, first_line(r["errors"])) }
+  for c in info["columns"] {
+    c["pk"] = ms_truthy(c["pk"])
+    c["default"] = c["default_value"]
+    c["default_value"] = null
+  }
+  for ix in info["indexes"] {
+    ix["is_unique"] = ms_truthy(ix["is_unique"])
+    ix["is_primary"] = ms_truthy(ix["is_primary"])
+    ix["bytes"] = ms_num(ix["bytes"])
+  }
+  for fk in info["foreign_keys"] {
+    fk["definition"] = "FOREIGN KEY (" + str(fk["columns"]) + ") REFERENCES " + ms_quote(fk["ref_schema"]) + "." + ms_quote(fk["ref_table"]) + " (" + str(fk["ref_columns"]) + ")"
+  }
+  return info
+}
+
+# ---- explain -------------------------------------------------------------------------------------
+
+fn ms_plan_text(sets) {
+  out = []
+  for s in sets {
+    if "StmtText" in s["columns"] {
+      for r in s["rows"] {
+        line = str(r["StmtText"])
+        if r["Rows"] != null { line = "rows " + str(r["Rows"]) + ", executes " + str(r["Executes"]) + "  " + line }
+        push(out, line)
+      }
+      push(out, "")
+    }
+  }
+  return trim(join(out, "\n"))
+}
+
+# The estimated plan (SET SHOWPLAN_TEXT ON: the query is not run), or with analyze the actual plan
+# (SET STATISTICS PROFILE ON, inside a transaction that is rolled back).
+fn ms_explain(cfg, name, target, sql, analyze) {
+  words = sql_words(ms_strip(sql))
+  if !(words[0] in ["select", "with"]) { throw "Explain works for SELECT queries" }
+  s = ms_trim_semicolons(sql)
+  script = null
+  if analyze {
+    script = join(["SET NOCOUNT ON;", "SET XACT_ABORT ON;", "BEGIN TRANSACTION;", "GO", "SET STATISTICS PROFILE ON;", "GO", s, "GO", "SET STATISTICS PROFILE OFF;", "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;", "GO"], "\n") + "\n"
+  } else {
+    script = join(["SET NOCOUNT ON;", "GO", "SET SHOWPLAN_TEXT ON;", "GO", s, "GO", "SET SHOWPLAN_TEXT OFF;", "GO"], "\n") + "\n"
+  }
+  sets = ms_exec(cfg, name, target, script, 300, true)["sets"]
+  text = ms_plan_text(sets)
+  if !analyze { text = text + "\n\nEstimated plan (SHOWPLAN_TEXT, the query was not run). Explain (analyze) runs it with STATISTICS PROFILE for actual row counts." }
+  return {"kind": "text", "analyzed": analyze, "text": text}
+}
+
+# ---- metrics -------------------------------------------------------------------------------------
+
+# sys.dm_os_performance_counters -> metric keys. "/sec" counters are totals since start (the page
+# turns two samples into a rate); the others are current values.
+MS_COUNTERS = {"Batch Requests/sec": "batch_requests", "SQL Compilations/sec": "compilations", "SQL Re-Compilations/sec": "recompilations",
+  "User Connections": "user_connections", "Page life expectancy": "page_life_expectancy", "Buffer cache hit ratio": "bchr",
+  "Buffer cache hit ratio base": "bchr_base", "Transactions/sec": "transactions", "Lock Waits/sec": "lock_waits",
+  "Number of Deadlocks/sec": "deadlocks", "Processes blocked": "processes_blocked", "Memory Grants Pending": "memory_grants_pending",
+  "Total Server Memory (KB)": "server_memory_kb", "Logins/sec": "logins"}
+MS_BENIGN_WAITS = ["BROKER_TASK_STOP", "BROKER_TO_FLUSH", "BROKER_EVENTHANDLER", "BROKER_RECEIVE_WAITFOR", "BROKER_TRANSMITTER", "SQLTRACE_BUFFER_FLUSH",
+  "SQLTRACE_INCREMENTAL_FLUSH_SLEEP", "CLR_AUTO_EVENT", "CLR_MANUAL_EVENT", "LAZYWRITER_SLEEP", "XE_DISPATCHER_WAIT", "XE_TIMER_EVENT",
+  "XE_LIVE_TARGET_TVF", "FT_IFTS_SCHEDULER_IDLE_WAIT", "FT_IFTSHC_MUTEX", "CHECKPOINT_QUEUE", "REQUEST_FOR_DEADLOCK_SEARCH", "LOGMGR_QUEUE",
+  "DIRTY_PAGE_POLL", "HADR_FILESTREAM_IOMGR_IOCOMPLETION", "HADR_WORK_QUEUE", "HADR_TIMER_TASK", "HADR_CLUSAPI_CALL",
+  "HADR_NOTIFICATION_DEQUEUE", "HADR_LOGCAPTURE_WAIT", "SP_SERVER_DIAGNOSTICS_SLEEP", "QDS_PERSIST_TASK_MAIN_LOOP_SLEEP", "QDS_ASYNC_QUEUE",
+  "QDS_CLEANUP_STALE_QUERIES_TASK_MAIN_LOOP_SLEEP", "WAITFOR", "ONDEMAND_TASK_QUEUE", "SOS_WORK_DISPATCHER", "PREEMPTIVE_XE_GETTARGETSTATE",
+  "PWAIT_EXTENSIBILITY_CLEANUP_TASK", "WAIT_XTP_OFFLINE_CKPT_NEW_LOG", "SNI_HTTP_ACCEPT", "DISPATCHER_QUEUE_SEMAPHORE", "CHKPT",
+  "PARALLEL_REDO_DRAIN_WORKER", "PARALLEL_REDO_LOG_CACHE", "PARALLEL_REDO_TRAN_LIST", "PARALLEL_REDO_WORKER_SYNC", "PARALLEL_REDO_WORKER_WAIT_WORK",
+  "WAIT_XTP_HOST_WAIT", "WAIT_XTP_CKPT_CLOSE", "VDI_CLIENT_OTHER", "MEMORY_ALLOCATION_EXT", "PREEMPTIVE_OS_FLUSHFILEBUFFERS"]
+
+fn ms_metric_sections() {
+  benign = []
+  for w in MS_BENIGN_WAITS { push(benign, sql_literal(w)) }
+  wait_filter = "wait_type not like 'SLEEP%' and wait_type not in (" + join(benign, ", ") + ")"
+  names = []
+  for k in keys(MS_COUNTERS) { push(names, sql_literal(k)) }
+  return [
+    ["counters", "select rtrim(counter_name) as counter_name, rtrim(instance_name) as instance_name, cntr_value from sys.dm_os_performance_counters where rtrim(counter_name) in (" + join(names, ", ") + ") and rtrim(instance_name) in ('', '_Total')"],
+    ["sessions", "select count(*) as sessions, isnull(sum(case when status = 'running' then 1 else 0 end), 0) as sessions_running, isnull(sum(case when status = 'sleeping' and open_transaction_count > 0 then 1 else 0 end), 0) as idle_in_tx from sys.dm_exec_sessions where is_user_process = 1"],
+    ["requests", "select count(*) as requests, isnull(max(r.total_elapsed_time), 0) / 1000.0 as longest_query_s, isnull(sum(case when r.blocking_session_id <> 0 then 1 else 0 end), 0) as blocked_requests from sys.dm_exec_requests r join sys.dm_exec_sessions s on s.session_id = r.session_id where s.is_user_process = 1 and r.session_id <> @@spid"],
+    ["wait_total", "select isnull(sum(wait_time_ms), 0) as wait_ms_total, isnull(sum(signal_wait_time_ms), 0) as signal_wait_ms_total from sys.dm_os_wait_stats where " + wait_filter],
+    ["waits", "select top 10 wait_type, waiting_tasks_count as waiting_tasks, cast(wait_time_ms / 1000.0 as decimal(18, 1)) as wait_s, cast(signal_wait_time_ms / 1000.0 as decimal(18, 1)) as signal_wait_s from sys.dm_os_wait_stats where " + wait_filter + " and wait_time_ms > 0 order by wait_time_ms desc"],
+    ["active", "select top 20 r.session_id, s.login_name as user_name, s.host_name as client, db_name(r.database_id) as db, r.status, r.wait_type as waiting, cast(r.total_elapsed_time / 1000.0 as decimal(18, 1)) as running_s, r.blocking_session_id as blocked_by, replace(replace(substring(t.text, 1, 300), char(13), ' '), char(10), ' ') as query from sys.dm_exec_requests r join sys.dm_exec_sessions s on s.session_id = r.session_id outer apply sys.dm_exec_sql_text(r.sql_handle) t where s.is_user_process = 1 and r.session_id <> @@spid order by r.total_elapsed_time desc"],
+    ["size", "select sum(cast(size as bigint)) * 8192 as size_bytes from sys.database_files"],
+    ["uptime", "select datediff(second, sqlserver_start_time, sysdatetime()) as uptime from sys.dm_os_sys_info"]]
+}
+
+fn ms_metric_values(got) {
+  v = {}
+  c = got["counters"]
+  if c != null {
+    for r in c["rows"] {
+      k = MS_COUNTERS[r["counter_name"]]
+      if k != null && v[k] == null { v[k] = ms_num(r["cntr_value"]) }
+    }
+  }
+  if v["bchr"] != null && v["bchr_base"] != null && v["bchr_base"] > 0 { v["buffer_cache_hit_pct"] = 100 * v["bchr"] / v["bchr_base"] }
+  v["bchr"] = null
+  v["bchr_base"] = null
+  if v["server_memory_kb"] != null { v["server_memory_bytes"] = v["server_memory_kb"] * 1024 }
+  v["server_memory_kb"] = null
+  for sec in ["sessions", "requests", "wait_total", "size", "uptime"] {
+    s = got[sec]
+    if s != null && len(s["rows"]) > 0 {
+      for k in keys(s["rows"][0]) { v[k] = ms_num(s["rows"][0][k]) }
+    }
+  }
+  out = {}
+  for k in keys(v) { if v[k] != null { out[k] = v[k] } }
+  return out
+}
+
+fn ms_metrics(cfg, name, target) {
+  r = ms_exec(cfg, name, target, ms_sections_script(ms_metric_sections()), 60, false)
+  got = ms_by_section(r["sets"])
+  v = ms_metric_values(got)
+  note = null
+  if !blank(r["errors"]) {
+    note = "some metrics could not be read (" + first_line(r["errors"]) + "); the login needs VIEW SERVER STATE (VIEW SERVER PERFORMANCE STATE on SQL Server 2022+)"
+  }
+  sessions = null
+  if got["active"] != null { sessions = got["active"] }
+  return {"values": v, "sessions": sessions, "note": note, "waits": got["waits"]}
+}

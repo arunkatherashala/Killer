@@ -1,0 +1,81 @@
+import "../lib/monitor.killer"
+
+fn fresh_home() {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  d = pathJoin(base, "dbdoc-test-monitor-" + str(time_ms()))
+  mkdir(d)
+  env_set("DBDOC_HOME", d)
+  return d
+}
+
+fn ev(ts, target, ok, ms, text) {
+  err = null
+  if !ok { err = "failed" }
+  return {"ts": ts, "source": "cli", "action": "query", "target": target, "type": "postgres", "ok": ok, "ms": ms, "rows": 1, "error": err, "text": text}
+}
+
+test "ms_day gives the UTC date" {
+  assert_eq(ms_day(0), "1970-01-01")
+  assert_eq(ms_day(1700000000000), "2023-11-14")
+  assert_eq(ms_day(951782400000), "2000-02-29")
+}
+
+test "a logged line reads back with tabs and newlines flattened" {
+  line = log_line(ev(1000, "pg", false, 12, "select 1" + chr(9) + "from x" + chr(10) + "where y"))
+  e = log_parse_line(replace(line, chr(10), ""))
+  assert_eq(e["ts"], 1000)
+  assert_eq(e["target"], "pg")
+  assert_eq(e["ok"], false)
+  assert_eq(e["ms"], 12)
+  assert_eq(e["error"], "failed")
+  assert_eq(index_of(e["text"], chr(9)) < 0 && index_of(e["text"], chr(10)) < 0, true)
+}
+
+test "filters match target, status and text" {
+  e = ev(1, "pg", false, 5, "SELECT * FROM Orders")
+  assert_eq(log_matches(e, {"target": "pg", "status": "error", "text": "orders"}), true)
+  assert_eq(log_matches(e, {"target": "other"}), false)
+  assert_eq(log_matches(e, {"status": "ok"}), false)
+  assert_eq(log_matches(e, {"text": "customers"}), false)
+}
+
+test "percentiles and latency summary" {
+  assert_eq(percentile([], 0.5), null)
+  assert_eq(percentile([1, 2, 3, 4, 5], 0.5), 3)
+  assert_eq(percentile([1, 2, 3, 4, 5], 0.95), 5)
+  assert_eq(latency_summary([40, 10, 20, 30]), {"p50": 20, "p95": 40, "avg": 25, "max": 40})
+}
+
+test "search returns newest first and stats count errors per target" {
+  fresh_home()
+  now = time_ms()
+  log_event(ev(now - 3000, "a", true, 10, "select 1"))
+  log_event(ev(now - 2000, "b", false, 90, "select 2"))
+  log_event(ev(now - 1000, "a", true, 30, "select 3"))
+  r = log_search({"since": now - 60000, "until": now, "limit": 2})
+  assert_eq(r["matched"], 3)
+  assert_eq(len(r["events"]), 2)
+  assert_eq(r["events"][0]["text"], "select 3")
+  s = log_stats({"since": now - 60000, "until": now, "buckets": 10})
+  assert_eq(s["total"], 3)
+  assert_eq(s["errors"], 1)
+  assert_eq(len(s["targets"]), 2)
+  assert_eq(s["targets"][0]["target"], "a")
+  assert_eq(s["targets"][0]["count"], 2)
+  assert_eq(s["slowest"][0]["ms"], 90)
+}
+
+test "finished days become .kore files and old days are deleted" {
+  fresh_home()
+  now = time_ms()
+  log_event(ev(now - DAY_MS, "yesterday", true, 7, "select y"))
+  log_event(ev(now - 40 * DAY_MS, "ancient", true, 7, "select z"))
+  r = log_search({"since": now - 2 * DAY_MS, "until": now})
+  assert_eq(r["matched"], 1)
+  assert_eq(r["events"][0]["target"], "yesterday")
+  files = listDir(log_dir())
+  assert_eq(files, ["events-" + ms_day(now - DAY_MS) + ".kore"])
+  again = log_search({"since": now - 2 * DAY_MS, "until": now})
+  assert_eq(again["events"][0]["ms"], 7)
+}

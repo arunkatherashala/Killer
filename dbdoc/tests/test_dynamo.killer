@@ -1,0 +1,55 @@
+import "../lib/monitor.killer"
+
+test "dynamodb guard only lets one PartiQL SELECT through" {
+  assert_eq(dynamo_problem("SELECT * FROM \"orders\" WHERE \"pk\" = 'a1';"), null)
+  assert_eq(dynamo_problem("select id from orders"), null)
+  assert_eq(index_of(dynamo_problem("DELETE FROM \"orders\" WHERE \"pk\" = 'a1'"), "only run PartiQL SELECT") >= 0, true)
+  assert_eq(index_of(dynamo_problem("UPDATE \"orders\" SET x = 1 WHERE \"pk\" = 'a1'"), "SELECT") >= 0, true)
+  assert_eq(dynamo_problem("select * from a; delete from a") != null, true)
+  assert_eq(dynamo_problem("  ;"), "the query is empty")
+}
+
+test "dynamodb JSON becomes plain values" {
+  item = {"pk": {"S": "a1"}, "n": {"N": "42"}, "f": {"N": "1.5"}, "big": {"N": "12345678901234567890"}, "ok": {"BOOL": false},
+    "none": {"NULL": true}, "m": {"M": {"x": {"L": [{"S": "y"}, {"N": "2"}]}}}, "tags": {"SS": ["a", "b"]}, "ns": {"NS": ["1", "2"]}, "bin": {"B": "AAE="}}
+  v = dynamo_item(item)
+  assert_eq(v["pk"], "a1")
+  assert_eq(v["n"], 42)
+  assert_eq(v["f"], 1.5)
+  assert_eq(v["big"], "12345678901234567890")
+  assert_eq(v["ok"], false)
+  assert_eq(v["none"], null)
+  assert_eq(v["m"], {"x": ["y", 2]})
+  assert_eq(v["tags"], ["a", "b"])
+  assert_eq(v["ns"], [1, 2])
+  assert_eq(v["bin"], {"$binary": {"base64": "AAE=", "subType": "00"}})
+}
+
+test "dynamodb table names come from FROM and key columns come first" {
+  assert_eq(dynamo_table_of("SELECT * FROM \"orders\" WHERE \"pk\" = 'a'"), "orders")
+  assert_eq(dynamo_table_of("select a from orders where x = 1"), "orders")
+  assert_eq(dynamo_table_of("SELECT * FROM \"orders\".\"by_status\""), "orders")
+  r = dynamo_result([{"z": 1, "pk": "a"}, {"sk": 2, "pk": "b", "a": true}], ["pk", "sk"], 1)
+  assert_eq(r["columns"], ["pk", "sk", "z", "a"])
+  assert_eq(r["total"], 2)
+  assert_eq(len(r["rows"]), 1)
+}
+
+test "dynamodb explain tells a Query from a full Scan" {
+  desc = {"KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}], "ItemCount": 10, "TableSizeBytes": 100,
+    "GlobalSecondaryIndexes": [{"IndexName": "by_status", "KeySchema": [{"AttributeName": "status", "KeyType": "HASH"}]}]}
+  q = dynamo_plan_text("SELECT * FROM \"orders\" WHERE \"pk\" = 'a1' AND \"sk\" > 3", desc)
+  assert_eq(starts_with(q, "Query on table orders"), true)
+  assert_eq(index_of(q, "Every item of that partition") < 0, true)
+  s = dynamo_plan_text("SELECT * FROM \"orders\" WHERE \"status\" = 'open'", desc)
+  assert_eq(starts_with(s, "Full SCAN"), true)
+  assert_eq(index_of(s, "Index by_status") >= 0, true)
+  i = dynamo_plan_text("SELECT * FROM \"orders\".\"by_status\" WHERE \"status\" = 'open'", desc)
+  assert_eq(starts_with(i, "Query on index by_status of orders"), true)
+}
+
+test "dynamodb CloudWatch queries sum every table" {
+  qs = dynamo_metric_queries()
+  assert_eq(len(qs), len(DYNAMO_METRICS))
+  assert_eq(qs[0]["Expression"], "SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName=\"ConsumedReadCapacityUnits\"', 'Sum', 60))")
+}

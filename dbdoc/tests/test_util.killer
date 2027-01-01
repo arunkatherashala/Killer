@@ -1,0 +1,106 @@
+import "../lib/util.killer"
+
+test "deep_merge merges nested dicts and lets the override win" {
+  base = {"aws": {"region": "us-east-1", "profile": "dev"}, "targets": {"a": {"port": 1}}}
+  over = {"aws": {"profile": "mine"}, "targets": {"b": {"port": 2}}}
+  m = deep_merge(base, over)
+  assert_eq(m["aws"], {"region": "us-east-1", "profile": "mine"})
+  assert_eq(keys(m["targets"]), ["a", "b"])
+  assert_eq(base["aws"]["profile"], "dev")
+}
+
+test "deep_merge replaces non-dict values whole" {
+  assert_eq(deep_merge({"x": [1, 2]}, {"x": [3]}), {"x": [3]})
+  assert_eq(deep_merge({"x": {"y": 1}}, {"x": "flat"}), {"x": "flat"})
+}
+
+test "read-only queries pass the guard" {
+  assert_nil(read_only_problem("select 1"))
+  assert_nil(read_only_problem("  SELECT * FROM t WHERE a = 1;  "))
+  assert_nil(read_only_problem("with x as (select 1) select * from x"))
+  assert_nil(read_only_problem("show tables"))
+  assert_nil(read_only_problem("DESCRIBE orders"))
+  assert_nil(read_only_problem("explain select 1"))
+  assert_nil(read_only_problem("select 'drop table x; delete' as note"))
+  assert_nil(read_only_problem("-- delete everything\nselect 1 /* update */"))
+}
+
+test "writes, multiple statements and hidden writes are refused" {
+  assert_contains(read_only_problem("delete from t"), "'delete' statements")
+  assert_contains(read_only_problem("DROP TABLE t"), "'drop' statements")
+  assert_contains(read_only_problem("select 1; delete from t"), "one statement")
+  assert_contains(read_only_problem("with d as (delete from t returning *) select * from d"), "'delete'")
+  assert_contains(read_only_problem("select * into backup from t"), "'into'")
+  assert_contains(read_only_problem("explain analyze delete from t"), "'analyze'")
+  assert_contains(read_only_problem("select * from t for update"), "'update'")
+  assert_contains(read_only_problem("/* select */ update t set a = 1"), "'update' statements")
+  assert_contains(read_only_problem("   ;  "), "empty")
+}
+
+test "table output pads columns, shows NULL and counts rows" {
+  out = format_table(["id", "name"], [{"id": "1", "name": "pen"}, {"id": "22", "name": null}])
+  assert_eq(out, "id | name\n---+-----\n1  | pen\n22 | NULL\n(2 rows)")
+}
+
+test "table output flattens newlines and truncates long cells" {
+  out = format_table(["v"], [{"v": "a\nb"}, {"v": repeat("x", 80)}], 10)
+  assert_contains(out, "a b")
+  assert_contains(out, "xxxxxxx...")
+  assert_contains(out, "(2 rows)")
+}
+
+test "csv output quotes commas and leaves NULL empty" {
+  out = format_csv(["a", "b"], [{"a": "x,y", "b": null}])
+  assert_eq(trim(out), "a,b\n\"x,y\",")
+}
+
+test "expand_home only rewrites a leading tilde" {
+  assert_eq(expand_home("/etc/x"), "/etc/x")
+  assert_true(starts_with(expand_home("~/cfg"), home_dir()))
+  assert_nil(expand_home(null))
+}
+
+test "write_result saves a query result as .kore and keeps text and nulls exact" {
+  path = env_get("TEMP") + "/dbdoc_test_result.kore"
+  rows = [{"id": 1, "note": "a,b \"q\"\nnext", "amt": 2.5}, {"id": 2, "note": null, "amt": null}]
+  w = write_result(path, ["id", "note", "amt"], rows)
+  assert_eq(w["rows"], 2)
+  assert_eq(w["format"], "kore")
+  assert_eq(kore2_read(path), [[1, "a,b \"q\"\nnext", 2.5], [2, null, null]])
+  assert_eq(kore2_schema(path)[2], {"name": "amt", "type": "float"})
+}
+
+test "write_result saves csv and rejects unknown extensions" {
+  path = env_get("TEMP") + "/dbdoc_test_result.csv"
+  w = write_result(path, ["id", "name"], [{"id": 1, "name": "x"}])
+  assert_eq(w["format"], "csv")
+  assert_contains(readFile(path), "id,name")
+  assert_throws(fn() { write_result("out.txt", ["id"], []) }, "must end in .kore, .csv, .json, .xlsx, .parquet or .sql")
+}
+
+test "write_result_table writes SQL INSERTs with quoting, nulls and nested values" {
+  path = env_get("TEMP") + "/dbdoc_test_result.sql"
+  rows = [{"id": 1, "name": "O'Neil", "tags": ["a"], "ok": true}, {"id": 2, "name": null, "tags": null, "ok": false}]
+  w = write_result_table(path, ["id", "name", "tags", "ok"], rows, "app.users")
+  assert_eq(w["format"], "sql")
+  text = readFile(path)
+  assert_contains(text, "INSERT INTO \"app\".\"users\" (\"id\", \"name\", \"tags\", \"ok\") VALUES (1, 'O''Neil', '[\"a\"]', TRUE);")
+  assert_contains(text, "VALUES (2, NULL, NULL, FALSE);")
+}
+
+test "guess_table finds the table a simple query reads" {
+  assert_eq(guess_table("select * from app.users where id = 1"), "app.users")
+  assert_eq(guess_table("SELECT 1"), "result")
+  assert_eq(guess_table("select * from (select 1) x"), "result")
+}
+
+test "write_result saves excel and parquet files" {
+  base = env_get("TEMP") + "/dbdoc_test_result"
+  rows = [{"id": 1, "doc": {"a": 1}}, {"id": 2, "doc": null}]
+  x = write_result(base + ".xlsx", ["id", "doc"], rows)
+  assert_eq(x["format"], "xlsx")
+  assert(x["bytes"] > 0)
+  p = write_result(base + ".parquet", ["id", "doc"], rows)
+  assert_eq(p["format"], "parquet")
+  assert(p["bytes"] > 0)
+}

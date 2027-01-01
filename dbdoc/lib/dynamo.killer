@@ -1,0 +1,405 @@
+# Amazon DynamoDB through the AWS CLI: read-only PartiQL SELECTs, table browsing, a sampled field
+# list, a table inspector, a Query-or-Scan check and CloudWatch metrics.
+#
+# Config: {"type": "dynamodb", "aws_profile": "...", "aws_region": "...", "endpoint": "http://localhost:8000"}
+# ("endpoint" is optional, for DynamoDB Local.)
+
+DYNAMO_SAMPLE = 200
+
+fn dynamo_args(target, args) {
+  if !blank(target["endpoint"]) { return args + ["--endpoint-url", target["endpoint"]] }
+  return args
+}
+
+fn dynamo_call(cfg, target, args, timeout_ms=60000) {
+  return aws_run(cfg, target, dynamo_args(target, args), timeout_ms)
+}
+
+fn dynamo_statement(text) {
+  s = trim(text)
+  while ends_with(s, ";") { s = trim(slice(s, 0, len(s) - 1)) }
+  return s
+}
+
+# PartiQL for DynamoDB also has INSERT, UPDATE, DELETE and EXISTS; dbdoc only runs one SELECT.
+fn dynamo_problem(text) {
+  s = dynamo_statement(text)
+  if s == "" { return "the query is empty" }
+  words = sql_words(sql_strip(s))
+  if len(words) == 0 || words[0] != "select" {
+    return "DynamoDB targets only run PartiQL SELECT, for example: SELECT * FROM \"orders\" WHERE \"pk\" = 'a1'"
+  }
+  return read_only_problem(s)
+}
+
+fn dynamo_num(s) {
+  t = str(s)
+  if len(t) > 15 { return t }
+  v = null
+  try { v = float(t) } catch e { return t }
+  if index_of(t, ".") < 0 && index_of(lower(t), "e") < 0 { return int(v) }
+  return v
+}
+
+# DynamoDB JSON ({"S": "x"}, {"N": "1"}, {"M": {...}}, ...) -> plain values. Binary becomes
+# extended JSON so the UI shows it like Mongo binary.
+fn dynamo_value(v) {
+  if type(v) != "dict" { return v }
+  if v["S"] != null { return v["S"] }
+  if v["N"] != null { return dynamo_num(v["N"]) }
+  if v["BOOL"] != null { return v["BOOL"] }
+  if v["NULL"] != null { return null }
+  if v["M"] != null {
+    o = {}
+    for k in keys(v["M"]) { o[k] = dynamo_value(v["M"][k]) }
+    return o
+  }
+  if v["L"] != null {
+    a = []
+    for x in v["L"] { push(a, dynamo_value(x)) }
+    return a
+  }
+  if v["SS"] != null { return v["SS"] }
+  if v["NS"] != null {
+    a = []
+    for x in v["NS"] { push(a, dynamo_num(x)) }
+    return a
+  }
+  if v["B"] != null { return {"$binary": {"base64": v["B"], "subType": "00"}} }
+  if v["BS"] != null {
+    a = []
+    for x in v["BS"] { push(a, {"$binary": {"base64": x, "subType": "00"}}) }
+    return a
+  }
+  return v
+}
+
+fn dynamo_item(item) {
+  o = {}
+  for k in keys(item) { o[k] = dynamo_value(item[k]) }
+  return o
+}
+
+# The table a statement reads: FROM "orders" or FROM orders, also "orders"."by_status" (an index).
+fn dynamo_table_of(text) {
+  s = dynamo_statement(text)
+  low = lower(s)
+  i = index_of(low, " from ")
+  if i < 0 { return null }
+  rest = trim(slice(s, i + 6, len(s)))
+  if rest == "" { return null }
+  if rest[0] == "\"" {
+    j = index_of(slice(rest, 1, len(rest)), "\"")
+    if j < 0 { return null }
+    return slice(rest, 1, j + 1)
+  }
+  name = ""
+  for ch in rest {
+    if ch == " " || ch == "." || ch == "\n" || ch == "\t" { return name }
+    name = name + ch
+  }
+  return name
+}
+
+# Key attribute names (partition first) per table, cached because describe-table costs an AWS call.
+DYNAMO_TABLES = {}
+
+fn dynamo_describe(cfg, target, table) {
+  key = str(aws_profile_for(cfg, target)) + "|" + str(target["endpoint"]) + "|" + table
+  hit = DYNAMO_TABLES[key]
+  if hit != null && time_ms() - hit["at"] < 600000 { return hit["table"] }
+  t = dynamo_call(cfg, target, ["dynamodb", "describe-table", "--table-name", table])["Table"]
+  DYNAMO_TABLES[key] = {"at": time_ms(), "table": t}
+  return t
+}
+
+fn dynamo_key_names(desc) {
+  out = []
+  for want in ["HASH", "RANGE"] {
+    for k in desc["KeySchema"] { if k["KeyType"] == want { push(out, k["AttributeName"]) } }
+  }
+  return out
+}
+
+# {columns, rows, total}: every attribute seen, key attributes first.
+fn dynamo_result(items, key_names, max_rows) {
+  cols = []
+  seen = {}
+  for k in key_names {
+    seen[k] = true
+    push(cols, k)
+  }
+  for it in items {
+    for k in sorted(keys(it)) {
+      if seen[k] == null {
+        seen[k] = true
+        push(cols, k)
+      }
+    }
+  }
+  total = len(items)
+  rows = items
+  if total > max_rows { rows = slice(items, 0, max_rows) }
+  return {"columns": cols, "rows": rows, "total": total}
+}
+
+# Runs a SELECT page by page until max_rows + 1 items, the last page or the time limit.
+fn dynamo_select(cfg, target, text, max_rows, timeout_s) {
+  stmt = dynamo_statement(text)
+  items = []
+  token = null
+  more = true
+  units = 0
+  pages = 0
+  deadline = time_ms() + timeout_s * 1000
+  while more {
+    args = ["dynamodb", "execute-statement", "--statement", stmt, "--return-consumed-capacity", "TOTAL"]
+    if token != null { args = args + ["--next-token", token] }
+    r = dynamo_call(cfg, target, args, timeout_s * 1000)
+    for it in r["Items"] { push(items, dynamo_item(it)) }
+    cc = r["ConsumedCapacity"]
+    if type(cc) == "dict" && cc["CapacityUnits"] != null { units = units + cc["CapacityUnits"] }
+    pages = pages + 1
+    token = r["NextToken"]
+    more = !blank(token) && len(items) <= max_rows && time_ms() < deadline
+  }
+  return {"items": items, "units": units, "pages": pages, "complete": blank(token)}
+}
+
+fn dynamo_run(cfg, name, target, text, max_rows, timeout_s) {
+  s = dynamo_select(cfg, target, text, max_rows, timeout_s)
+  key_names = []
+  table = dynamo_table_of(text)
+  if !blank(table) {
+    try { key_names = dynamo_key_names(dynamo_describe(cfg, target, table)) } catch e { key_names = [] }
+  }
+  r = dynamo_result(s["items"], key_names, max_rows)
+  r["note"] = f"{s['units']} read capacity units, {s['pages']} page(s)"
+  return r
+}
+
+fn dynamo_ping(cfg, name, target) {
+  id = aws_identity(cfg, target)
+  n = len(dynamo_list(cfg, target))
+  where = "region " + str(aws_region_for(cfg, target))
+  if !blank(target["endpoint"]) { where = target["endpoint"] }
+  return f"AWS login OK ({id['Arn']}); {n} DynamoDB tables in {where}"
+}
+
+fn dynamo_list(cfg, target) {
+  r = dynamo_call(cfg, target, ["dynamodb", "list-tables"])
+  return sorted(r["TableNames"])
+}
+
+fn dynamo_open_query(table) {
+  return "SELECT * FROM \"" + replace(table, "\"", "\"\"") + "\""
+}
+
+fn dynamo_tables(cfg, name, target) {
+  rows = []
+  for t in dynamo_list(cfg, target) { push(rows, {"schema": "", "name": t, "kind": "table", "query": dynamo_open_query(t)}) }
+  return rows
+}
+
+fn dynamo_type(t) {
+  if t == "S" { return "string" }
+  if t == "N" { return "number" }
+  if t == "B" { return "binary" }
+  return t
+}
+
+fn dynamo_sample(cfg, target, table) {
+  return dynamo_select(cfg, target, dynamo_open_query(table), DYNAMO_SAMPLE, 120)["items"]
+}
+
+# Sampled fields with the key attributes first and their declared types.
+fn dynamo_fields(desc, docs) {
+  key_names = dynamo_key_names(desc)
+  declared = {}
+  for a in desc["AttributeDefinitions"] { declared[a["AttributeName"]] = dynamo_type(a["AttributeType"]) }
+  out = []
+  for k in key_names {
+    role = "partition key"
+    if k != key_names[0] { role = "sort key" }
+    push(out, {"name": k, "type": declared[k], "nullable": "NO", "description": role, "pk": true})
+  }
+  sample = slice(docs, 0, DYNAMO_SAMPLE)
+  for f in mongo_fields(sample) {
+    if !(f["name"] in key_names) {
+      f["pk"] = false
+      push(out, f)
+    }
+  }
+  return out
+}
+
+fn dynamo_columns(cfg, name, target, schema, table) {
+  desc = dynamo_describe(cfg, target, table)
+  out = []
+  for f in dynamo_fields(desc, dynamo_sample(cfg, target, table)) {
+    push(out, {"name": f["name"], "type": f["type"], "nullable": f["nullable"], "description": f["description"]})
+  }
+  return out
+}
+
+fn dynamo_key_text(ks) {
+  parts = []
+  for want in ["HASH", "RANGE"] {
+    for k in ks { if k["KeyType"] == want { push(parts, k["AttributeName"]) } }
+  }
+  return join(parts, ", ")
+}
+
+fn dynamo_projection(ix) {
+  p = ix["Projection"]
+  if type(p) != "dict" { return "" }
+  if p["ProjectionType"] == "INCLUDE" { return "INCLUDE " + join(p["NonKeyAttributes"], ", ") }
+  return str(p["ProjectionType"])
+}
+
+# What `aws dynamodb create-table --cli-input-json` needs to recreate the table's shape.
+fn dynamo_create_input(desc) {
+  o = {"TableName": desc["TableName"], "AttributeDefinitions": desc["AttributeDefinitions"], "KeySchema": desc["KeySchema"]}
+  mode = "PROVISIONED"
+  if type(desc["BillingModeSummary"]) == "dict" { mode = desc["BillingModeSummary"]["BillingMode"] }
+  o["BillingMode"] = mode
+  if mode == "PROVISIONED" && type(desc["ProvisionedThroughput"]) == "dict" {
+    o["ProvisionedThroughput"] = {"ReadCapacityUnits": desc["ProvisionedThroughput"]["ReadCapacityUnits"], "WriteCapacityUnits": desc["ProvisionedThroughput"]["WriteCapacityUnits"]}
+  }
+  for kind in ["GlobalSecondaryIndexes", "LocalSecondaryIndexes"] {
+    if type(desc[kind]) == "array" {
+      list = []
+      for ix in desc[kind] { push(list, {"IndexName": ix["IndexName"], "KeySchema": ix["KeySchema"], "Projection": ix["Projection"]}) }
+      o[kind] = list
+    }
+  }
+  return o
+}
+
+fn dynamo_table_info(cfg, name, target, schema, table) {
+  desc = dynamo_describe(cfg, target, table)
+  notes = []
+  docs = []
+  try { docs = dynamo_sample(cfg, target, table) } catch e { push(notes, "sample: " + str(e)) }
+  mode = "PROVISIONED"
+  if type(desc["BillingModeSummary"]) == "dict" { mode = desc["BillingModeSummary"]["BillingMode"] }
+  stats = {"kind": "table", "rows_estimate": desc["ItemCount"], "total_bytes": desc["TableSizeBytes"], "status": desc["TableStatus"], "billing": mode}
+  if mode == "PROVISIONED" && type(desc["ProvisionedThroughput"]) == "dict" {
+    stats["read_capacity"] = desc["ProvisionedThroughput"]["ReadCapacityUnits"]
+    stats["write_capacity"] = desc["ProvisionedThroughput"]["WriteCapacityUnits"]
+  }
+  if type(desc["StreamSpecification"]) == "dict" && desc["StreamSpecification"]["StreamEnabled"] == true {
+    stats["stream"] = desc["StreamSpecification"]["StreamViewType"]
+  }
+  info = {"schema": "", "table": table, "type": "dynamodb", "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "notes": notes, "stats": stats}
+  for f in dynamo_fields(desc, docs) {
+    push(info["columns"], {"name": f["name"], "type": f["type"], "nullable": f["nullable"], "default": null, "pk": f["pk"], "description": f["description"]})
+  }
+  push(info["indexes"], {"name": "primary key", "is_unique": len(desc["KeySchema"]) > 0, "is_primary": true, "definition": dynamo_key_text(desc["KeySchema"]), "bytes": null})
+  for kind in ["GlobalSecondaryIndexes", "LocalSecondaryIndexes"] {
+    if type(desc[kind]) == "array" {
+      label = "global"
+      if kind == "LocalSecondaryIndexes" { label = "local" }
+      for ix in desc[kind] {
+        push(info["indexes"], {"name": ix["IndexName"], "is_unique": false, "is_primary": false, "definition": label + " index on " + dynamo_key_text(ix["KeySchema"]) + " (" + dynamo_projection(ix) + ")", "bytes": ix["IndexSizeBytes"]})
+      }
+    }
+  }
+  info["ddl"] = "# aws dynamodb create-table --cli-input-json file://table.json\n" + json_stringify(dynamo_create_input(desc))
+  if len(docs) == 0 { push(notes, "no items to sample, so only the key attributes are shown") }
+  push(notes, "ItemCount and size are refreshed by DynamoDB about every 6 hours")
+  return info
+}
+
+# Whether a SELECT can use the key (a Query) or reads the whole table (a Scan, billed for every item).
+fn dynamo_where_keys(text) {
+  s = dynamo_statement(text)
+  low = lower(s)
+  i = index_of(low, " where ")
+  if i < 0 { return [] }
+  cond = slice(s, i + 7, len(s))
+  found = []
+  for w in split(replace(replace(replace(replace(replace(cond, "(", " "), ")", " "), ",", " "), "=", " = "), "\n", " "), " ") {
+    if w != "" { push(found, w) }
+  }
+  return found
+}
+
+fn dynamo_has_eq(tokens, attr) {
+  for i in range(0, len(tokens) - 1) {
+    t = replace(tokens[i], "\"", "")
+    if t == attr && (tokens[i + 1] == "=" || lower(tokens[i + 1]) == "in") { return true }
+  }
+  return false
+}
+
+fn dynamo_mentions(tokens, attr) {
+  for t in tokens { if replace(t, "\"", "") == attr { return true } }
+  return false
+}
+
+fn dynamo_plan_text(text, desc) {
+  stmt = dynamo_statement(text)
+  table = dynamo_table_of(stmt)
+  tokens = dynamo_where_keys(stmt)
+  lines = []
+  keys_ = dynamo_key_names(desc)
+  index_name = null
+  rest = trim(slice(stmt, index_of(lower(stmt), " from ") + 6, len(stmt)))
+  if starts_with(rest, "\"" + table + "\".\"") {
+    after = slice(rest, len(table) + 4, len(rest))
+    index_name = slice(after, 0, index_of(after, "\""))
+    for kind in ["GlobalSecondaryIndexes", "LocalSecondaryIndexes"] {
+      if type(desc[kind]) == "array" {
+        for ix in desc[kind] { if ix["IndexName"] == index_name { keys_ = dynamo_key_names({"KeySchema": ix["KeySchema"]}) } }
+      }
+    }
+  }
+  on = "table " + str(table)
+  if index_name != null { on = "index " + index_name + " of " + str(table) }
+  if len(keys_) > 0 && dynamo_has_eq(tokens, keys_[0]) {
+    push(lines, "Query on " + on + ": the WHERE gives the partition key (" + keys_[0] + "), so only matching items are read.")
+    if len(keys_) > 1 && !dynamo_mentions(tokens, keys_[1]) { push(lines, "Every item of that partition is read; a condition on the sort key (" + keys_[1] + ") narrows it.") }
+  } else {
+    push(lines, "Full SCAN of " + on + ": every item is read and billed, then filtered.")
+    if len(keys_) > 0 { push(lines, "Add WHERE \"" + keys_[0] + "\" = ... (the partition key) to turn it into a Query.") }
+    for kind in ["GlobalSecondaryIndexes", "LocalSecondaryIndexes"] {
+      if type(desc[kind]) == "array" {
+        for ix in desc[kind] {
+          ik = dynamo_key_names({"KeySchema": ix["KeySchema"]})
+          if len(ik) > 0 && dynamo_has_eq(tokens, ik[0]) {
+            push(lines, "Index " + ix["IndexName"] + " is keyed on " + ik[0] + ": SELECT ... FROM \"" + str(table) + "\".\"" + ix["IndexName"] + "\" WHERE ... would Query it.")
+          }
+        }
+      }
+    }
+  }
+  push(lines, "Partition key: " + str(desc["KeySchema"][0]["AttributeName"]) + ";  items: about " + str(desc["ItemCount"]) + ";  size: " + str(desc["TableSizeBytes"]) + " bytes")
+  return join(lines, "\n")
+}
+
+fn dynamo_explain(cfg, name, target, sql) {
+  table = dynamo_table_of(sql)
+  if blank(table) { throw "could not find the table after FROM" }
+  return {"kind": "text", "analyzed": false, "text": dynamo_plan_text(sql, dynamo_describe(cfg, target, table))}
+}
+
+# Region-wide totals from CloudWatch (AWS/DynamoDB), per second over the last few minutes.
+DYNAMO_METRICS = [
+  ["read_units", "ConsumedReadCapacityUnits", "Sum"],
+  ["write_units", "ConsumedWriteCapacityUnits", "Sum"],
+  ["throttled", "ThrottledRequests", "Sum"],
+  ["user_errors", "UserErrors", "Sum"],
+  ["system_errors", "SystemErrors", "Sum"],
+  ["latency_ms", "SuccessfulRequestLatency", "Average"]
+]
+
+fn dynamo_metric_queries() {
+  qs = []
+  for m in DYNAMO_METRICS {
+    agg = "SUM"
+    if m[2] == "Average" { agg = "AVG" }
+    push(qs, {"Id": m[0], "Expression": agg + "(SEARCH('{AWS/DynamoDB,TableName} MetricName=\"" + m[1] + "\"', '" + m[2] + "', 60))", "Period": 60})
+  }
+  return qs
+}

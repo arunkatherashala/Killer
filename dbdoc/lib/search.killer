@@ -1,0 +1,754 @@
+# Elasticsearch and OpenSearch over their REST API (the Killer http_request builtin, which runs curl with
+# the URL, headers, password and body on stdin only).
+#
+# Queries are written the way the Kibana / OpenSearch Dashboards console takes them:
+#
+#   GET orders/_search
+#   {"query": {"match": {"status": "open"}}, "size": 50}
+#
+# or as SQL (`SELECT status, count(*) FROM orders GROUP BY status`), which the cluster's SQL plugin runs.
+# Only read APIs pass es_problem: _search, _count, _cat, _mapping, _cluster/health, SQL, ...
+# Bodies may use the relaxed mongosh syntax (unquoted keys, single quotes, trailing commas).
+
+ES_SQL_FIRST = ["select", "with", "show", "describe", "desc"]
+ES_METHODS = ["GET", "POST", "PUT", "DELETE", "HEAD", "PATCH"]
+# APIs that only read, whatever the method (POST carries the request body).
+ES_READ_ANY = ["_search", "_count", "_field_caps", "_validate", "_explain", "_analyze", "_mget", "_termvectors", "_mtermvectors", "_rank_eval", "_search_shards"]
+# APIs that are only safe with GET.
+ES_READ_GET = ["", "_cat", "_cluster", "_nodes", "_mapping", "_mappings", "_settings", "_stats", "_segments", "_recovery", "_alias", "_aliases", "_doc", "_source", "_tasks", "_data_stream", "_resolve", "_shard_stores", "_template", "_index_template", "_component_template"]
+ES_BUCKET_META = ["key", "key_as_string", "doc_count", "from", "to", "from_as_string", "to_as_string", "doc_count_error_upper_bound", "sum_other_doc_count", "meta", "bg_count", "score", "buckets"]
+ES_NODE_FILTER = "nodes.*.name,nodes.*.jvm.mem.heap_used_percent,nodes.*.os.cpu.percent,nodes.*.indices.search.query_total,nodes.*.indices.search.query_current,nodes.*.indices.indexing.index_total,nodes.*.indices.docs.count,nodes.*.indices.store.size_in_bytes,nodes.*.fs.total.available_in_bytes,nodes.*.fs.total.total_in_bytes"
+
+fn es_copy(d) {
+  o = {}
+  for k in keys(d) { o[k] = d[k] }
+  return o
+}
+
+fn es_num(v) {
+  if v == null || v == "" { return null }
+  try { return float(v) } catch e { return null }
+}
+
+# ---- parsing and the read-only guard -------------------------------------------------------------
+
+fn es_strip_comments(text) {
+  keep = []
+  for line in split(replace(text, "\r\n", "\n"), "\n") {
+    t = trim(line)
+    if !starts_with(t, "#") && !starts_with(t, "//") { push(keep, line) }
+  }
+  return join(keep, "\n")
+}
+
+# {kind: "sql", sql} or {kind: "rest", method, path, body}
+fn es_parse(text) {
+  t = trim(es_strip_comments(str(text)))
+  while ends_with(t, ";") { t = trim(slice(t, 0, len(t) - 1)) }
+  if t == "" { throw "the query is empty" }
+  words = split(trim(replace(replace(t, "\n", " "), "\t", " ")), " ")
+  if lower(words[0]) in ES_SQL_FIRST { return {"kind": "sql", "sql": t} }
+  first = t
+  rest = ""
+  nl = index_of(t, "\n")
+  if nl >= 0 {
+    first = trim(slice(t, 0, nl))
+    rest = trim(slice(t, nl + 1, len(t)))
+  }
+  parts = []
+  for w in split(replace(first, "\t", " "), " ") { if w != "" { push(parts, w) } }
+  method = upper(parts[0])
+  if !(method in ES_METHODS) {
+    throw "start with a request line such as GET my-index/_search (as in the Kibana / OpenSearch Dashboards console), or write SQL"
+  }
+  if len(parts) > 2 { throw "the first line is METHOD path, for example GET my-index/_search; the JSON body goes on the next lines" }
+  path = ""
+  if len(parts) == 2 { path = parts[1] }
+  while starts_with(path, "/") { path = slice(path, 1, len(path)) }
+  body = null
+  if rest != "" {
+    try { body = mongo_value(rest) } catch e { throw "the request body is not valid JSON: " + str(e) }
+    if type(body) != "dict" { throw "the request body must be one JSON object" }
+  }
+  return {"kind": "rest", "method": method, "path": path, "body": body}
+}
+
+fn es_path_only(path) {
+  q = index_of(path, "?")
+  if q >= 0 { return slice(path, 0, q) }
+  return path
+}
+
+fn es_params(path) {
+  q = index_of(path, "?")
+  if q >= 0 { return slice(path, q + 1, len(path)) }
+  return ""
+}
+
+fn es_segments(path) {
+  out = []
+  for s in split(es_path_only(path), "/") { if s != "" { push(out, s) } }
+  return out
+}
+
+# The API a path calls: its first segment starting with "_" (index names cannot start with "_").
+fn es_api(path) {
+  api = null
+  for s in es_segments(path) { if api == null && starts_with(s, "_") { api = s } }
+  if api == null { return "" }
+  return api
+}
+
+fn es_after(path, api) {
+  segs = es_segments(path)
+  found = false
+  nxt = ""
+  for s in segs {
+    if found && nxt == "" { nxt = s }
+    if s == api { found = true }
+  }
+  return nxt
+}
+
+fn es_sql_body_problem(body) {
+  if type(body) != "dict" || blank(body["query"]) { return "send the SQL as {\"query\": \"SELECT ...\"}, or just type the SELECT" }
+  return read_only_problem(body["query"])
+}
+
+fn es_rest_problem(method, path, body) {
+  api = es_api(path)
+  shown = method + " /" + path
+  if !(method in ["GET", "POST"]) { return f"{shown} is not allowed; dbdoc only reads (GET, or POST for searches)" }
+  if api == "_plugins" || api == "_opendistro" {
+    nxt = es_after(path, api)
+    if nxt == "_sql" { return es_sql_body_problem(body) }
+    if nxt == "_ppl" { return null }
+    return f"{api}/{nxt} is not allowed; of the plugins only SQL and PPL queries are"
+  }
+  if api == "_sql" {
+    nxt = es_after(path, api)
+    if nxt != "" && nxt != "translate" { return f"_sql/{nxt} is not allowed" }
+    return es_sql_body_problem(body)
+  }
+  if api in ES_READ_ANY {
+    if index_of(lower(es_params(path)), "scroll") >= 0 { return "scroll keeps a search context open on the cluster; page with search_after instead" }
+    return null
+  }
+  if api in ES_READ_GET {
+    if method != "GET" { return f"{shown} is not allowed; this API is read with GET only" }
+    return null
+  }
+  return f"{shown} is not allowed; dbdoc only runs read APIs (_search, _count, _cat, _mapping, _cluster/health, SQL, ...)"
+}
+
+fn es_problem(text) {
+  p = null
+  try { p = es_parse(text) } catch e { return str(e) }
+  if p["kind"] == "sql" { return read_only_problem(p["sql"]) }
+  return es_rest_problem(p["method"], p["path"], p["body"])
+}
+
+# ---- HTTP -----------------------------------------------------------------------------------------
+
+ES_AWS = {}
+# Plain HTTP chosen for targets with tls mode prefer whose server does not speak TLS.
+ES_PLAIN = {}
+
+fn es_aws_creds(cfg, target) {
+  key = str(aws_profile_for(cfg, target))
+  hit = ES_AWS[key]
+  if hit != null && time_ms() - hit["at"] < 300000 { return hit["creds"] }
+  c = aws_run(cfg, target, ["configure", "export-credentials", "--format", "process"], 30000)
+  if type(c) != "dict" || blank(c["AccessKeyId"]) { throw "aws configure export-credentials returned no keys" }
+  ES_AWS[key] = {"at": time_ms(), "creds": c}
+  return c
+}
+
+fn es_is_opensearch(target) {
+  return target["type"] == "opensearch"
+}
+
+# {base, opts, scheme}: the URL prefix and the http_request options (TLS, tunnel route, login).
+fn es_request(cfg, name, target, plain) {
+  ep = ensure_reachable(cfg, name, target)
+  scheme = "https"
+  if plain || tls_mode(target) == "disable" { scheme = "http" }
+  t = target["tls"]
+  o = {"allow_private": true, "headers": {"Accept": "application/json"}}
+  if scheme == "http" { o["allow_http"] = true }
+  host = ep["host"]
+  port = ep["port"]
+  # Through a tunnel the certificate names the real server: connect to the tunnel, check that name.
+  if ep["tunnel"] && scheme == "https" {
+    real = target["host"]
+    if type(t) == "dict" && !blank(t["server_name"]) { real = t["server_name"] }
+    if !blank(real) {
+      rport = target["via"]["remote_port"]
+      o["connect_to"] = real + ":" + str(rport) + ":127.0.0.1:" + str(port)
+      host = real
+      port = rport
+    }
+  }
+  if type(t) == "dict" && !blank(t["ca_file"]) { o["ca_file"] = expand_home(t["ca_file"]) }
+  a = target["auth"]
+  if auth_type(target) == "aws_sigv4" {
+    c = es_aws_creds(cfg, target)
+    svc = "es"
+    if !blank(a["service"]) { svc = a["service"] }
+    o["user"] = c["AccessKeyId"] + ":" + c["SecretAccessKey"]
+    o["aws_sigv4"] = "aws:amz:" + str(aws_region_for(cfg, target)) + ":" + svc
+    if !blank(c["SessionToken"]) { o["headers"]["x-amz-security-token"] = c["SessionToken"] }
+  } else {
+    creds = resolve_credentials(cfg, target)
+    if creds["password"] != null {
+      if type(a) == "dict" && a["scheme"] == "apikey" {
+        o["headers"]["Authorization"] = "ApiKey " + creds["password"]
+      } else {
+        o["user"] = str(creds["user"]) + ":" + creds["password"]
+      }
+    }
+  }
+  return {"base": scheme + "://" + host + ":" + str(port) + "/", "opts": o, "scheme": scheme}
+}
+
+fn es_error_text(parsed, text) {
+  if type(parsed) == "dict" {
+    e = parsed["error"]
+    if type(e) == "dict" {
+      reason = e["reason"]
+      rc = e["root_cause"]
+      if type(rc) == "array" && len(rc) > 0 && rc[0]["reason"] != null { reason = rc[0]["reason"] }
+      return str(e["type"]) + ": " + str(reason)
+    }
+    if type(e) == "string" { return e }
+    if parsed["message"] != null { return str(parsed["message"]) }
+    if parsed["Message"] != null { return str(parsed["Message"]) }
+  }
+  s = first_line(str(text))
+  if len(s) > 300 { s = slice(s, 0, 300) }
+  return s
+}
+
+fn es_send(req, method, path, body, timeout_s) {
+  o = es_copy(req["opts"])
+  o["headers"] = es_copy(req["opts"]["headers"])
+  o["method"] = method
+  o["url"] = req["base"] + path
+  o["timeout"] = timeout_s
+  if type(body) == "string" {
+    # Already-encoded NDJSON (a _bulk body).
+    o["body"] = body
+    o["headers"]["Content-Type"] = "application/x-ndjson"
+  } else if body != null {
+    o["body"] = json_stringify(body)
+    o["headers"]["Content-Type"] = "application/json"
+  }
+  return http_request(o)
+}
+
+fn es_call(cfg, name, target, method, path, body, timeout_s=120) {
+  plain = ES_PLAIN[name] == true
+  req = es_request(cfg, name, target, plain)
+  resp = null
+  try { resp = es_send(req, method, path, body, timeout_s) } catch e {
+    # tls mode prefer: fall back to plain HTTP, but never with a password or key to send.
+    msg = lower(str(e))
+    tls_err = index_of(msg, "ssl") >= 0 || index_of(msg, "tls") >= 0 || index_of(msg, "wrong version") >= 0
+    secret = req["opts"]["user"] != null || req["opts"]["headers"]["Authorization"] != null
+    if plain || tls_mode(target) != "prefer" || !tls_err || secret { throw e }
+    ES_PLAIN[name] = true
+    req = es_request(cfg, name, target, true)
+    resp = es_send(req, method, path, body, timeout_s)
+  }
+  status = int(resp["status"])
+  text = resp["body"]
+  parsed = null
+  if trim(str(text)) != "" {
+    try { parsed = json_parse(text) } catch e { parsed = text }
+  }
+  if status >= 400 {
+    msg = es_error_text(parsed, text)
+    if status == 401 { msg = msg + " (check the user and password, or the API key)" }
+    if status == 403 && auth_type(target) == "aws_sigv4" { msg = msg + " (the IAM role needs es:ESHttpGet / es:ESHttpPost on the domain, and a role mapping if fine-grained access control is on)" }
+    throw f"{method} /{path} failed ({status}): {msg}"
+  }
+  return parsed
+}
+
+# ---- results --------------------------------------------------------------------------------------
+
+fn es_hit_row(h) {
+  d = {"_id": h["_id"], "_index": h["_index"]}
+  if type(h["_score"]) == "number" { d["_score"] = h["_score"] }
+  src = h["_source"]
+  if type(src) == "dict" { for k in keys(src) { if d[k] == null { d[k] = src[k] } } }
+  f = h["fields"]
+  if type(f) == "dict" {
+    for k in keys(f) {
+      if d[k] == null {
+        v = f[k]
+        if type(v) == "array" && len(v) == 1 { v = v[0] }
+        d[k] = v
+      }
+    }
+  }
+  if type(h["highlight"]) == "dict" { d["_highlight"] = h["highlight"] }
+  return d
+}
+
+fn es_buckets(a) {
+  b = a["buckets"]
+  if type(b) == "array" { return b }
+  out = []
+  if type(b) == "dict" {
+    for k in keys(b) {
+      x = es_copy(b[k])
+      x["key"] = k
+      push(out, x)
+    }
+  }
+  return out
+}
+
+fn es_metric_into(row, name, a) {
+  if a["value_as_string"] != null {
+    row[name] = a["value_as_string"]
+    return null
+  }
+  if "value" in keys(a) {
+    row[name] = a["value"]
+    return null
+  }
+  v = a["values"]
+  if type(v) == "dict" {
+    for k in keys(v) { row[name + "." + k] = v[k] }
+    return null
+  }
+  h = a["hits"]
+  if type(h) == "dict" && type(h["hits"]) == "array" {
+    docs = []
+    for x in h["hits"] { push(docs, x["_source"]) }
+    row[name] = docs
+    return null
+  }
+  for k in keys(a) {
+    if k != "meta" && type(a[k]) != "dict" && type(a[k]) != "array" { row[name + "." + k] = a[k] }
+  }
+  return null
+}
+
+# Aggregations as rows: one row per innermost bucket, with the bucket keys of every level as columns
+# and the metrics of each level alongside.
+fn es_agg_rows(ctx, aggs) {
+  row = es_copy(ctx)
+  nested = []
+  for k in keys(aggs) {
+    a = aggs[k]
+    if !(k in ES_BUCKET_META) && type(a) == "dict" {
+      if a["buckets"] != null || type(a["doc_count"]) == "number" {
+        push(nested, k)
+      } else {
+        es_metric_into(row, k, a)
+      }
+    }
+  }
+  if len(nested) == 0 { return [row] }
+  out = []
+  for k in nested {
+    a = aggs[k]
+    if a["buckets"] != null {
+      bs = es_buckets(a)
+      if len(bs) == 0 { push(out, es_copy(row)) }
+      for b in bs {
+        c = es_copy(row)
+        key = b["key_as_string"]
+        if key == null { key = b["key"] }
+        c[k] = key
+        c["doc_count"] = b["doc_count"]
+        for r in es_agg_rows(c, b) { push(out, r) }
+      }
+    } else {
+      c = es_copy(row)
+      c[k + ".doc_count"] = a["doc_count"]
+      for r in es_agg_rows(c, a) { push(out, r) }
+    }
+  }
+  return out
+}
+
+fn es_search_result(reply, max_rows) {
+  hits = reply["hits"]["hits"]
+  if type(hits) != "array" { hits = [] }
+  aggs = reply["aggregations"]
+  has_aggs = type(aggs) == "dict" && len(keys(aggs)) > 0
+  rows = []
+  if has_aggs && len(hits) == 0 {
+    rows = es_agg_rows({}, aggs)
+  } else {
+    for h in hits { push(rows, es_hit_row(h)) }
+  }
+  r = mongo_result(rows, max_rows)
+  parts = []
+  if reply["took"] != null { push(parts, "took " + str(reply["took"]) + " ms") }
+  t = reply["hits"]["total"]
+  if type(t) == "dict" {
+    rel = ""
+    if t["relation"] == "gte" { rel = "+" }
+    push(parts, str(t["value"]) + rel + " matching documents")
+  } else if t != null {
+    push(parts, str(t) + " matching documents")
+  }
+  if has_aggs && len(hits) == 0 { push(parts, "aggregation buckets as rows") }
+  if has_aggs && len(hits) > 0 { push(parts, "add \"size\": 0 to see the aggregations as rows") }
+  if reply["timed_out"] == true { push(parts, "TIMED OUT, results are partial") }
+  sh = reply["_shards"]
+  if type(sh) == "dict" && es_num(sh["failed"]) != null && es_num(sh["failed"]) > 0 { push(parts, str(sh["failed"]) + " of " + str(sh["total"]) + " shards failed") }
+  r["note"] = join(parts, ", ")
+  return r
+}
+
+fn es_shape(api, reply, max_rows) {
+  if type(reply) == "dict" && type(reply["hits"]) == "dict" { return es_search_result(reply, max_rows) }
+  if api == "_count" && type(reply) == "dict" { return mongo_result([{"count": reply["count"]}], max_rows) }
+  if type(reply) == "array" { return mongo_result(reply, max_rows) }
+  if type(reply) == "string" {
+    lines = []
+    for l in split(reply, "\n") { if trim(l) != "" { push(lines, {"line": l}) } }
+    return mongo_result(lines, max_rows)
+  }
+  if reply == null { return mongo_result([], max_rows) }
+  return mongo_result([reply], max_rows)
+}
+
+fn es_with_param(path, k, v) {
+  if index_of(es_params(path), k + "=") >= 0 { return path }
+  sep = "?"
+  if index_of(path, "?") >= 0 { sep = "&" }
+  return path + sep + k + "=" + v
+}
+
+# Rows from either SQL reply: OpenSearch {schema, datarows} or Elasticsearch {columns, rows}.
+fn es_sql_result(r, max_rows) {
+  cols = r["schema"]
+  data = r["datarows"]
+  if cols == null {
+    cols = r["columns"]
+    data = r["rows"]
+  }
+  if type(cols) != "array" { return mongo_result([r], max_rows) }
+  names = []
+  for c in cols {
+    n = c["alias"]
+    if blank(n) { n = c["name"] }
+    push(names, n)
+  }
+  rows = []
+  for d in data {
+    row = {}
+    i = 0
+    for n in names {
+      row[n] = d[i]
+      i = i + 1
+    }
+    push(rows, row)
+  }
+  total = len(rows)
+  if total > max_rows { rows = slice(rows, 0, max_rows) }
+  return {"columns": names, "rows": rows, "total": total}
+}
+
+fn es_sql(cfg, name, target, sql, max_rows, timeout_s) {
+  if es_is_opensearch(target) {
+    r = es_call(cfg, name, target, "POST", "_plugins/_sql", {"query": sql}, timeout_s)
+    out = es_sql_result(r, max_rows)
+    out["note"] = "OpenSearch SQL (returns at most plugins.query.size_limit rows, 200 by default)"
+    return out
+  }
+  fetch = max_rows + 1
+  if fetch > 10000 { fetch = 10000 }
+  r = es_call(cfg, name, target, "POST", "_sql?format=json", {"query": sql, "fetch_size": fetch}, timeout_s)
+  if !blank(r["cursor"]) {
+    try { es_call(cfg, name, target, "POST", "_sql/close", {"cursor": r["cursor"]}, 30) } catch e { }
+  }
+  out = es_sql_result(r, max_rows)
+  out["note"] = "Elasticsearch SQL"
+  return out
+}
+
+fn es_run(cfg, name, target, text, max_rows, timeout_s) {
+  p = es_parse(text)
+  if p["kind"] == "sql" { return es_sql(cfg, name, target, p["sql"], max_rows, timeout_s) }
+  path = p["path"]
+  api = es_api(path)
+  if api == "_cat" { path = es_with_param(path, "format", "json") }
+  reply = es_call(cfg, name, target, p["method"], path, p["body"], timeout_s)
+  return es_shape(api, reply, max_rows)
+}
+
+# ---- browsing -------------------------------------------------------------------------------------
+
+fn es_ping(cfg, name, target) {
+  info = es_call(cfg, name, target, "GET", "", null, 30)
+  v = info["version"]
+  dist = "Elasticsearch"
+  if type(v) == "dict" && v["distribution"] == "opensearch" { dist = "OpenSearch" }
+  ver = "?"
+  if type(v) == "dict" { ver = str(v["number"]) }
+  who = "connected"
+  if auth_type(target) == "aws_sigv4" {
+    who = "AWS-signed (profile " + str(aws_profile_for(cfg, target)) + ")"
+  } else {
+    u = null
+    if es_is_opensearch(target) {
+      try { u = es_call(cfg, name, target, "GET", "_plugins/_security/authinfo", null, 30)["user_name"] } catch e { u = null }
+    } else {
+      try { u = es_call(cfg, name, target, "GET", "_security/_authenticate", null, 30)["username"] } catch e { u = null }
+    }
+    if !blank(u) { who = "login OK as " + u }
+  }
+  scheme = "https"
+  if ES_PLAIN[name] == true || tls_mode(target) == "disable" { scheme = "plain http" }
+  return who + " on cluster " + str(info["cluster_name"]) + " (" + dist + " " + ver + ", " + scheme + ")"
+}
+
+fn es_open_query(index) {
+  return "GET " + index + "/_search\n{\n  \"size\": 100,\n  \"query\": {\"match_all\": {}}\n}"
+}
+
+fn es_tables(cfg, name, target) {
+  rows = []
+  for i in es_call(cfg, name, target, "GET", "_cat/indices?format=json&h=index,health,docs.count,store.size&s=index", null) {
+    n = i["index"]
+    if !starts_with(n, ".") {
+      push(rows, {"schema": "", "name": n, "kind": "index, " + str(i["docs.count"]) + " docs, " + str(i["store.size"]), "query": es_open_query(n)})
+    }
+  }
+  seen = {}
+  try {
+    for a in es_call(cfg, name, target, "GET", "_data_stream", null)["data_streams"] {
+      n = a["name"]
+      seen[n] = true
+      push(rows, {"schema": "", "name": n, "kind": "data stream", "query": es_open_query(n)})
+    }
+  } catch e { }
+  try {
+    for a in es_call(cfg, name, target, "GET", "_cat/aliases?format=json&h=alias,index&s=alias", null) {
+      n = a["alias"]
+      if !starts_with(n, ".") && seen[n] == null {
+        seen[n] = true
+        push(rows, {"schema": "", "name": n, "kind": "alias of " + str(a["index"]), "query": es_open_query(n)})
+      }
+    }
+  } catch e { }
+  return rows
+}
+
+fn es_props_of(m) {
+  if type(m) != "dict" { return {} }
+  if type(m["properties"]) == "dict" { return m["properties"] }
+  # Elasticsearch 6 and older: one more level, the mapping type.
+  for k in keys(m) {
+    if type(m[k]) == "dict" && type(m[k]["properties"]) == "dict" { return m[k]["properties"] }
+  }
+  return {}
+}
+
+# {properties, indices, raw}: an alias or a pattern may cover many indices; their fields are merged.
+fn es_mappings(cfg, name, target, index) {
+  r = es_call(cfg, name, target, "GET", index + "/_mapping", null)
+  merged = {}
+  raw = null
+  names = sorted(keys(r))
+  for ix in names {
+    m = r[ix]["mappings"]
+    if raw == null { raw = m }
+    props = es_props_of(m)
+    for k in keys(props) { if merged[k] == null { merged[k] = props[k] } }
+  }
+  return {"properties": merged, "indices": names, "raw": raw}
+}
+
+fn es_mapping_fields(props, prefix, out) {
+  for k in sorted(keys(props)) {
+    p = props[k]
+    path = prefix + k
+    ty = p["type"]
+    if type(p["properties"]) == "dict" {
+      desc = "object"
+      if ty == "nested" { desc = "nested documents (query them with a nested query)" }
+      if ty == null { ty = "object" }
+      push(out, {"name": path, "type": ty, "nullable": "YES", "description": desc})
+      es_mapping_fields(p["properties"], path + ".", out)
+    } else {
+      desc = ""
+      if p["index"] == false { desc = "stored, not searchable" }
+      if ty == "text" { desc = "full text (match queries); sort and aggregate on a keyword sub-field" }
+      push(out, {"name": path, "type": str(ty), "nullable": "YES", "description": desc})
+      if type(p["fields"]) == "dict" {
+        for s in sorted(keys(p["fields"])) {
+          push(out, {"name": path + "." + s, "type": str(p["fields"][s]["type"]), "nullable": "YES", "description": "sub-field of " + path})
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn es_columns(cfg, name, target, schema, table) {
+  return es_mapping_fields(es_mappings(cfg, name, target, table)["properties"], "", [])
+}
+
+fn es_table_info(cfg, name, target, schema, table) {
+  notes = []
+  m = es_mappings(cfg, name, target, table)
+  info = {"schema": "", "table": table, "type": target["type"], "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "notes": notes, "stats": {}}
+  for c in es_mapping_fields(m["properties"], "", []) {
+    push(info["columns"], {"name": c["name"], "type": c["type"], "nullable": "YES", "default": null, "pk": c["name"] == "_id", "description": c["description"]})
+  }
+  shards = null
+  replicas = null
+  try {
+    docs = 0
+    bytes = 0
+    health = []
+    for i in es_call(cfg, name, target, "GET", "_cat/indices/" + table + "?format=json&bytes=b&h=index,health,status,pri,rep,docs.count,store.size,pri.store.size", null) {
+      docs = docs + es_num(i["docs.count"])
+      bytes = bytes + es_num(i["store.size"])
+      if !(i["health"] in health) { push(health, i["health"]) }
+      shards = i["pri"]
+      replicas = i["rep"]
+      push(info["indexes"], {"name": i["index"], "is_unique": false, "is_primary": i["index"] == table, "definition": str(i["pri"]) + " primary shard(s), " + str(i["rep"]) + " replica(s), health " + str(i["health"]) + ", " + str(i["status"]), "bytes": es_num(i["store.size"])})
+    }
+    kind = "index"
+    if len(m["indices"]) > 1 || (len(m["indices"]) == 1 && m["indices"][0] != table) { kind = "alias or pattern over " + str(len(m["indices"])) + " index(es)" }
+    info["stats"] = {"kind": kind, "rows_estimate": docs, "total_bytes": bytes, "health": join(health, ", "), "shards": shards, "replicas": replicas}
+  } catch e { push(notes, "stats: " + str(e)) }
+  try {
+    al = es_call(cfg, name, target, "GET", table + "/_alias", null)
+    for ix in sorted(keys(al)) {
+      a = al[ix]["aliases"]
+      if type(a) == "dict" {
+        for k in sorted(keys(a)) { push(info["indexes"], {"name": k, "is_unique": false, "is_primary": false, "definition": "alias of " + ix, "bytes": null}) }
+      }
+    }
+  } catch e { }
+  settings = {}
+  if shards != null { settings["number_of_shards"] = es_num(shards) }
+  if replicas != null { settings["number_of_replicas"] = es_num(replicas) }
+  ix0 = table
+  if len(m["indices"]) > 0 { ix0 = m["indices"][0] }
+  info["ddl"] = "PUT " + ix0 + "\n" + json_stringify({"settings": settings, "mappings": m["raw"]})
+  push(notes, "Fields come from the index mapping; a document may leave any of them out.")
+  return info
+}
+
+# ---- explain --------------------------------------------------------------------------------------
+
+fn es_index_prefix(path) {
+  out = []
+  for s in es_segments(path) {
+    if starts_with(s, "_") { return join(out, "/") }
+    push(out, s)
+  }
+  return join(out, "/")
+}
+
+fn es_ms(nanos) {
+  n = es_num(nanos)
+  if n == null { return "" }
+  return str(int(n / 10000) / 100) + " ms"
+}
+
+fn es_profile_query(lines, q, indent) {
+  d = str(q["description"])
+  if len(d) > 160 { d = slice(d, 0, 160) + "..." }
+  push(lines, indent + str(q["type"]) + "  " + d + "  " + es_ms(q["time_in_nanos"]))
+  if type(q["children"]) == "array" { for c in q["children"] { es_profile_query(lines, c, indent + "  ") } }
+  return lines
+}
+
+fn es_profile_text(r) {
+  lines = ["took " + str(r["took"]) + " ms"]
+  p = r["profile"]
+  if type(p) != "dict" || type(p["shards"]) != "array" { return "took " + str(r["took"]) + " ms (the cluster sent no profile)" }
+  n = 0
+  for sh in p["shards"] {
+    if n < 5 {
+      push(lines, "")
+      push(lines, "shard " + str(sh["id"]))
+      for s in sh["searches"] {
+        for q in s["query"] { es_profile_query(lines, q, "  ") }
+        if s["rewrite_time"] != null { push(lines, "  rewrite  " + es_ms(s["rewrite_time"])) }
+      }
+      if type(sh["aggregations"]) == "array" {
+        for a in sh["aggregations"] { push(lines, "  aggregation " + str(a["type"]) + " " + str(a["description"]) + "  " + es_ms(a["time_in_nanos"])) }
+      }
+    }
+    n = n + 1
+  }
+  if n > 5 { push(lines, "")
+    push(lines, "(" + str(n - 5) + " more shards)") }
+  return join(lines, "\n")
+}
+
+# Things in a search body that are slow or costly, as advice lines.
+fn es_hints(body) {
+  out = []
+  if body == null { body = {} }
+  j = json_stringify(body)
+  if body["query"] == null { push(out, "No query: every document matches (match_all).") }
+  if index_of(j, "\"wildcard\"") >= 0 || index_of(j, "\"regexp\"") >= 0 { push(out, "wildcard / regexp queries walk the term dictionary; a leading * is the slowest. Prefer match, prefix or an n-gram field.") }
+  if index_of(j, "\"script\"") >= 0 { push(out, "Scripts run per document; a stored or indexed field is much faster.") }
+  size = es_num(body["size"])
+  from = es_num(body["from"])
+  if from == null { from = 0 }
+  if size != null && size + from > 10000 { push(out, "from + size above 10000 is refused by default (index.max_result_window); page with search_after.") }
+  if from > 1000 { push(out, "Deep paging with from is costly on every shard; use search_after.") }
+  return out
+}
+
+fn es_explain(cfg, name, target, text, analyze) {
+  p = es_parse(text)
+  if p["kind"] == "sql" {
+    if es_is_opensearch(target) {
+      return {"kind": "json", "analyzed": false, "plan": es_call(cfg, name, target, "POST", "_plugins/_sql/_explain", {"query": p["sql"]}, 60)}
+    }
+    return {"kind": "json", "analyzed": false, "plan": es_call(cfg, name, target, "POST", "_sql/translate", {"query": p["sql"]}, 60)}
+  }
+  api = es_api(p["path"])
+  if api != "_search" && api != "_count" { throw "Explain works for _search, _count and SQL queries" }
+  prefix = es_index_prefix(p["path"])
+  if prefix != "" { prefix = prefix + "/" }
+  body = p["body"]
+  if body == null { body = {} }
+  if analyze && api == "_search" {
+    b = es_copy(body)
+    b["profile"] = true
+    return {"kind": "text", "analyzed": true, "text": es_profile_text(es_call(cfg, name, target, "POST", prefix + "_search", b))}
+  }
+  q = body["query"]
+  if q == null { q = {"match_all": {}} }
+  r = es_call(cfg, name, target, "POST", prefix + "_validate/query?explain=true", {"query": q}, 60)
+  lines = []
+  if r["valid"] == false { push(lines, "The query is not valid: " + str(r["error"])) }
+  seen = {}
+  ex = r["explanations"]
+  if type(ex) == "array" {
+    for e in ex {
+      s = str(e["explanation"])
+      if seen[s] == null {
+        seen[s] = true
+        if e["valid"] == false { s = "invalid: " + str(e["error"]) }
+        push(lines, "Lucene query: " + s)
+      }
+    }
+  }
+  hints = es_hints(body)
+  if len(hints) > 0 {
+    push(lines, "")
+    for h in hints { push(lines, h) }
+  }
+  push(lines, "")
+  push(lines, "Explain (analyze) runs the search with profile: true and shows the time of each query part per shard.")
+  return {"kind": "text", "analyzed": false, "text": join(lines, "\n")}
+}

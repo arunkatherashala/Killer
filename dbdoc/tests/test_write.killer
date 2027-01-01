@@ -1,0 +1,31 @@
+import "../lib/write.killer"
+
+test "sql write danger flags DROP, TRUNCATE and unbounded DELETE/UPDATE" {
+  assert_eq(sql_write_danger("update t set a = 1 where id = 2"), [])
+  assert_eq(sql_write_danger("insert into t values (1)"), [])
+  assert_eq(len(sql_write_danger("delete from t")), 1)
+  assert_eq(len(sql_write_danger("UPDATE t SET a = 'where'")), 1)
+  assert_eq(len(sql_write_danger("drop table t; truncate u")), 2)
+  assert_eq(len(sql_write_danger("alter table t drop column c")), 1)
+  assert_eq(len(sql_write_danger("with x as (select 1) delete from t")), 1)
+  assert_eq(sql_write_danger("delete from t where id in (select id from u)"), [])
+}
+
+test "writes need access write, and dangerous ones need the target name" {
+  t = {"type": "sqlite", "path": ":memory:"}
+  err = null
+  try { run_write({}, "db", t, "delete from t", {}) } catch e { err = str(e) }
+  assert(index_of(err, "read-only") >= 0)
+  t["access"] = "write"
+  r = run_write({}, "db", t, "delete from t", {})
+  assert_eq(r["needs_confirm"], true)
+  err = null
+  try { run_write({}, "db", {"type": "athena", "access": "write"}, "delete from t", {}) } catch e { err = str(e) }
+  assert(index_of(err, "cannot change data") >= 0)
+}
+
+test "config checks access" {
+  assert_eq(validate_config({"targets": {"a": {"type": "sqlite", "path": "x.db", "access": "write"}}}), [])
+  assert_eq(len(validate_config({"targets": {"a": {"type": "sqlite", "path": "x.db", "access": "all"}}})), 1)
+  assert_eq(len(validate_config({"targets": {"a": {"type": "athena", "workgroup": "w", "access": "write"}}})), 1)
+}

@@ -1,0 +1,103 @@
+import "../lib/monitor.killer"
+
+test "sqlserver guard only lets reads and read-only procedures through" {
+  assert_eq(ms_problem("select top 10 * from dbo.orders"), null)
+  assert_eq(ms_problem("SELECT [update], [delete] FROM [dbo].[orders];"), null)
+  assert_eq(ms_problem("with x as (select 1 as a) select a from x"), null)
+  assert_eq(ms_problem("exec sp_help 'dbo.orders'"), null)
+  assert_eq(ms_problem("EXECUTE sys.sp_columns @table_name = N'orders'"), null)
+  assert_eq(ms_problem("sp_who2"), null)
+  assert_eq(ms_problem("select 'insert into x' as s -- drop table x"), null)
+  assert_eq(ms_problem("insert into dbo.orders values (1)") != null, true)
+  assert_eq(ms_problem("select * into dbo.copy from dbo.orders") != null, true)
+  assert_eq(ms_problem("update dbo.orders set x = 1") != null, true)
+  assert_eq(ms_problem("merge dbo.a using dbo.b on 1 = 1 when matched then delete;") != null, true)
+  assert_eq(ms_problem("exec dbo.purge_orders") != null, true)
+  assert_eq(ms_problem("exec xp_cmdshell 'dir'") != null, true)
+  assert_eq(ms_problem("select 1; drop table dbo.orders") != null, true)
+  assert_eq(ms_problem("select 1\nexec dbo.purge_orders") != null, true)
+  assert_eq(ms_problem("select 1\ngo\ndelete from dbo.orders") != null, true)
+  assert_eq(ms_problem(":!! dir\nselect 1") != null, true)
+  assert_eq(ms_problem("select * from openrowset('SQLNCLI', 'x', 'select 1')") != null, true)
+  assert_eq(ms_problem("truncate table dbo.orders") != null, true)
+  assert_eq(ms_problem("") != null, true)
+}
+
+test "sqlserver script wraps the query in a rolled back transaction" {
+  s = ms_query_script("select 1 as a;", 100)
+  assert_eq(index_of(s, "SET NOCOUNT ON;") == 0, true)
+  assert_eq(index_of(s, "SET ROWCOUNT 101;") > 0, true)
+  assert_eq(index_of(s, "BEGIN TRANSACTION;\nselect 1 as a\n;") > 0, true)
+  assert_eq(index_of(s, "ROLLBACK TRANSACTION") > 0, true)
+  assert_eq(index_of(ms_query_script("sp_help 'dbo.orders'", 10), "EXEC sp_help 'dbo.orders'") > 0, true)
+  d = ms_sections_script([["one", "select 1 as x"], ["two", "select 2 as y"]])
+  assert_eq(d, "SET NOCOUNT ON;\nGO\nSELECT 'one' AS dbdoc_section;\nselect 1 as x;\nGO\nSELECT 'two' AS dbdoc_section;\nselect 2 as y;\nGO\n")
+}
+
+test "sqlserver arguments keep the password out and map tls" {
+  ep = {"host": "sql.example.test", "port": 1433, "tunnel": false}
+  creds = {"user": "reader", "password": "example-pass"}
+  t = {"type": "sqlserver", "host": "sql.example.test", "database": "shop", "tls": {"mode": "require"}}
+  a = ms_args("sqlcmd", "go", t, ep, creds, "q.sql", 30, true)
+  assert_eq(a[1], "-S")
+  assert_eq(a[2], "tcp:sql.example.test,1433")
+  assert_eq("example-pass" in a, false)
+  assert_eq("reader" in a, true)
+  assert_eq("shop" in a, true)
+  assert_eq("-b" in a, true)
+  assert_eq("-C" in a, false)
+  assert_eq(index_of(join(a, " "), "-N m") >= 0, true)
+  assert_eq(index_of(join(a, " "), "-t 30") >= 0, true)
+  assert_eq(index_of(join(a, " "), "-K ReadOnly") >= 0, true)
+  assert_eq(ms_env(creds)["SQLCMDPASSWORD"], "example-pass")
+  t["tls"]["trust_server_certificate"] = true
+  assert_eq("-C" in ms_args("sqlcmd", "go", t, ep, creds, "q.sql", 30, true), true)
+  o = ms_args("sqlcmd", "odbc", {"type": "sqlserver", "host": "sql.example.test"}, ep, {"user": null, "password": null}, "q.sql", null, false)
+  assert_eq("-E" in o, true)
+  assert_eq("-U" in o, false)
+  assert_eq("-r1" in o, true)
+  assert_eq("-C" in o, true)
+  assert_eq("-b" in o, false)
+}
+
+test "sqlserver output parses into result sets" {
+  s = chr(31)
+  out = "id" + s + "name" + s + "note\n--" + s + "----" + s + "----\n1" + s + "alpha" + s + "NULL\n2" + s + "beta" + s + "line one\nline two\n\n"
+  out = out + "total\n-----\n2\n\n"
+  sets = ms_parse(out, s)
+  assert_eq(len(sets), 2)
+  assert_eq(sets[0]["columns"], ["id", "name", "note"])
+  assert_eq(len(sets[0]["rows"]), 2)
+  assert_eq(sets[0]["rows"][0]["note"], null)
+  assert_eq(sets[0]["rows"][1]["note"], "line one\nline two")
+  assert_eq(sets[1]["columns"], ["total"])
+  assert_eq(sets[1]["rows"][0]["total"], "2")
+  wrapped = "a" + s + "b\n-" + s + "-\nfirst\nhalf" + s + "x\n"
+  assert_eq(ms_parse(wrapped, s)[0]["rows"][0]["a"], "first\nhalf")
+  assert_eq(len(ms_parse("", s)), 0)
+}
+
+test "sqlserver section markers label the result sets" {
+  s = chr(31)
+  out = "dbdoc_section\n-------------\ncounters\n\ncounter_name" + s + "instance_name" + s + "cntr_value\n------------" + s + "-------------" + s + "----------\n"
+  out = out + "Batch Requests/sec" + s + "" + s + "500\nBuffer cache hit ratio" + s + "" + s + "90\nBuffer cache hit ratio base" + s + "" + s + "100\nTotal Server Memory (KB)" + s + "" + s + "2\n\n"
+  out = out + "dbdoc_section\n-------------\nsessions\n\nsessions" + s + "sessions_running" + s + "idle_in_tx\n--------" + s + "----------------" + s + "----------\n12" + s + "3" + s + "0\n"
+  got = ms_by_section(ms_parse(out, s))
+  assert_eq(len(got["counters"]["rows"]), 4)
+  v = ms_metric_values(got)
+  assert_eq(v["batch_requests"], 500)
+  assert_eq(v["buffer_cache_hit_pct"], 90)
+  assert_eq(v["server_memory_bytes"], 2048)
+  assert_eq(v["sessions"], 12)
+  assert_eq(v["bchr"], null)
+}
+
+test "sqlserver targets validate, quote with brackets and open with TOP" {
+  t = {"type": "sqlserver", "host": "sql.example.test", "database": "shop"}
+  assert_eq(len(validate_config({"targets": {"shop": t}})), 0)
+  assert_eq(target_endpoint(t)["port"], 1433)
+  assert_eq(query_language(t), "sql")
+  assert_eq(sql_open_query(t, "dbo", "order]s"), "select top 100 * from [dbo].[order]]s]")
+  assert_eq(guard_problem(t, "exec dbo.purge_orders") != null, true)
+  assert_eq(index_of(ms_columns_sql("dbo", "o'x"), "N'o''x'") > 0, true)
+}

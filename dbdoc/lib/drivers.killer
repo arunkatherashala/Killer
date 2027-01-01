@@ -1,0 +1,582 @@
+# One interface over every database dbdoc can open. The CLI, the web UI and doctor only call these:
+#
+#   run_query(cfg, name, target, text, max_rows, timeout_s)  -> {columns, rows, total}   (read-only, always)
+#   driver_ping(cfg, name, target)                            -> one line: who we are logged in as, server version
+#   driver_tables(cfg, name, target)                          -> [{schema, name, kind, query}]  (query = what to run on open)
+#   driver_columns(cfg, name, target, schema, table)          -> [{name, type, nullable}]
+#
+# Adding a database means adding a DRIVERS entry in config.killer and a branch in each function here.
+
+import "query.killer"
+import "mongo.killer"
+import "dynamo.killer"
+import "search.killer"
+import "clickhouse.killer"
+import "mssql.killer"
+
+# ---- shared helpers ------------------------------------------------------------------------------
+
+fn sql_literal(s) {
+  return "'" + replace(str(s), "'", "''") + "'"
+}
+
+fn quote_ident(target, s) {
+  if target["type"] == "mysql" { return "`" + replace(str(s), "`", "``") + "`" }
+  if target["type"] == "sqlserver" { return "[" + replace(str(s), "]", "]]") + "]" }
+  return "\"" + replace(str(s), "\"", "\"\"") + "\""
+}
+
+# Rows as dicts -> {columns, rows, total}; the column order is the order of the first row's keys.
+fn result_of(rows, max_rows) {
+  cols = []
+  if len(rows) > 0 { cols = keys(rows[0]) }
+  total = len(rows)
+  if total > max_rows { rows = slice(rows, 0, max_rows) }
+  return {"columns": cols, "rows": rows, "total": total}
+}
+
+fn query_language(target) {
+  return driver_info(target["type"])["lang"]
+}
+
+fn guard_problem(target, text) {
+  if target["type"] == "clickhouse" { return ch_problem(text) }
+  if target["type"] == "sqlserver" { return ms_problem(text) }
+  lang = query_language(target)
+  if lang == "redis" { return redis_problem(text) }
+  if lang == "mongo" { return mongo_problem(text) }
+  if lang == "partiql" { return dynamo_problem(text) }
+  if lang == "search" { return es_problem(text) }
+  if lang == "sql" { return read_only_problem(text) }
+  return f"querying {driver_info(target['type'])['label']} is not supported yet"
+}
+
+# ---- MySQL / MariaDB -----------------------------------------------------------------------------
+
+fn mysql_options(target, ep, creds, tls) {
+  o = {"host": ep["host"], "port": ep["port"], "user": creds["user"], "connect_timeout_ms": 15000, "timeout_ms": 120000}
+  if creds["password"] != null { o["password"] = creds["password"] }
+  if !blank(target["database"]) { o["database"] = target["database"] }
+  if tls {
+    o["tls"] = true
+    t = target["tls"]
+    if type(t) == "dict" && !blank(t["ca_file"]) { o["tls_ca"] = expand_home(t["ca_file"]) }
+    if ep["tunnel"] && !blank(target["host"]) { o["tls_server_name"] = target["host"] }
+    if type(t) == "dict" && !blank(t["server_name"]) { o["tls_server_name"] = t["server_name"] }
+  }
+  return o
+}
+
+fn mysql_open(cfg, name, target) {
+  ep = ensure_reachable(cfg, name, target)
+  creds = resolve_credentials(cfg, target)
+  if blank(creds["user"]) { throw f"no user for target '{name}'" }
+  mode = tls_mode(target)
+  if mode == "disable" { return mysql_connect(mysql_options(target, ep, creds, false)) }
+  if mode == "require" { return mysql_connect(mysql_options(target, ep, creds, true)) }
+  c = null
+  try { c = mysql_connect(mysql_options(target, ep, creds, true)) } catch e { c = null }
+  if c != null { return c }
+  return mysql_connect(mysql_options(target, ep, creds, false))
+}
+
+# Inside a READ ONLY transaction the server refuses writes the guard cannot see.
+fn mysql_run(cfg, name, target, sql, max_rows) {
+  c = mysql_open(cfg, name, target)
+  rows = null
+  err = null
+  try {
+    mysql_exec(c, "START TRANSACTION READ ONLY")
+    rows = mysql_query(c, sql)
+  } catch e { err = e }
+  try { mysql_exec(c, "ROLLBACK") } catch e2 { }
+  try { mysql_close(c) } catch e3 { }
+  if err != null { throw err }
+  return result_of(rows, max_rows)
+}
+
+# ---- SQLite and DuckDB files ---------------------------------------------------------------------
+
+# Files always open read-only (`?mode=ro`): nothing dbdoc runs can change them. A DuckDB target without
+# a file is an in-memory database whose `views` point at Parquet / CSV / JSON files.
+fn file_open(target) {
+  ty = target["type"]
+  p = target["path"]
+  if blank(p) {
+    if ty != "duckdb" { throw "this target needs \"path\" (the database file)" }
+    c = conn_open("duckdb:")
+    views = target["views"]
+    if type(views) == "dict" {
+      for v in sorted(keys(views)) {
+        src = expand_home(views[v])
+        try { conn_exec(c, "CREATE VIEW " + quote_ident(target, v) + " AS SELECT * FROM " + sql_literal(src)) } catch e {
+          conn_close(c)
+          throw f"view {v} ({views[v]}): {e}"
+        }
+      }
+    }
+    return c
+  }
+  path = expand_home(p)
+  if !fileExists(path) { throw f"{ty} file not found: {p}" }
+  return conn_open(f"{ty}:{path}?mode=ro")
+}
+
+fn file_run(target, sql, max_rows) {
+  c = file_open(target)
+  rows = null
+  err = null
+  try { rows = conn_query(c, sql) } catch e { err = e }
+  try { conn_close(c) } catch e2 { }
+  if err != null { throw err }
+  return result_of(rows, max_rows)
+}
+
+# ---- KORE files ----------------------------------------------------------------------------------
+
+# A KORE target is `path` (one .kore file, queried by its file name) and/or `tables` (name -> .kore
+# file). The KORE engine only reads, and FROM can only name these tables, never another file.
+fn kore_tables(target) {
+  out = {}
+  p = target["path"]
+  if !blank(p) {
+    parts = split(replace(p, "\\", "/"), "/")
+    base = parts[len(parts) - 1]
+    if ends_with(lower(base), ".kore") { base = slice(base, 0, len(base) - 5) }
+    out[base] = expand_home(p)
+  }
+  t = target["tables"]
+  if type(t) == "dict" {
+    for k in keys(t) { out[k] = expand_home(t[k]) }
+  }
+  for k in keys(out) {
+    if !fileExists(out[k]) { throw f"KORE file for table {k} not found: {out[k]}" }
+  }
+  return out
+}
+
+# Killer's built-in KORE SQL runs first (fastest for one table, and it has KORE extras such as
+# CONTAINS); when it cannot run the statement (JOINs, CTEs, window functions...) the full KORE
+# engine runs it, if this Killer was built with it.
+fn kore_run(target, sql, max_rows) {
+  tables = kore_tables(target)
+  r = null
+  try { r = kore_query(sql, tables) } catch e {
+    if !kore_engine_available() { throw e }
+    try { r = kore_sql_run(sql, tables) } catch e2 { throw e }
+  }
+  cols = r["columns"]
+  rows = []
+  for row in r["rows"] {
+    d = {}
+    i = 0
+    for c in cols {
+      d[c] = row[i]
+      i = i + 1
+    }
+    push(rows, d)
+  }
+  total = len(rows)
+  if total > max_rows { rows = slice(rows, 0, max_rows) }
+  return {"columns": cols, "rows": rows, "total": total, "elapsed_ms": r["elapsed_ms"]}
+}
+
+# ---- Redis ---------------------------------------------------------------------------------------
+
+REDIS_READ = ["get", "mget", "strlen", "getrange", "exists", "type", "ttl", "pttl", "expiretime", "hget", "hmget",
+  "hgetall", "hkeys", "hvals", "hlen", "hexists", "hstrlen", "hrandfield", "lrange", "llen", "lindex", "lpos",
+  "smembers", "scard", "sismember", "smismember", "srandmember", "sinter", "sunion", "sdiff", "zrange",
+  "zrangebyscore", "zrangebylex", "zrevrange", "zrevrangebyscore", "zcard", "zscore", "zmscore", "zrank", "zrevrank",
+  "zcount", "zlexcount", "xrange", "xrevrange", "xlen", "xinfo", "scan", "hscan", "sscan", "zscan", "info", "dbsize",
+  "ping", "time", "lastsave", "role", "pfcount", "bitcount", "bitpos", "getbit", "geopos", "geodist", "geohash",
+  "geosearch", "randomkey", "echo", "json.get", "json.type", "json.objkeys", "json.arrlen", "ft.info", "ft.search"]
+
+# Commands with a subcommand: only the read-only subcommands are allowed.
+REDIS_READ_SUB = {"memory": ["usage", "stats"], "object": ["encoding", "idletime", "freq", "refcount"],
+  "config": ["get"], "client": ["list", "info", "getname"], "slowlog": ["get", "len"], "cluster": ["info", "nodes", "slots", "shards"]}
+
+# Splits a command line into words; "double" and 'single' quotes group words, a backslash escapes the next character.
+fn redis_words(text) {
+  out = []
+  cur = ""
+  has = false
+  q = ""
+  i = 0
+  n = len(text)
+  while i < n {
+    c = text[i]
+    if q != "" {
+      if c == "\\" && i + 1 < n {
+        cur = cur + text[i + 1]
+        i = i + 2
+        continue
+      }
+      if c == q { q = "" } else { cur = cur + c }
+    } else if c == "\"" || c == "'" {
+      q = c
+      has = true
+    } else if c == " " || c == "\t" || c == "\n" || c == "\r" {
+      if has || cur != "" { push(out, cur) }
+      cur = ""
+      has = false
+    } else {
+      cur = cur + c
+    }
+    i = i + 1
+  }
+  if q != "" { throw "a quote is not closed" }
+  if has || cur != "" { push(out, cur) }
+  return out
+}
+
+fn redis_problem(text) {
+  words = null
+  try { words = redis_words(text) } catch e { return str(e) }
+  if len(words) == 0 { return "the command is empty" }
+  cmd = lower(words[0])
+  if cmd == "keys" { return "KEYS blocks the whole server on a big database; use SCAN 0 MATCH pattern COUNT 1000" }
+  if cmd in REDIS_READ { return null }
+  subs = REDIS_READ_SUB[cmd]
+  if subs != null && len(words) > 1 && lower(words[1]) in subs { return null }
+  return f"'{words[0]}' is not allowed; dbdoc only runs read-only Redis commands (GET, HGETALL, LRANGE, SCAN, INFO, ...)"
+}
+
+fn redis_url(target, ep, creds, tls) {
+  auth = ""
+  if creds["password"] != null {
+    u = ""
+    if !blank(creds["user"]) { u = url_part(creds["user"]) }
+    auth = u + ":" + url_part(creds["password"]) + "@"
+  }
+  db = ""
+  if target["database"] != null && str(target["database"]) != "" { db = "/" + str(target["database"]) }
+  scheme = "redis"
+  if tls { scheme = "rediss" }
+  return f"{scheme}://{auth}{ep['host']}:{ep['port']}{db}"
+}
+
+# Percent-encodes everything except letters, digits and - . _ ~ (for user names and passwords in URLs).
+fn url_part(s) {
+  ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+  out = ""
+  for c in str(s) {
+    if index_of(ok, c) >= 0 {
+      out = out + c
+    } else {
+      bs = to_bytes(c)
+      j = 0
+      while j < bytes_len(bs) {
+        out = out + "%" + upper(hex2(bytes_get(bs, j)))
+        j = j + 1
+      }
+    }
+  }
+  return out
+}
+
+fn hex2(b) {
+  d = "0123456789abcdef"
+  return d[int(b / 16)] + d[b % 16]
+}
+
+fn redis_open(cfg, name, target) {
+  ep = ensure_reachable(cfg, name, target)
+  creds = resolve_credentials(cfg, target)
+  mode = tls_mode(target)
+  opts = {"connect_timeout_ms": 15000, "timeout_ms": 120000}
+  t = target["tls"]
+  if type(t) == "dict" && !blank(t["ca_file"]) { opts["ca_file"] = expand_home(t["ca_file"]) }
+  if mode == "disable" { return redis_connect(redis_url(target, ep, creds, false), opts) }
+  if mode == "require" { return redis_connect(redis_url(target, ep, creds, true), opts) }
+  c = null
+  try { c = redis_connect(redis_url(target, ep, creds, true), opts) } catch e { c = null }
+  if c != null { return c }
+  return redis_connect(redis_url(target, ep, creds, false), opts)
+}
+
+fn redis_cell(v) {
+  if type(v) == "array" || type(v) == "dict" { return json_stringify(v) }
+  return v
+}
+
+# Turns a reply into rows: INFO -> section/key/value, HGETALL -> field/value, WITHSCORES -> member/score,
+# SCAN -> keys, other lists -> one value per row, anything else -> one value.
+fn redis_shape(words, reply) {
+  cmd = lower(words[0])
+  if cmd == "info" && type(reply) == "string" {
+    rows = []
+    sec = ""
+    for line in split(replace(reply, "\r", ""), "\n") {
+      if starts_with(line, "# ") { sec = slice(line, 2, len(line)) } else if index_of(line, ":") > 0 {
+        k = index_of(line, ":")
+        push(rows, {"section": sec, "key": slice(line, 0, k), "value": slice(line, k + 1, len(line))})
+      }
+    }
+    return rows
+  }
+  if type(reply) != "array" { return [{"value": redis_cell(reply)}] }
+  if cmd in ["scan", "hscan", "sscan", "zscan"] && len(reply) == 2 && type(reply[1]) == "array" {
+    items = reply[1]
+    rows = []
+    if cmd == "scan" || cmd == "sscan" {
+      for k in items { push(rows, {"key": k}) }
+    } else {
+      i = 0
+      while i + 1 < len(items) {
+        push(rows, {"field": items[i], "value": items[i + 1]})
+        i = i + 2
+      }
+    }
+    if str(reply[0]) != "0" { push(rows, {"key": f"(more: continue with cursor {reply[0]})"}) }
+    return rows
+  }
+  pairs = cmd == "hgetall" || cmd == "config"
+  for w in words { if lower(w) == "withscores" { pairs = true } }
+  rows = []
+  if pairs {
+    a = "field"
+    b = "value"
+    if cmd != "hgetall" && cmd != "config" {
+      a = "member"
+      b = "score"
+    }
+    i = 0
+    while i + 1 < len(reply) {
+      r = {}
+      r[a] = reply[i]
+      r[b] = reply[i + 1]
+      push(rows, r)
+      i = i + 2
+    }
+    return rows
+  }
+  i = 0
+  for v in reply {
+    push(rows, {"#": i, "value": redis_cell(v)})
+    i = i + 1
+  }
+  return rows
+}
+
+fn redis_run(cfg, name, target, text, max_rows) {
+  words = redis_words(text)
+  c = redis_open(cfg, name, target)
+  reply = null
+  err = null
+  try { reply = redis_cmd(c, words) } catch e { err = e }
+  try { redis_close(c) } catch e2 { }
+  if err != null { throw err }
+  return result_of(redis_shape(words, reply), max_rows)
+}
+
+fn redis_quote(s) {
+  s = str(s)
+  if s != "" && index_of(s, " ") < 0 && index_of(s, "\"") < 0 && index_of(s, "'") < 0 && index_of(s, "\\") < 0 { return s }
+  return "\"" + replace(replace(s, "\\", "\\\\"), "\"", "\\\"") + "\""
+}
+
+fn redis_open_command(key, kind) {
+  k = redis_quote(key)
+  if kind == "hash" { return "HGETALL " + k }
+  if kind == "list" { return "LRANGE " + k + " 0 99" }
+  if kind == "set" { return "SSCAN " + k + " 0 COUNT 100" }
+  if kind == "zset" { return "ZRANGE " + k + " 0 99 WITHSCORES" }
+  if kind == "stream" { return "XRANGE " + k + " - + COUNT 100" }
+  if kind == "ReJSON-RL" { return "JSON.GET " + k }
+  return "GET " + k
+}
+
+# ---- the interface -------------------------------------------------------------------------------
+
+fn run_query(cfg, name, target, text, max_rows, timeout_s) {
+  if query_language(target) == null {
+    throw f"querying {driver_info(target['type'])['label']} is not supported yet; use `dbdoc connect {name} --gui`"
+  }
+  problem = guard_problem(target, text)
+  if problem != null { throw "refused: " + problem }
+  ty = target["type"]
+  if ty == "athena" { return athena_query(cfg, target, text, max_rows, timeout_s) }
+  if ty == "postgres" { return pg_run(cfg, name, target, text, max_rows) }
+  if ty == "mysql" { return mysql_run(cfg, name, target, text, max_rows) }
+  if ty == "sqlite" || ty == "duckdb" { return file_run(target, text, max_rows) }
+  if ty == "kore" { return kore_run(target, text, max_rows) }
+  if ty == "redis" { return redis_run(cfg, name, target, text, max_rows) }
+  if ty == "mongodb" { return mongo_run(cfg, name, target, text, max_rows, timeout_s) }
+  if ty == "dynamodb" { return dynamo_run(cfg, name, target, text, max_rows, timeout_s) }
+  if ty == "elasticsearch" || ty == "opensearch" { return es_run(cfg, name, target, text, max_rows, timeout_s) }
+  if ty == "clickhouse" { return ch_run(cfg, name, target, text, max_rows, timeout_s) }
+  if ty == "sqlserver" { return ms_run(cfg, name, target, text, max_rows, timeout_s) }
+  throw f"querying {ty} is not supported yet; use `dbdoc connect {name} --gui`"
+}
+
+fn first_row(cfg, name, target, sql) {
+  r = run_query(cfg, name, target, sql, 1, 60)
+  if len(r["rows"]) == 0 { return {} }
+  return r["rows"][0]
+}
+
+fn driver_ping(cfg, name, target) {
+  ty = target["type"]
+  if ty == "athena" {
+    id = aws_identity(cfg, target)
+    return f"AWS login OK ({id['Arn']}); Athena runs each query on demand"
+  }
+  if ty == "postgres" {
+    row = first_row(cfg, name, target, "select current_user as login, current_database() as db, split_part(version(), ' on ', 1) as server")
+    return f"login OK as {row['login']} on {row['db']} ({row['server']}, tls {tls_mode(target)})"
+  }
+  if ty == "mysql" {
+    row = first_row(cfg, name, target, "select current_user() as login, database() as db, version() as server")
+    return f"login OK as {row['login']} on {row['db']} (MySQL/MariaDB {row['server']}, tls {tls_mode(target)})"
+  }
+  if ty == "sqlite" {
+    row = first_row(cfg, name, target, "select sqlite_version() as v")
+    return f"opened {target['path']} read-only (SQLite {row['v']})"
+  }
+  if ty == "duckdb" {
+    row = first_row(cfg, name, target, "select version() as v")
+    where = "in memory"
+    if !blank(target["path"]) { where = target["path"] + " read-only" }
+    return f"opened {where} (DuckDB {row['v']})"
+  }
+  if ty == "kore" {
+    tables = kore_tables(target)
+    total = 0
+    for k in keys(tables) {
+      total = total + kore_query("SELECT COUNT(*) AS n FROM " + quote_ident(target, k), tables)["rows"][0][0]
+    }
+    return f"opened {len(tables)} KORE table(s) read-only ({total} rows)"
+  }
+  if ty == "redis" {
+    r = run_query(cfg, name, target, "INFO server", 200, 60)
+    v = "?"
+    for row in r["rows"] { if row["key"] == "redis_version" { v = row["value"] } }
+    return f"connected (Redis {v}, tls {tls_mode(target)})"
+  }
+  if ty == "mongodb" { return mongo_ping(cfg, name, target) }
+  if ty == "dynamodb" { return dynamo_ping(cfg, name, target) }
+  if ty == "elasticsearch" || ty == "opensearch" { return es_ping(cfg, name, target) }
+  if ty == "clickhouse" { return ch_ping(cfg, name, target) }
+  if ty == "sqlserver" { return ms_ping(cfg, name, target) }
+  ep = ensure_reachable(cfg, name, target)
+  return f"{ty} reachable on {ep['host']}:{ep['port']}"
+}
+
+fn sql_open_query(target, schema, table) {
+  q = quote_ident(target, table)
+  if !blank(schema) && target["type"] != "sqlite" { q = quote_ident(target, schema) + "." + q }
+  if target["type"] == "sqlserver" { return "select top 100 * from " + q }
+  return "select * from " + q + " limit 100"
+}
+
+fn driver_tables(cfg, name, target) {
+  ty = target["type"]
+  rows = null
+  if ty == "kore" {
+    rows = []
+    for k in sorted(keys(kore_tables(target))) {
+      push(rows, {"schema": "", "name": k, "kind": "KORE file", "query": "select * from " + quote_ident(target, k) + " limit 100"})
+    }
+    return rows
+  }
+  if ty == "mongodb" { return mongo_tables(cfg, name, target) }
+  if ty == "dynamodb" { return dynamo_tables(cfg, name, target) }
+  if ty == "elasticsearch" || ty == "opensearch" { return es_tables(cfg, name, target) }
+  if ty == "clickhouse" { return ch_tables(cfg, name, target) }
+  if ty == "sqlserver" { return ms_tables(cfg, name, target) }
+  if ty == "redis" {
+    c = redis_open(cfg, name, target)
+    err = null
+    try {
+      keys_ = []
+      cursor = "0"
+      first = true
+      while (first || cursor != "0") && len(keys_) < 2000 {
+        first = false
+        r = redis_cmd(c, ["SCAN", cursor, "COUNT", "1000"])
+        cursor = str(r[0])
+        for k in r[1] { push(keys_, k) }
+      }
+      keys_ = sorted(keys_)
+      types = []
+      if len(keys_) > 0 {
+        cmds = []
+        for k in keys_ { push(cmds, ["TYPE", k]) }
+        types = redis_pipeline(c, cmds)
+      }
+      rows = []
+      i = 0
+      for k in keys_ {
+        kind = types[i]
+        if type(kind) == "dict" { kind = "?" }
+        push(rows, {"schema": "", "name": k, "kind": kind, "query": redis_open_command(k, kind)})
+        i = i + 1
+      }
+    } catch e { err = e }
+    try { redis_close(c) } catch e2 { }
+    if err != null { throw err }
+    return rows
+  }
+  sql = null
+  if ty == "postgres" {
+    sql = "select table_schema as schema, table_name as name, table_type as kind from information_schema.tables where table_schema not in ('pg_catalog', 'information_schema') and table_schema not like 'pg_toast%' order by 1, 2"
+  } else if ty == "athena" {
+    sql = "select table_schema as schema, table_name as name, table_type as kind from information_schema.tables where table_schema = " + sql_literal(target["database"]) + " order by 2"
+  } else if ty == "mysql" {
+    sql = "select table_schema as `schema`, table_name as name, table_type as kind from information_schema.tables where table_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys') order by 1, 2"
+  } else if ty == "sqlite" {
+    sql = "select 'main' as schema, name, type as kind from sqlite_master where type in ('table', 'view') and name not like 'sqlite_%' order by 2"
+  } else if ty == "duckdb" {
+    sql = "select table_schema as schema, table_name as name, table_type as kind from information_schema.tables order by 1, 2"
+  } else {
+    throw f"browsing {driver_info(ty)['label']} is not supported yet"
+  }
+  rows = run_query(cfg, name, target, sql, 20000, 300)["rows"]
+  for r in rows { r["query"] = sql_open_query(target, r["schema"], r["name"]) }
+  return rows
+}
+
+fn driver_columns(cfg, name, target, schema, table) {
+  ty = target["type"]
+  if ty == "kore" {
+    tables = kore_tables(target)
+    if tables[table] == null { throw f"unknown KORE table: {table}" }
+    out = []
+    for c in kore2_schema(tables[table]) { push(out, {"name": c["name"], "type": c["type"], "nullable": "YES"}) }
+    return out
+  }
+  if ty == "mongodb" { return mongo_columns(cfg, name, target, schema, table) }
+  if ty == "dynamodb" { return dynamo_columns(cfg, name, target, schema, table) }
+  if ty == "elasticsearch" || ty == "opensearch" { return es_columns(cfg, name, target, schema, table) }
+  if ty == "clickhouse" { return ch_columns(cfg, name, target, schema, table) }
+  if ty == "sqlserver" { return ms_columns(cfg, name, target, schema, table) }
+  if ty == "redis" {
+    c = redis_open(cfg, name, target)
+    out = null
+    err = null
+    try {
+      kind = redis_cmd(c, ["TYPE", table])
+      ttl = redis_cmd(c, ["TTL", table])
+      size = null
+      try { size = redis_cmd(c, ["MEMORY", "USAGE", table]) } catch e0 { size = null }
+      t = "no expiry"
+      if ttl >= 0 { t = f"expires in {ttl} s" }
+      out = [{"name": "type", "type": kind, "nullable": "YES"}, {"name": "ttl", "type": t, "nullable": "YES"}]
+      if size != null { push(out, {"name": "memory", "type": f"{size} bytes", "nullable": "YES"}) }
+    } catch e { err = e }
+    try { redis_close(c) } catch e2 { }
+    if err != null { throw err }
+    return out
+  }
+  sql = null
+  if ty == "sqlite" {
+    sql = "select name, type, case when \"notnull\" = 1 then 'NO' else 'YES' end as nullable from pragma_table_info(" + sql_literal(table) + ") order by cid"
+  } else if ty == "mysql" {
+    sql = "select column_name as name, column_type as type, is_nullable as nullable from information_schema.columns where table_schema = " + sql_literal(schema) + " and table_name = " + sql_literal(table) + " order by ordinal_position"
+  } else if ty in ["postgres", "athena", "duckdb"] {
+    sql = "select column_name as name, data_type as type, is_nullable as nullable from information_schema.columns where table_schema = " + sql_literal(schema) + " and table_name = " + sql_literal(table) + " order by ordinal_position"
+  } else {
+    throw f"browsing {driver_info(ty)['label']} is not supported yet"
+  }
+  return run_query(cfg, name, target, sql, 5000, 300)["rows"]
+}

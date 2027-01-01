@@ -1,0 +1,95 @@
+import "../lib/inspect.killer"
+
+fn sqlite_fixture() {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  p = pathJoin(base, "dbdoc-test-inspect-" + str(time_ms()) + ".db")
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table customers (id integer primary key, name text not null, city text default 'Austin')")
+  conn_exec(c, "create table orders (id integer primary key, customer_id integer references customers(id), total real, note text)")
+  conn_exec(c, "create index orders_customer on orders(customer_id)")
+  conn_exec(c, "insert into customers values (1, 'Ana', 'Austin'), (2, 'Bo', 'Boston'), (3, 'Cy', null)")
+  conn_exec(c, "insert into orders values (1, 1, 10.5, 'a'), (2, 1, 20, null), (3, 2, 30, 'c'), (4, 1, 40, 'a')")
+  conn_close(c)
+  return p
+}
+
+fn col(info, name) {
+  for c in info["columns"] { if c["name"] == name { return c } }
+  return null
+}
+
+test "table_info reads columns, keys, indexes, relations and DDL from SQLite" {
+  p = sqlite_fixture()
+  t = {"type": "sqlite", "path": p}
+  info = table_info({}, "fx", t, "main", "orders")
+  assert_eq(len(info["notes"]), 0)
+  assert_eq(len(info["columns"]), 4)
+  assert_eq(col(info, "id")["pk"], true)
+  assert_eq(col(info, "total")["pk"], false)
+  assert_eq(info["indexes"][0]["name"], "orders_customer")
+  assert_eq(info["foreign_keys"][0]["ref_table"], "customers")
+  assert_eq(info["foreign_keys"][0]["columns"], "customer_id")
+  assert_eq(info["stats"]["rows_exact"], 4)
+  assert_eq(index_of(info["ddl"], "CREATE INDEX orders_customer") >= 0, true)
+  cust = table_info({}, "fx", t, "main", "customers")
+  assert_eq(cust["referenced_by"][0]["from_table"], "orders")
+  assert_eq(col(cust, "city")["default"], "'Austin'")
+  assert_eq(col(cust, "name")["nullable"], "NO")
+  deleteFile(p)
+}
+
+test "profile_rows counts nulls, distinct values, ranges and top values" {
+  rows = [{"n": 1, "s": "a"}, {"n": 3, "s": "a"}, {"n": null, "s": "bb"}, {"n": 2, "s": null}]
+  pr = profile_rows(["n", "s"], rows)
+  n = pr[0]
+  assert_eq(n["nulls"], 1)
+  assert_eq(n["distinct"], 3)
+  assert_eq(n["unique"], true)
+  assert_eq(n["min"], 1)
+  assert_eq(n["max"], 3)
+  assert_eq(n["mean"], 2)
+  s = pr[1]
+  assert_eq(s["distinct"], 2)
+  assert_eq(s["unique"], false)
+  assert_eq(s["top"][0]["value"], "a")
+  assert_eq(s["top"][0]["count"], 2)
+  assert_eq(s["min"], "a")
+  assert_eq(s["max_len"], 2)
+}
+
+test "numbers stored as text still get a numeric range" {
+  pr = profile_rows(["v"], [{"v": "10"}, {"v": "9"}, {"v": "100"}])
+  assert_eq(pr[0]["min"], 9)
+  assert_eq(pr[0]["max"], 100)
+}
+
+test "top_counts keeps the n most common values, biggest first" {
+  top = top_counts({"a": 1, "b": 5, "c": 3, "d": 4}, 3)
+  assert_eq(len(top), 3)
+  assert_eq(top[0]["value"], "b")
+  assert_eq(top[1]["value"], "d")
+  assert_eq(top[2]["value"], "c")
+}
+
+test "profile_table and explain_query work on a SQLite file" {
+  p = sqlite_fixture()
+  t = {"type": "sqlite", "path": p}
+  pr = profile_table({}, "fx", t, "main", "orders", 100)
+  assert_eq(pr["rows"], 4)
+  assert_eq(len(pr["columns"]), 4)
+  ex = explain_query({}, "fx", t, "select * from orders where customer_id = 1;", false)
+  assert_eq(ex["kind"], "sqlite")
+  assert_eq(index_of(ex["rows"][0]["detail"], "orders_customer") >= 0, true)
+  deleteFile(p)
+}
+
+test "explain refuses writes and a doubled EXPLAIN" {
+  t = {"type": "sqlite", "path": "unused.db"}
+  bad = null
+  try { explain_query({}, "fx", t, "delete from orders", true) } catch e { bad = str(e) }
+  assert_eq(index_of(bad, "refused") >= 0, true)
+  bad = null
+  try { explain_query({}, "fx", t, "explain select 1", false) } catch e { bad = str(e) }
+  assert_eq(index_of(bad, "without EXPLAIN") >= 0, true)
+}

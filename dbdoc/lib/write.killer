@@ -1,0 +1,94 @@
+# Changing data. Targets are read-only unless the config says "access": "write"; the database
+# user's own permissions still decide what is really allowed.
+#
+#   run_write(cfg, name, target, text, opts)   opts = {commit, confirm, max_rows, timeout_s}
+#     -> {columns, rows, total, affected, committed, previewed, note, danger}
+#
+# Without commit, a driver that has transactions runs the change and rolls it back (a preview with the
+# real row count). A driver without transactions runs nothing and says so; the caller then commits.
+# Dangerous changes (DROP, TRUNCATE, DELETE/UPDATE without WHERE, FLUSHALL, deleteMany({}), ...) need
+# opts.confirm == the target name; until then the result is {needs_confirm: true, danger: [...]}.
+
+import "drivers.killer"
+import "write_sql.killer"
+import "write_nosql.killer"
+
+ACCESS_MODES = ["read", "write"]
+WRITE_TYPES = ["postgres", "mysql", "sqlite", "duckdb", "sqlserver", "clickhouse", "mongodb", "redis", "dynamodb", "elasticsearch", "opensearch"]
+
+fn target_access(target) {
+  a = target["access"]
+  if blank(a) { return "read" }
+  return a
+}
+
+fn sql_statements(sql) {
+  out = []
+  for st in split(sql_strip(sql), ";") {
+    if trim(st) != "" { push(out, trim(st)) }
+  }
+  return out
+}
+
+fn sql_write_danger(sql) {
+  out = []
+  for st in sql_statements(sql) {
+    w = sql_words(st)
+    if len(w) == 0 { continue }
+    f = w[0]
+    if f == "drop" { push(out, "DROP " + upper(len(w) > 1 ? w[1] : "") + " removes it with all its data") }
+    if f == "truncate" { push(out, "TRUNCATE removes every row") }
+    if f == "alter" && "drop" in w { push(out, "ALTER ... DROP removes a column, constraint or partition") }
+    if (f == "delete" || f == "update" || f == "with") && !("where" in w) {
+      kind = null
+      if f == "update" || (f == "with" && "update" in w) { kind = "UPDATE" }
+      if f == "delete" || (f == "with" && "delete" in w) { kind = "DELETE" }
+      if kind != null { push(out, kind + " without WHERE changes every row") }
+    }
+  }
+  return out
+}
+
+fn write_danger(target, text) {
+  lang = query_language(target)
+  if lang == "sql" { return sql_write_danger(text) }
+  if lang == "mongo" { return mongo_write_danger(text) }
+  if lang == "redis" { return redis_write_danger(text) }
+  if lang == "partiql" { return dynamo_write_danger(text) }
+  if lang == "search" { return es_write_danger(text) }
+  return []
+}
+
+fn run_write(cfg, name, target, text, opts) {
+  if blank(text) || blank(trim(text)) { throw "type a statement first" }
+  ty = target["type"]
+  if !(ty in WRITE_TYPES) { throw f"dbdoc cannot change data in {driver_info(ty)['label']} targets" }
+  if target_access(target) != "write" {
+    throw f"target '{name}' is read-only in dbdoc; add \"access\": \"write\" to it in the config to allow changes"
+  }
+  max_rows = opts["max_rows"] == null ? 500 : opts["max_rows"]
+  timeout_s = opts["timeout_s"] == null ? 300 : opts["timeout_s"]
+  # Plain reads need no preview or confirmation.
+  if guard_problem(target, text) == null {
+    r = run_query(cfg, name, target, text, max_rows, timeout_s)
+    r["read"] = true
+    return r
+  }
+  danger = write_danger(target, text)
+  if len(danger) > 0 && opts["confirm"] != name {
+    return {"needs_confirm": true, "danger": danger, "columns": [], "rows": [], "total": 0}
+  }
+  commit = opts["commit"] == true
+  r = null
+  if ty == "postgres" { r = pg_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  if ty == "mysql" { r = mysql_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  if ty == "sqlite" || ty == "duckdb" { r = file_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  if ty == "sqlserver" { r = ms_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  if ty == "clickhouse" { r = ch_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  if ty == "mongodb" { r = mongo_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  if ty == "redis" { r = redis_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  if ty == "dynamodb" { r = dynamo_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  if ty == "elasticsearch" || ty == "opensearch" { r = es_write(cfg, name, target, text, commit, max_rows, timeout_s) }
+  r["danger"] = danger
+  return r
+}

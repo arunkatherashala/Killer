@@ -1,0 +1,163 @@
+import "../lib/write.killer"
+
+fn wsqlt_db(ty) {
+  p = "wsql_test_tmp." + ty
+  if fileExists(p) { deleteFile(p) }
+  c = conn_open(ty + ":" + p)
+  conn_exec(c, "create table t (id integer, a varchar)")
+  conn_exec(c, "insert into t values (1, 'a'), (2, 'b'), (3, 'c')")
+  conn_close(c)
+  return p
+}
+
+fn wsqlt_one(ty, p, sql) {
+  c = conn_open(ty + ":" + p + "?mode=ro")
+  rows = null
+  err = null
+  try { rows = conn_query(c, sql) } catch e { err = e }
+  conn_close(c)
+  if err != null { throw err }
+  return rows
+}
+
+fn wsqlt_count(ty, p) {
+  return int(wsqlt_one(ty, p, "select count(*) as n from t")[0]["n"])
+}
+
+fn wsqlt_error(f) {
+  try { f() } catch e { return str(e) }
+  return null
+}
+
+test "statements split on ; outside quotes, comments, $$ bodies and trigger bodies" {
+  assert_eq(wsql_split("insert into t values ('a;b'); -- x;y\nupdate t set a = 'c' where id = 1;", "file"),
+    ["insert into t values ('a;b')", "-- x;y\nupdate t set a = 'c' where id = 1"])
+  assert_eq(len(wsql_split("do $$ begin perform 1; end $$; select 1", "postgres")), 2)
+  assert_eq(len(wsql_split("insert into t values ('it\\'s; here')", "mysql")), 1)
+  assert_eq(len(wsql_split("create trigger tr after insert on t begin update t set a = 'x'; delete from u; end; insert into t values (1)", "file")), 2)
+  assert_eq(wsql_split("-- only a comment;\n /* ; */ ;", "file"), [])
+  assert_eq(wsql_is_dml(wsql_words("with x as (select 1) delete from t", "file")), true)
+  assert_eq(wsql_returns_rows(wsql_words("delete from t returning id", "file")), true)
+  assert_eq(wsql_returns_rows(wsql_words("update t set a = 'returning'", "file")), false)
+  assert_eq(wsql_tx_control(wsql_words("COMMIT", "file")), true)
+  assert_eq(wsql_tx_control(wsql_words("rollback to savepoint s1", "file")), false)
+}
+
+test "statements that cannot be previewed in a transaction are detected" {
+  assert_eq(mysql_implicit_commit(["update t set a = 1 where id = 2", "ALTER TABLE t ADD c int"]), "ALTER")
+  assert_eq(mysql_implicit_commit(["insert into t values (1)", "delete from t where id = 1"]), null)
+  assert_eq(mysql_implicit_commit(["rename table a to b"]), "RENAME")
+  assert(index_of(mysql_no_tx_reason(["truncate t"]), "implicitly") >= 0)
+  assert(index_of(pg_no_tx_reason(["vacuum analyze t"]), "VACUUM") >= 0)
+  assert(index_of(pg_no_tx_reason(["create index concurrently i on t (a)"]), "CONCURRENTLY") >= 0)
+  assert(index_of(pg_no_tx_reason(["DROP DATABASE x"]), "DROP DATABASE") >= 0)
+  assert_eq(pg_no_tx_reason(["create index i on t (a)", "update t set a = 'vacuum' where id = 1"]), null)
+  assert(file_no_tx_reason("sqlite", ["vacuum"]) != null)
+  assert_eq(file_no_tx_reason("duckdb", ["create table x (a int)"]), null)
+}
+
+test "clickhouse estimates and write requests" {
+  assert_eq(ch_estimate_sql("ALTER TABLE db.events DELETE WHERE ts < '2024-01-01';"), "SELECT count() AS n FROM db.events WHERE ts < '2024-01-01'")
+  assert_eq(ch_estimate_sql("alter table events on cluster c update a = 1, b = lower('x, y') where id in (1, 2)"), "SELECT count() AS n FROM events WHERE id in (1, 2)")
+  assert_eq(ch_estimate_sql("delete from events where kind = 'x'"), "SELECT count() AS n FROM events WHERE kind = 'x'")
+  assert_eq(ch_estimate_sql("alter table events delete in partition 202401 where a = 1"), null)
+  assert_eq(ch_estimate_sql("alter table events delete where a = 1, update b = 2 where c = 3"), null)
+  assert_eq(ch_estimate_sql("alter table events drop column c"), null)
+  assert_eq(ch_estimate_sql("insert into events values (1)"), null)
+  assert_eq(ch_params(100, 30, true, true), "?max_execution_time=30")
+  assert_eq(ch_params(100, 30, true), "?readonly=1&max_result_rows=101&result_overflow_mode=break&max_execution_time=30")
+  assert_eq(ch_body("insert into t values (1);", true), "insert into t values (1)")
+  assert_eq(ch_written_rows({"X-ClickHouse-Summary": "{\"read_rows\":\"0\",\"written_rows\":\"3\"}"}), 3)
+  assert_eq(ch_written_rows({}), null)
+}
+
+test "sql server write scripts and row counts" {
+  s = ms_write_script("update t set a = 1 where id = 2;", false, true)
+  assert(index_of(s, "SET NOCOUNT OFF;\nSET XACT_ABORT ON;\nBEGIN TRANSACTION;\nupdate t set a = 1 where id = 2\nIF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;") == 0)
+  assert(index_of(ms_write_script("delete from t where id = 1", true, true), "COMMIT TRANSACTION") >= 0)
+  assert(index_of(ms_write_script("backup database x to disk = 'x'", true, false), "BEGIN TRANSACTION") < 0)
+  assert_eq(ms_rowcount_line("(3 rows affected)"), 3)
+  assert_eq(ms_rowcount_line("(1 row affected)"), 1)
+  assert_eq(ms_rowcount_line("(x rows affected)"), null)
+  sep = MS_SEP
+  out = "(2 rows affected)\n(1 row affected)\nid" + sep + "a\n--" + sep + "-\n7" + sep + "x\n\n(1 row affected)\n"
+  got = ms_write_parse(out, false)
+  assert_eq(got["affected"], 3)
+  assert_eq(got["sets"][0]["rows"], [{"id": "7", "a": "x"}])
+  assert_eq(ms_write_parse(out, true)["affected"], 4)
+  assert_eq(ms_write_parse("", false)["affected"], null)
+  assert(index_of(ms_no_tx_reason("ALTER DATABASE x SET RECOVERY SIMPLE"), "ALTER DATABASE") >= 0)
+  assert_eq(ms_no_tx_reason("update t set a = 1 where id = 2"), null)
+  assert(index_of(wsqlt_error(fn() { ms_write_check("begin tran; delete from t where id = 1") }), "BEGIN") >= 0)
+  assert(index_of(wsqlt_error(fn() { ms_write_check(":setvar x 1\nupdate t set a = 1 where id = 1") }), "sqlcmd") >= 0)
+  assert_eq(wsqlt_error(fn() { ms_write_check("update t set a = 'commit' where id = 1") }), null)
+}
+
+test "sqlite and duckdb: preview rolls back, commit persists, errors roll back" {
+  for ty in ["sqlite", "duckdb"] {
+    p = wsqlt_db(ty)
+    t = {"type": ty, "path": p, "access": "write"}
+    # preview: real count, nothing changed
+    r = run_write({}, "db", t, "update t set a = 'z' where id > 1", {})
+    assert_eq(r["previewed"], true)
+    assert_eq(r["committed"], false)
+    assert_eq(r["affected"], 2)
+    assert_eq(len(wsqlt_one(ty, p, "select id from t where a = 'z'")), 0)
+    # several statements in one preview transaction
+    r = run_write({}, "db", t, "insert into t values (4, 'd'), (5, 'e'); delete from t where id = 1;", {})
+    assert_eq(r["affected"], 3)
+    assert(index_of(r["note"], "2, 1") >= 0)
+    assert_eq(wsqlt_count(ty, p), 3)
+    # RETURNING rows come back
+    r = run_write({}, "db", t, "delete from t where id = 2 returning id", {})
+    assert_eq(r["affected"], 1)
+    assert_eq(int(r["rows"][0]["id"]), 2)
+    assert_eq(wsqlt_count(ty, p), 3)
+    # commit
+    r = run_write({}, "db", t, "insert into t values (6, 'f'); update t set a = 'y' where id = 3", {"commit": true})
+    assert_eq(r["committed"], true)
+    assert_eq(r["previewed"], false)
+    assert_eq(r["affected"], 2)
+    assert_eq(wsqlt_count(ty, p), 4)
+    assert_eq(wsqlt_one(ty, p, "select a from t where id = 3")[0]["a"], "y")
+    # an error rolls back the statements before it
+    err = wsqlt_error(fn() { run_write({}, "db", t, "insert into t values (7, 'g'); insert into nosuch values (1)", {"commit": true}) })
+    assert(index_of(err, "statement 2 of 2") >= 0)
+    assert_eq(wsqlt_count(ty, p), 4)
+    # DDL previews in a transaction too (both engines have transactional DDL)
+    r = run_write({}, "db", t, "create table u (x int); insert into u values (1)", {})
+    assert_eq(r["previewed"], true)
+    assert_eq(r["affected"], 1)
+    assert(wsqlt_error(fn() { wsqlt_one(ty, p, "select * from u") }) != null)
+    # a dangerous preview still needs the confirm, then rolls back
+    assert_eq(run_write({}, "db", t, "drop table t", {})["needs_confirm"], true)
+    r = run_write({}, "db", t, "drop table t", {"confirm": "db"})
+    assert_eq(r["previewed"], true)
+    assert_eq(r["affected"], null)
+    assert_eq(wsqlt_count(ty, p), 4)
+    # own transaction control is refused
+    assert(index_of(wsqlt_error(fn() { run_write({}, "db", t, "begin; insert into t values (8, 'h'); commit", {"commit": true}) }), "BEGIN") >= 0)
+    assert_eq(wsqlt_count(ty, p), 4)
+    # reads are plain queries
+    assert_eq(run_write({}, "db", t, "select count(*) as n from t", {})["read"], true)
+    # a read-only target is refused
+    ro = {"type": ty, "path": p}
+    assert(index_of(wsqlt_error(fn() { run_write({}, "db", ro, "insert into t values (9, 'i')", {"commit": true}) }), "read-only") >= 0)
+    assert_eq(wsqlt_count(ty, p), 4)
+    deleteFile(p)
+  }
+}
+
+test "sqlite vacuum is not previewed, and in-memory duckdb cannot be written" {
+  p = wsqlt_db("sqlite")
+  t = {"type": "sqlite", "path": p, "access": "write"}
+  r = run_write({}, "db", t, "vacuum", {})
+  assert_eq(r["previewed"], false)
+  assert_eq(r["committed"], false)
+  assert(index_of(r["note"], "VACUUM") >= 0)
+  assert_eq(run_write({}, "db", t, "vacuum", {"commit": true})["committed"], true)
+  deleteFile(p)
+  mem = {"type": "duckdb", "views": {"v": "x.parquet"}, "access": "write"}
+  assert(index_of(wsqlt_error(fn() { run_write({}, "db", mem, "insert into v values (1)", {"commit": true}) }), "in-memory") >= 0)
+  assert(index_of(wsqlt_error(fn() { file_write({}, "db", {"type": "sqlite", "path": "no_such_wsql.db"}, "delete from t where id = 1", true, 10, 10) }), "not found") >= 0)
+}

@@ -1,0 +1,88 @@
+import "../lib/ui.killer"
+
+fn ui_cfg() {
+  return {
+    "aws": {"region": "us-east-1", "profile": "team"},
+    "kube": {"dev": {"namespace": "db"}},
+    "targets": {
+      "pg": {"type": "postgres", "host": "db.example.test", "via": {"kube": "dev", "resource": "svc/pg", "remote_port": 5432}, "local_port": 15432, "database": "app", "user": "ro", "prod": true},
+      "lake": {"type": "athena", "workgroup": "primary"}
+    }
+  }
+}
+
+fn req(method, path, headers, query = {}, body = "") {
+  return {"method": method, "path": path, "query": query, "headers": headers, "body": body, "params": {}}
+}
+
+fn setup() {
+  UI["token"] = "tok123"
+  UI["port"] = 4321
+}
+
+fn good_headers() {
+  return {"host": "127.0.0.1:4321", "x-dbdoc-token": "tok123"}
+}
+
+test "target_summary describes tunnels, prod and athena" {
+  rows = target_summary(ui_cfg())
+  by = {}
+  for r in rows { by[r["name"]] = r }
+  assert_eq(by["pg"]["where"], "tunnel dev:svc/pg -> 127.0.0.1:15432")
+  assert_eq(by["pg"]["prod"], true)
+  assert_eq(by["pg"]["tunnel"], true)
+  assert_eq(by["lake"]["where"], "workgroup primary")
+  assert_eq(by["lake"]["prod"], false)
+  assert_eq(by["lake"]["access"], "read")
+}
+
+test "write API refuses read-only targets" {
+  base = env_get("TEMP")
+  if blank(base) { base = "/tmp" }
+  ui_cfg_file = pathJoin(base, "dbdoc-ui-write-test.json")
+  writeFile(ui_cfg_file, json_stringify(ui_cfg()))
+  UI["config"] = ui_cfg_file
+  err = null
+  try { ui_write({"target": "lake", "sql": "delete from t"}) } catch e { err = str(e) }
+  deleteFile(ui_cfg_file)
+  UI["config"] = null
+  assert(err != null && index_of(err, "cannot change data") >= 0)
+}
+
+test "rows become arrays in column order and sql literals are quoted" {
+  assert_eq(rows_as_arrays(["b", "a"], [{"a": 1, "b": null}]), [[null, 1]])
+  assert_eq(sql_literal("o'brien"), "'o''brien'")
+}
+
+test "prod targets need confirmation" {
+  t = ui_cfg()["targets"]["pg"]
+  err = null
+  try { ui_check_prod(t, {}) } catch e { err = str(e) }
+  assert(err != null)
+  ui_check_prod(t, {"confirm_prod": true})
+}
+
+test "page needs the right host and token" {
+  setup()
+  assert_eq(ui_handler(req("GET", "/", {"host": "127.0.0.1:4321"}, {"t": "tok123"}))["status"], 200)
+  assert_eq(ui_handler(req("GET", "/", {"host": "localhost:4321"}, {"t": "nope"}))["status"], 403)
+  assert_eq(ui_handler(req("GET", "/", {"host": "evil.example:4321"}, {"t": "tok123"}))["status"], 403)
+  page = ui_handler(req("GET", "/", {"host": "127.0.0.1:4321"}, {"t": "tok123"}))["body"]
+  assert(contains(page, "tok123"))
+  assert(!contains(page, "__DBDOC_TOKEN__"))
+}
+
+test "api checks token, body and endpoint" {
+  setup()
+  assert_eq(ui_handler(req("GET", "/api/overview", {"host": "127.0.0.1:4321"}))["status"], 403)
+  assert_eq(ui_handler(req("POST", "/api/query", good_headers(), {}, "not json"))["status"], 400)
+  assert_eq(ui_handler(req("POST", "/api/query", good_headers(), {}, "[1]"))["status"], 400)
+  assert_eq(ui_handler(req("GET", "/api/nope", good_headers()))["status"], 404)
+  assert_eq(ui_handler(req("GET", "/other", good_headers()))["status"], 404)
+}
+
+test "page JS survives the Killer source pass" {
+  assert(!contains(UI_PAGE, "__lambda_"))
+  assert(contains(UI_PAGE, "=>"))
+  assert(contains(UI_PAGE, "__DBDOC_TOKEN__"))
+}

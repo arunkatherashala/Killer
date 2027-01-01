@@ -1,0 +1,749 @@
+# Writes for the SQL databases (see write.killer for the contract).
+#
+# Each driver returns {columns, rows, total, affected, committed, previewed, note}:
+# - preview (commit false): the whole text runs inside one transaction that is rolled back, so the
+#   affected count (and any RETURNING / OUTPUT rows) are real but nothing changes. Where that is not
+#   possible (MySQL DDL commits implicitly, ClickHouse has no transactions, VACUUM and friends cannot
+#   run in a PostgreSQL transaction block) nothing runs and the note says why.
+# - commit: the same transaction is committed (statement by statement in autocommit where a
+#   transaction is impossible).
+# The text is split into statements here (quotes, comments and $$ bodies respected) so affected rows
+# can be summed; `affected` is null when no statement changed rows (pure DDL).
+
+WSQL_DML_FIRST = ["insert", "update", "delete", "replace", "merge", "upsert", "copy", "load"]
+WSQL_DML_WORDS = ["insert", "update", "delete", "merge"]
+WSQL_ROWS_FIRST = ["select", "values", "show", "describe", "desc", "explain", "table", "pragma", "summarize", "from"]
+WSQL_TX_HINT = "leave out BEGIN / COMMIT / ROLLBACK: dbdoc runs the whole change in one transaction itself (rolled back for a preview, committed when you commit)"
+WSQL_PREVIEW_NOTE = "preview: ran inside a transaction and rolled back; nothing was changed"
+# MySQL statements that commit the open transaction implicitly.
+WSQL_MYSQL_IMPLICIT = ["create", "alter", "drop", "truncate", "rename", "grant", "revoke", "lock", "unlock", "flush",
+  "optimize", "analyze", "repair", "install", "uninstall"]
+
+# ---- splitting and classifying statements --------------------------------------------------------
+
+fn wsql_is_word_char(c) {
+  return index_of(WORD_CHARS, lower(c)) >= 0
+}
+
+# A PostgreSQL dollar-quote tag ($$ or $name$) starting at i, or null.
+fn wsql_dollar_tag(s, i) {
+  n = len(s)
+  j = i + 1
+  while j < n && wsql_is_word_char(s[j]) { j = j + 1 }
+  if j >= n || s[j] != "$" { return null }
+  if j > i + 1 && index_of("0123456789", s[i + 1]) >= 0 { return null }
+  if i > 0 && wsql_is_word_char(s[i - 1]) { return null }
+  return slice(s, i, j + 1)
+}
+
+# The text with comments and the inside of quotes blanked out (same length, so positions match the
+# original). dialect: postgres ($$ bodies), mysql (# comments, backslash escapes), clickhouse
+# (backslash escapes), anything else (standard SQL).
+fn wsql_mask(sql, dialect) {
+  s = str(sql)
+  out = []
+  i = 0
+  n = len(s)
+  bs = dialect == "mysql" || dialect == "clickhouse"
+  while i < n {
+    c = s[i]
+    nx = ""
+    if i + 1 < n { nx = s[i + 1] }
+    if (c == "-" && nx == "-") || (c == "#" && dialect == "mysql") {
+      while i < n && s[i] != "\n" {
+        push(out, " ")
+        i = i + 1
+      }
+    } else if c == "/" && nx == "*" {
+      push(out, "  ")
+      i = i + 2
+      done = false
+      while i < n && !done {
+        if s[i] == "*" && i + 1 < n && s[i + 1] == "/" {
+          push(out, "  ")
+          i = i + 2
+          done = true
+        } else {
+          push(out, " ")
+          i = i + 1
+        }
+      }
+    } else if c == "'" || c == "\"" || c == "`" {
+      push(out, c)
+      i = i + 1
+      closed = false
+      while i < n && !closed {
+        if bs && s[i] == "\\" && i + 1 < n {
+          push(out, "  ")
+          i = i + 2
+        } else if s[i] == c {
+          if i + 1 < n && s[i + 1] == c {
+            push(out, "  ")
+            i = i + 2
+          } else {
+            push(out, c)
+            i = i + 1
+            closed = true
+          }
+        } else {
+          push(out, " ")
+          i = i + 1
+        }
+      }
+    } else if c == "$" && dialect == "postgres" && wsql_dollar_tag(s, i) != null {
+      tag = wsql_dollar_tag(s, i)
+      body_at = i + len(tag)
+      k = index_of(slice(s, body_at, n), tag)
+      stop = n
+      if k >= 0 { stop = body_at + k + len(tag) }
+      while i < stop {
+        push(out, " ")
+        i = i + 1
+      }
+    } else {
+      push(out, c)
+      i = i + 1
+    }
+  }
+  return join(out, "")
+}
+
+# The statements of a text (original text, trimmed, without the `;`). Empty and comment-only pieces
+# are dropped. BEGIN ... END inside CREATE TRIGGER stays one statement.
+fn wsql_split(sql, dialect) {
+  s = str(sql)
+  m = wsql_mask(s, dialect)
+  n = len(m)
+  out = []
+  start = 0
+  depth = 0
+  first = null
+  trig = false
+  cur = ""
+  i = 0
+  while i <= n {
+    c = ";"
+    if i < n { c = m[i] }
+    if i < n && wsql_is_word_char(c) {
+      cur = cur + lower(c)
+    } else {
+      if cur != "" {
+        if first == null { first = cur }
+        if first == "create" && cur == "trigger" { trig = true }
+        if trig && (cur == "begin" || cur == "case") { depth = depth + 1 }
+        if trig && cur == "end" && depth > 0 { depth = depth - 1 }
+        cur = ""
+      }
+      if c == ";" && (depth == 0 || i == n) {
+        if trim(slice(m, start, i)) != "" { push(out, trim(slice(s, start, i))) }
+        start = i + 1
+        first = null
+        trig = false
+        depth = 0
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+fn wsql_words(st, dialect) {
+  return sql_words(wsql_mask(st, dialect))
+}
+
+fn wsql_is_dml(words) {
+  if len(words) == 0 { return false }
+  if words[0] in WSQL_DML_FIRST { return true }
+  if words[0] == "with" {
+    for w in words { if w in WSQL_DML_WORDS { return true } }
+  }
+  return false
+}
+
+fn wsql_returns_rows(words) {
+  if len(words) == 0 { return false }
+  if "returning" in words { return true }
+  if words[0] in WSQL_ROWS_FIRST { return true }
+  return words[0] == "with" && !wsql_is_dml(words)
+}
+
+# True for BEGIN / START TRANSACTION / COMMIT / END / ABORT / ROLLBACK (not ROLLBACK TO a savepoint).
+fn wsql_tx_control(words) {
+  if len(words) == 0 { return false }
+  f = words[0]
+  if f in ["begin", "commit", "end", "abort"] { return true }
+  if f == "start" && len(words) > 1 && words[1] == "transaction" { return true }
+  if f == "rollback" { return !(len(words) > 1 && words[1] == "to") && !(len(words) > 2 && words[2] == "to") }
+  return false
+}
+
+# The statements of a write, refusing an empty text and the caller's own transaction control.
+fn wsql_statements(text, dialect) {
+  stmts = wsql_split(text, dialect)
+  if len(stmts) == 0 { throw "there is no statement to run" }
+  for st in stmts {
+    if wsql_tx_control(wsql_words(st, dialect)) { throw WSQL_TX_HINT }
+  }
+  return stmts
+}
+
+# PostgreSQL statements that cannot run inside a transaction block: what to call them, or null.
+fn pg_no_tx_reason(stmts) {
+  for st in stmts {
+    w = wsql_words(st, "postgres")
+    if len(w) == 0 { continue }
+    f = w[0]
+    w1 = len(w) > 1 ? w[1] : ""
+    what = null
+    if f == "vacuum" { what = "VACUUM" }
+    if f == "cluster" && len(w) == 1 { what = "CLUSTER without a table" }
+    if f in ["create", "drop", "reindex", "refresh"] && "concurrently" in w { what = upper(f) + " ... CONCURRENTLY" }
+    if f in ["create", "drop"] && w1 in ["database", "tablespace", "subscription"] { what = upper(f) + " " + upper(w1) }
+    if f == "alter" && w1 == "subscription" { what = "ALTER SUBSCRIPTION" }
+    if f == "alter" && w1 == "system" { what = "ALTER SYSTEM" }
+    if f == "reindex" && w1 in ["database", "system"] { what = "REINDEX " + upper(w1) }
+    if what != null {
+      return f"PostgreSQL cannot run {what} inside a transaction, so it cannot be previewed; nothing was run. Commit to run it (each statement on its own, without a transaction)"
+    }
+  }
+  return null
+}
+
+# The first MySQL statement that commits implicitly (DDL and friends): its keyword, or null.
+fn mysql_implicit_commit(stmts) {
+  for st in stmts {
+    w = wsql_words(st, "mysql")
+    if len(w) > 0 && w[0] in WSQL_MYSQL_IMPLICIT { return upper(w[0]) }
+  }
+  return null
+}
+
+fn mysql_no_tx_reason(stmts) {
+  k = mysql_implicit_commit(stmts)
+  if k == null { return null }
+  return f"MySQL commits {k} (and other DDL: CREATE, ALTER, DROP, TRUNCATE, RENAME) implicitly, so it cannot be previewed in a transaction; nothing was run. Commit to run it"
+}
+
+# SQLite / DuckDB statements that cannot run inside a transaction.
+fn file_no_tx_reason(ty, stmts) {
+  for st in stmts {
+    w = wsql_words(st, "file")
+    if len(w) == 0 { continue }
+    if w[0] in ["vacuum", "attach", "detach", "checkpoint"] || (w[0] == "force" && "checkpoint" in w) {
+      return f"{upper(w[0])} cannot run inside a transaction, so it cannot be previewed; nothing was run. Commit to run it (each statement on its own, without a transaction)"
+    }
+  }
+  return null
+}
+
+# ---- results -------------------------------------------------------------------------------------
+
+fn wsql_acc() {
+  return {"affected": null, "columns": [], "rows": [], "counts": [], "ran": 0}
+}
+
+# Records one statement: its changed-row count (when it is DML) and its rows (when it returned some).
+fn wsql_add(acc, dml, n, columns, rows) {
+  acc["ran"] = acc["ran"] + 1
+  if dml {
+    k = 0
+    if n != null { k = int(n) }
+    if acc["affected"] == null { acc["affected"] = 0 }
+    acc["affected"] = acc["affected"] + k
+    push(acc["counts"], k)
+  }
+  if columns != null && len(columns) > 0 {
+    acc["columns"] = columns
+    acc["rows"] = rows
+  }
+}
+
+fn wsql_done(acc, max_rows, committed, previewed, note) {
+  rows = acc["rows"]
+  total = len(rows)
+  if total > max_rows { rows = slice(rows, 0, max_rows) }
+  notes = []
+  if note != null { push(notes, note) }
+  if len(acc["counts"]) > 1 {
+    parts = []
+    for c in acc["counts"] { push(parts, str(c)) }
+    push(notes, "rows changed per statement: " + join(parts, ", "))
+  }
+  out_note = null
+  if len(notes) > 0 { out_note = join(notes, "; ") }
+  return {"columns": acc["columns"], "rows": rows, "total": total, "affected": acc["affected"],
+    "committed": committed, "previewed": previewed, "note": out_note}
+}
+
+# Nothing was run: a change that cannot be previewed safely.
+fn wsql_skipped(note) {
+  return {"columns": [], "rows": [], "total": 0, "affected": null, "committed": false, "previewed": false, "note": note}
+}
+
+fn wsql_stmt_error(e, i, n, applied) {
+  msg = str(e)
+  if n > 1 { msg = f"statement {i + 1} of {n} failed: " + msg }
+  if applied && i > 0 { msg = msg + f" (the {i} statement(s) before it were already applied: they ran without a transaction)" }
+  return msg
+}
+
+fn wsql_client_ms(timeout_s) {
+  t = 120000
+  if timeout_s != null && timeout_s > 0 && timeout_s * 1000 + 15000 > t { t = int(timeout_s * 1000 + 15000) }
+  return t
+}
+
+# ---- PostgreSQL ----------------------------------------------------------------------------------
+
+fn wsql_pg_one(conn, st, acc) {
+  res = pg_query(conn, st)
+  dml = wsql_is_dml(wsql_words(st, "postgres"))
+  wsql_add(acc, dml, res["row_count"], res["columns"], res["rows"])
+}
+
+fn pg_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  stmts = wsql_statements(text, "postgres")
+  reason = pg_no_tx_reason(stmts)
+  if reason != null && !commit { return wsql_skipped(reason) }
+  conn = pg_open(cfg, name, target, wsql_client_ms(timeout_s))
+  acc = wsql_acc()
+  err = null
+  in_tx = false
+  i = 0
+  try {
+    if reason == null {
+      pg_exec(conn, "BEGIN")
+      in_tx = true
+      if timeout_s != null && timeout_s > 0 { pg_exec(conn, "SET LOCAL statement_timeout = " + str(int(timeout_s * 1000))) }
+    }
+    for st in stmts {
+      try { wsql_pg_one(conn, st, acc) } catch e { throw wsql_stmt_error(e, i, len(stmts), !in_tx) }
+      i = i + 1
+    }
+    if in_tx {
+      if commit {
+        r = pg_query(conn, "COMMIT")
+        in_tx = false
+        if upper(str(r["command"])) == "ROLLBACK" { throw "the server rolled the transaction back instead of committing it" }
+      } else {
+        pg_exec(conn, "ROLLBACK")
+        in_tx = false
+      }
+    }
+  } catch e { err = e }
+  if in_tx { try { pg_exec(conn, "ROLLBACK") } catch e2 { } }
+  try { pg_close(conn) } catch e3 { }
+  if err != null { throw err }
+  if commit {
+    note = null
+    if reason != null { note = "ran each statement on its own without a transaction (PostgreSQL cannot run it in one)" }
+    return wsql_done(acc, max_rows, true, false, note)
+  }
+  return wsql_done(acc, max_rows, false, true, WSQL_PREVIEW_NOTE)
+}
+
+# ---- MySQL / MariaDB -----------------------------------------------------------------------------
+
+fn wsql_mysql_opts(target, ep, creds, tls, timeout_ms) {
+  o = mysql_options(target, ep, creds, tls)
+  o["timeout_ms"] = timeout_ms
+  return o
+}
+
+# mysql_open with a longer client timeout (a big UPDATE may run longer than a read).
+fn wsql_mysql_open(cfg, name, target, timeout_ms) {
+  ep = ensure_reachable(cfg, name, target)
+  creds = resolve_credentials(cfg, target)
+  if blank(creds["user"]) { throw f"no user for target '{name}'" }
+  mode = tls_mode(target)
+  if mode == "disable" { return mysql_connect(wsql_mysql_opts(target, ep, creds, false, timeout_ms)) }
+  if mode == "require" { return mysql_connect(wsql_mysql_opts(target, ep, creds, true, timeout_ms)) }
+  c = null
+  try { c = mysql_connect(wsql_mysql_opts(target, ep, creds, true, timeout_ms)) } catch e { c = null }
+  if c != null { return c }
+  return mysql_connect(wsql_mysql_opts(target, ep, creds, false, timeout_ms))
+}
+
+fn wsql_mysql_one(c, st, acc) {
+  w = wsql_words(st, "mysql")
+  dml = wsql_is_dml(w)
+  if wsql_returns_rows(w) {
+    rows = mysql_query(c, st)
+    cols = []
+    if len(rows) > 0 { cols = keys(rows[0]) }
+    wsql_add(acc, dml, len(rows), cols, rows)
+  } else {
+    r = mysql_exec(c, st)
+    wsql_add(acc, dml, r["affected"], null, null)
+  }
+}
+
+fn mysql_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  stmts = wsql_statements(text, "mysql")
+  reason = mysql_no_tx_reason(stmts)
+  if reason != null && !commit { return wsql_skipped(reason) }
+  c = wsql_mysql_open(cfg, name, target, wsql_client_ms(timeout_s))
+  acc = wsql_acc()
+  err = null
+  in_tx = false
+  i = 0
+  try {
+    if reason == null {
+      mysql_exec(c, "START TRANSACTION")
+      in_tx = true
+    }
+    for st in stmts {
+      try { wsql_mysql_one(c, st, acc) } catch e { throw wsql_stmt_error(e, i, len(stmts), !in_tx) }
+      i = i + 1
+    }
+    if in_tx && !commit {
+      mysql_exec(c, "ROLLBACK")
+      in_tx = false
+    } else {
+      # Also covers a session with autocommit off in the statement-by-statement case.
+      mysql_exec(c, "COMMIT")
+      in_tx = false
+    }
+  } catch e { err = e }
+  if in_tx || (err != null && reason != null) { try { mysql_exec(c, "ROLLBACK") } catch e2 { } }
+  try { mysql_close(c) } catch e3 { }
+  if err != null { throw err }
+  if commit {
+    note = null
+    if reason != null { note = "ran each statement on its own (MySQL commits DDL implicitly)" }
+    return wsql_done(acc, max_rows, true, false, note)
+  }
+  return wsql_done(acc, max_rows, false, true, WSQL_PREVIEW_NOTE)
+}
+
+# ---- SQLite and DuckDB files ---------------------------------------------------------------------
+
+# Opens the target's file read-write (file_open in drivers.killer always opens it read-only).
+fn wsql_file_open(target) {
+  ty = target["type"]
+  p = target["path"]
+  if blank(p) {
+    if ty == "duckdb" {
+      throw "this DuckDB target has no \"path\": it is an in-memory database over files (\"views\"), so there is nothing to write to; set \"path\" to a .duckdb file to change data"
+    }
+    throw "this target needs \"path\" (the database file)"
+  }
+  path = expand_home(p)
+  if !fileExists(path) { throw f"{ty} file not found: {p}" }
+  return conn_open(ty + ":" + path)
+}
+
+fn wsql_file_one(c, st, acc) {
+  w = wsql_words(st, "file")
+  dml = wsql_is_dml(w)
+  if wsql_returns_rows(w) {
+    rows = conn_query(c, st)
+    cols = []
+    if len(rows) > 0 { cols = keys(rows[0]) }
+    wsql_add(acc, dml, len(rows), cols, rows)
+  } else {
+    n = conn_exec(c, st)
+    # conn_exec reports SQLite's changes() for every statement; only DML counts mean anything.
+    wsql_add(acc, dml, n, null, null)
+  }
+}
+
+fn file_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  ty = target["type"]
+  stmts = wsql_statements(text, "file")
+  c = wsql_file_open(target)
+  reason = file_no_tx_reason(ty, stmts)
+  if reason != null && !commit {
+    try { conn_close(c) } catch e0 { }
+    return wsql_skipped(reason)
+  }
+  acc = wsql_acc()
+  err = null
+  in_tx = false
+  i = 0
+  try {
+    if reason == null {
+      conn_exec(c, "BEGIN TRANSACTION")
+      in_tx = true
+    }
+    for st in stmts {
+      try { wsql_file_one(c, st, acc) } catch e { throw wsql_stmt_error(e, i, len(stmts), !in_tx) }
+      i = i + 1
+    }
+    if in_tx {
+      conn_exec(c, commit ? "COMMIT" : "ROLLBACK")
+      in_tx = false
+    }
+  } catch e { err = e }
+  if in_tx { try { conn_exec(c, "ROLLBACK") } catch e2 { } }
+  try { conn_close(c) } catch e3 { }
+  if err != null { throw err }
+  if commit {
+    note = null
+    if reason != null { note = "ran each statement on its own without a transaction" }
+    return wsql_done(acc, max_rows, true, false, note)
+  }
+  return wsql_done(acc, max_rows, false, true, WSQL_PREVIEW_NOTE)
+}
+
+# ---- SQL Server ----------------------------------------------------------------------------------
+
+# Refuses sqlcmd commands and the caller's own transaction control (T-SQL is not split here: the whole
+# text goes to sqlcmd as one script).
+fn ms_write_check(text) {
+  for line in split(replace(str(text), "\r\n", "\n"), "\n") {
+    t = trim(line)
+    if starts_with(t, ":") || starts_with(t, "!!") { throw "sqlcmd commands (lines starting with : or !!) are not allowed" }
+  }
+  w = sql_words(ms_strip(str(text)))
+  if len(w) == 0 { throw "there is no statement to run" }
+  i = 0
+  for x in w {
+    nx = i + 1 < len(w) ? w[i + 1] : ""
+    if x == "commit" || x == "rollback" { throw WSQL_TX_HINT }
+    if (x == "begin" || x == "save") && nx in ["tran", "transaction", "distributed"] { throw WSQL_TX_HINT }
+    i = i + 1
+  }
+}
+
+# Statements SQL Server refuses inside a user transaction.
+fn ms_no_tx_reason(text) {
+  w = sql_words(ms_strip(str(text)))
+  i = 0
+  for x in w {
+    nx = i + 1 < len(w) ? w[i + 1] : ""
+    what = null
+    if x in ["backup", "restore", "reconfigure"] { what = upper(x) }
+    if x in ["create", "alter", "drop"] && nx in ["database", "fulltext", "endpoint", "availability"] { what = upper(x) + " " + upper(nx) }
+    if what != null {
+      return f"SQL Server cannot run {what} inside a transaction, so it cannot be previewed; nothing was run. Commit to run it (without a transaction)"
+    }
+    i = i + 1
+  }
+  return null
+}
+
+# The sqlcmd script: row counts on, XACT_ABORT so any error rolls everything back, and the text inside
+# one transaction that ends in COMMIT or ROLLBACK (tx false: no transaction at all).
+fn ms_write_script(text, commit, tx) {
+  s = ms_trim_semicolons(text)
+  if !tx { return join(["SET NOCOUNT OFF;", "SET XACT_ABORT ON;", s], "\n") + "\n" }
+  last = "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;"
+  if commit { last = "IF @@TRANCOUNT > 0 COMMIT TRANSACTION;" }
+  return join(["SET NOCOUNT OFF;", "SET XACT_ABORT ON;", "BEGIN TRANSACTION;", s, last], "\n") + "\n"
+}
+
+# "(3 rows affected)" / "(1 row affected)" -> 3 / 1; anything else -> null.
+fn ms_rowcount_line(line) {
+  t = trim(str(line))
+  if !starts_with(t, "(") || !ends_with(t, " affected)") { return null }
+  sp = index_of(t, " ")
+  if sp < 2 { return null }
+  try { return int(slice(t, 1, sp)) } catch e { return null }
+}
+
+# sqlcmd output of a write script -> {sets, affected}. Row-count lines are taken out of the output;
+# a count right after a result set belongs to that set (a SELECT, or a DML statement's OUTPUT rows,
+# counted when the text uses OUTPUT), any other count belongs to an INSERT / UPDATE / DELETE / MERGE.
+fn ms_write_parse(out, uses_output) {
+  lines = split(replace(str(out), "\r\n", "\n"), "\n")
+  n = len(lines)
+  clean = []
+  affected = null
+  open = false
+  i = 0
+  while i < n {
+    l = lines[i]
+    k = ms_rowcount_line(l)
+    if k != null {
+      if !open || uses_output {
+        if affected == null { affected = 0 }
+        affected = affected + k
+      }
+      open = false
+    } else {
+      if i + 1 < n && ms_is_dash(lines[i + 1], MS_SEP) && ms_count(lines[i + 1], MS_SEP) == ms_count(l, MS_SEP) && index_of(lines[i + 1], "-") >= 0 { open = true }
+      push(clean, l)
+    }
+    i = i + 1
+  }
+  return {"sets": ms_parse(join(clean, "\n"), MS_SEP), "affected": affected}
+}
+
+fn ms_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  ms_write_check(text)
+  reason = ms_no_tx_reason(text)
+  if reason != null && !commit { return wsql_skipped(reason) }
+  r = ms_exec(cfg, name, target, ms_write_script(text, commit, reason == null), timeout_s, true, false)
+  uses_output = "output" in sql_words(ms_strip(str(text)))
+  got = ms_write_parse(r["stdout"], uses_output)
+  acc = wsql_acc()
+  acc["affected"] = got["affected"]
+  sets = got["sets"]
+  if len(sets) > 0 {
+    acc["columns"] = sets[len(sets) - 1]["columns"]
+    acc["rows"] = sets[len(sets) - 1]["rows"]
+  }
+  if commit {
+    note = null
+    if reason != null { note = "ran without a transaction (SQL Server cannot run it in one)" }
+    return wsql_done(acc, max_rows, true, false, note)
+  }
+  return wsql_done(acc, max_rows, false, true, WSQL_PREVIEW_NOTE)
+}
+
+# ---- ClickHouse ----------------------------------------------------------------------------------
+
+# Words of a masked statement with their positions and parenthesis depth: [{w, s, e, d}].
+fn wsql_tokens(m) {
+  out = []
+  n = len(m)
+  depth = 0
+  i = 0
+  while i < n {
+    c = m[i]
+    if wsql_is_word_char(c) {
+      j = i
+      while j < n && wsql_is_word_char(m[j]) { j = j + 1 }
+      push(out, {"w": lower(slice(m, i, j)), "s": i, "e": j, "d": depth})
+      i = j
+    } else {
+      if c == "(" { depth = depth + 1 }
+      if c == ")" && depth > 0 { depth = depth - 1 }
+      i = i + 1
+    }
+  }
+  return out
+}
+
+# True when the masked text has a comma outside parentheses.
+fn wsql_top_comma(m) {
+  depth = 0
+  for c in m {
+    if c == "(" { depth = depth + 1 }
+    if c == ")" && depth > 0 { depth = depth - 1 }
+    if c == "," && depth == 0 { return true }
+  }
+  return false
+}
+
+# The table part of a ClickHouse statement between two token indexes, without ON CLUSTER; null when
+# the statement names a partition (a count over the whole table would over-estimate).
+fn ch_est_table(st, toks, a, b) {
+  stop = toks[b]["s"]
+  k = a
+  while k < b {
+    if toks[k]["w"] == "on" && k + 1 < b && toks[k + 1]["w"] == "cluster" && toks[k]["s"] < stop { stop = toks[k]["s"] }
+    k = k + 1
+  }
+  t = trim(slice(st, toks[a]["s"], stop))
+  if t == "" { return null }
+  return t
+}
+
+# SELECT count() for `ALTER TABLE t DELETE WHERE x`, `ALTER TABLE t UPDATE ... WHERE x` and
+# `DELETE FROM t WHERE x`; null for anything else (or when a cheap, honest count is not possible).
+fn ch_estimate_sql(st) {
+  s = ms_trim_semicolons(st)
+  m = wsql_mask(s, "clickhouse")
+  toks = wsql_tokens(m)
+  n = len(toks)
+  if n < 4 { return null }
+  verb = -1
+  tstart = -1
+  if toks[0]["w"] == "alter" && toks[1]["w"] == "table" {
+    tstart = 2
+    k = 3
+    while k < n && verb < 0 {
+      if toks[k]["d"] == 0 && toks[k]["w"] in ["delete", "update"] { verb = k }
+      k = k + 1
+    }
+  } else if toks[0]["w"] == "delete" && toks[1]["w"] == "from" {
+    tstart = 2
+    verb = -2
+  } else {
+    return null
+  }
+  where_at = -1
+  k = tstart + 1
+  while k < n && where_at < 0 {
+    if toks[k]["d"] == 0 && toks[k]["w"] == "where" { where_at = k }
+    k = k + 1
+  }
+  if where_at < 0 { return null }
+  tend = verb
+  if verb == -2 { tend = where_at }
+  if tend < 0 || tend > where_at { return null }
+  k = tstart
+  while k < where_at {
+    if toks[k]["d"] == 0 && toks[k]["w"] == "partition" { return null }
+    k = k + 1
+  }
+  k = where_at + 1
+  while k < n {
+    if toks[k]["d"] == 0 && toks[k]["w"] in ["settings", "update", "delete"] { return null }
+    k = k + 1
+  }
+  cond_at = toks[where_at]["e"]
+  if wsql_top_comma(slice(m, cond_at, len(m))) { return null }
+  table = ch_est_table(s, toks, tstart, tend)
+  cond = trim(slice(s, cond_at, len(s)))
+  if table == null || cond == "" { return null }
+  return "SELECT count() AS n FROM " + table + " WHERE " + cond
+}
+
+# Rows written according to the X-ClickHouse-Summary response header, or null.
+fn ch_written_rows(headers) {
+  if type(headers) != "dict" { return null }
+  for k in keys(headers) {
+    if lower(k) == "x-clickhouse-summary" {
+      try {
+        sm = json_parse(str(headers[k]))
+        if sm["written_rows"] != null { return int(sm["written_rows"]) }
+      } catch e { return null }
+    }
+  }
+  return null
+}
+
+fn ch_write(cfg, name, target, text, commit, max_rows, timeout_s) {
+  stmts = wsql_split(text, "clickhouse")
+  if len(stmts) == 0 { throw "there is no statement to run" }
+  if !commit {
+    q = null
+    if len(stmts) == 1 { q = ch_estimate_sql(stmts[0]) }
+    if q != null {
+      try {
+        rows = ch_rows(cfg, name, target, q, 1)
+        n = int(rows[0]["n"])
+        return {"columns": [], "rows": [], "total": 0, "affected": n, "committed": false, "previewed": false, "estimate": true,
+          "note": f"estimate: {n} rows match; nothing was changed"}
+      } catch e { q = null }
+    }
+    return wsql_skipped("ClickHouse has no transactions, so a change cannot be previewed and rolled back; nothing was run. Commit to run it")
+  }
+  acc = wsql_acc()
+  mutation = false
+  i = 0
+  for st in stmts {
+    w = wsql_words(st, "clickhouse")
+    try {
+      if ch_problem(st) == null {
+        r = ch_run(cfg, name, target, st, max_rows, timeout_s)
+        wsql_add(acc, false, null, r["columns"], r["rows"])
+      } else {
+        r = ch_write_call(cfg, name, target, st, timeout_s)
+        if len(w) > 0 && w[0] == "insert" {
+          wsql_add(acc, true, ch_written_rows(r["headers"]), null, null)
+        } else {
+          if len(w) > 0 && (w[0] in ["delete", "update"] || (w[0] == "alter" && ("delete" in w || "update" in w))) { mutation = true }
+          wsql_add(acc, false, null, null, null)
+        }
+      }
+    } catch e { throw wsql_stmt_error(e, i, len(stmts), true) }
+    i = i + 1
+  }
+  note = null
+  if mutation { note = "ClickHouse applies DELETE / UPDATE as a mutation (in the background for ALTER TABLE); follow it in system.mutations" }
+  return wsql_done(acc, max_rows, true, false, note)
+}
