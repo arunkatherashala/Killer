@@ -1,0 +1,5 @@
+# Ops area (owner: ops port). Stub until ported.
+
+fn ops_init() {
+    return null
+}

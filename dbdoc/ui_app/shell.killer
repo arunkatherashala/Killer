@@ -1,0 +1,91 @@
+# The page skeleton: header, sidebar, main area, drawer and toasts. Modules fill the slots:
+#   #hdrViews  view tabs (app_mount_views)        #hdrRight  buttons modules add to the header
+#   #targets, #tablesTitle, #tables  sidebar    #main      one .view box per registered view
+#   #drawer (#dTitle, #dAction, #dClose, #dBody)  #toasts   app_toast
+
+fn shell_build() {
+    document.title = "dbdoc"
+    meta = el("meta", {"name": "viewport", "content": "width=device-width, initial-scale=1"})
+    document.head.appendChild(meta)
+    clear_children(document.body)
+    header = el("header", {}, [
+        el("div", {"class": "logo"}, ["db", el("span", {"text": "doc"})]),
+        el("nav", {"class": "tabs", "id": "hdrViews"}),
+        el("div", {"class": "cfg", "id": "cfg"}),
+        el("div", {"class": "hdr-right", "id": "hdrRight"}, [
+            el("div", {"class": "menu", "id": "toolsMenu"}, [
+                el("button", {"id": "btnTools", "text": "Tools", "title": "Saved queries, history, tunnels, discover, doctor and more",
+                              "onclick": fn(e) { e.stopPropagation(); shell_toggle_tools() }}),
+                el("div", {"class": "menu-list", "id": "toolsList"})
+            ])
+        ])
+    ])
+    layout = el("div", {"class": "layout"}, [
+        el("aside", {"id": "aside"}, [
+            el("h3", {"text": "Targets"}),
+            el("div", {"class": "targets", "id": "targets"}),
+            el("h3", {"id": "tablesTitle", "text": "Tables"}),
+            el("div", {"class": "tables", "id": "tables"}, [el("div", {"class": "muted", "style": "padding:0 8px", "text": "Choose a target"})])
+        ]),
+        el("div", {"class": "splitter", "id": "asideSplit", "title": "Drag to resize"}),
+        el("main", {"id": "main"})
+    ])
+    drawer = el("div", {"class": "drawer", "id": "drawer"}, [
+        el("div", {"class": "dh"}, [
+            el("h2", {"id": "dTitle"}),
+            el("button", {"id": "dAction", "style": "display:none"}),
+            el("button", {"id": "dClose", "text": "Close", "onclick": fn(e) { app_drawer_close() }})
+        ]),
+        el("div", {"class": "db", "id": "dBody"})
+    ])
+    append(document.body, [header, layout, drawer, el("div", {"class": "toasts", "id": "toasts"})])
+    document.addEventListener("click", fn(e) { shell_close_tools() })
+    document.addEventListener("keydown", fn(e) {
+        if e.key == "Escape" {
+            shell_close_tools()
+            app_drawer_close()
+        }
+    })
+    shell_splitter()
+}
+
+fn shell_render_tools() {
+    box = by_id("toolsList")
+    clear_children(box)
+    for t in app_tools {
+        f = t["run"]
+        append(box, [el("button", {"text": t["label"], "title": t["title"], "onclick": fn(e) { shell_close_tools(); f() }})])
+    }
+}
+
+fn shell_toggle_tools() { by_id("toolsMenu").classList.toggle("open") }
+fn shell_close_tools() {
+    m = by_id("toolsMenu")
+    if m != null { m.classList.remove("open") }
+}
+
+# Drag the bar between the sidebar and the main area; the width is kept in this browser.
+fn shell_splitter() {
+    aside = by_id("aside")
+    w = local_get("dbdoc.aside", null)
+    if w != null { aside.style.width = str(w) + "px" }
+    drag = {"on": false}
+    by_id("asideSplit").addEventListener("mousedown", fn(e) {
+        drag["on"] = true
+        document.body.classList.add("resizing")
+        e.preventDefault()
+    })
+    document.addEventListener("mousemove", fn(e) {
+        if drag["on"] {
+            nw = max(180, min(600, e.clientX))
+            aside.style.width = str(nw) + "px"
+        }
+    })
+    document.addEventListener("mouseup", fn(e) {
+        if drag["on"] {
+            drag["on"] = false
+            document.body.classList.remove("resizing")
+            local_set("dbdoc.aside", aside.offsetWidth)
+        }
+    })
+}

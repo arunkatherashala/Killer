@@ -1,0 +1,5 @@
+# Wow area (owner: new UI features). Stub until built.
+
+fn wow_init() {
+    return null
+}

@@ -1,0 +1,228 @@
+# dbdoc UI core: the shared contract every UI module builds on. Compiled to JavaScript with
+# `js_compile_file` when `dbdoc ui` starts (see lib\ui.killer), so the whole browser UI is Killer.
+#
+# Rules for modules (Killer functions are global across imports):
+#   - prefix every function and global with the module prefix (q_, mon_, er_, ...)
+#   - put module CSS in a `<prefix>_style()` function that calls add_style(css({...}), "<prefix>")
+#   - colors only through the CSS variables defined in style.killer (themes switch them)
+#   - talk to other modules through app_emit/app_on events and the registries below
+
+APP_TOKEN = "__DBDOC_TOKEN__"
+APP_NL = "\n"
+
+# Shared state. Mutate entries (app_state["x"] = ...); never reassign `app_state` itself.
+app_state = {
+    "targets": [], "tunnels": [], "target": null, "result": null,
+    "max_rows": 500, "view": "query", "overview": null
+}
+
+app_listeners = {}
+app_commands = []
+app_views = []
+app_tools = []
+
+# ---- events --------------------------------------------------------------------------------
+# Known events:
+#   "overview"  data: /api/overview reply          "target"  data: the selected target dict
+#   "result"    data: {"result": r, "sql": sql, "box": results node}
+#   "plan"      data: {"plan": r, "sql": sql, "box": node the plan is drawn in}
+#   "open_sql"  data: {"sql": text, "run": bool, "target": name or null}
+#   "view"      data: view id                      "theme"   data: theme name
+fn app_on(name, f) {
+    if app_listeners[name] == null { app_listeners[name] = [] }
+    push(app_listeners[name], f)
+}
+
+fn app_emit(name, data) {
+    fs = app_listeners[name]
+    if fs == null { return null }
+    for f in fs {
+        try { f(data) } catch (e) { eprintln("event " + name + ": " + str(e)) }
+    }
+    return null
+}
+
+# ---- registries ----------------------------------------------------------------------------
+# A palette command. keys is a display hint like "Ctrl+Enter" (or null).
+fn app_command(id, label, group, f, keys) {
+    for c in app_commands {
+        if c["id"] == id {
+            c["label"] = label
+            c["group"] = group
+            c["run"] = f
+            c["keys"] = keys
+            return c
+        }
+    }
+    c = {"id": id, "label": label, "group": group, "run": f, "keys": keys}
+    push(app_commands, c)
+    return c
+}
+
+# A main view (a tab in the header). build(box) fills the view once; show() runs on every switch.
+fn app_view(id, label, order, build, show) {
+    push(app_views, {"id": id, "label": label, "order": order, "build": build, "show": show, "built": false})
+}
+
+# An entry in the header "Tools" menu (also added to the palette).
+fn app_tool(id, label, title, f) {
+    push(app_tools, {"id": id, "label": label, "title": title, "run": f})
+    app_command("tool." + id, label, "Tools", f, null)
+}
+
+# ---- HTTP ----------------------------------------------------------------------------------
+fn app_qs(params) {
+    parts = []
+    for k in keys(params) {
+        v = params[k]
+        if v != null { push(parts, k + "=" + encodeURIComponent(str(v))) }
+    }
+    return "?" + join(parts, "&")
+}
+
+fn app_api_error(msg) {
+    i = index_of(msg, ": ")
+    if i < 0 { return msg }
+    raw = slice(msg, i + 2, len(msg))
+    d = null
+    try { d = json_parse(raw) } catch (e) { d = null }
+    if type(d) == "dict" && d["error"] != null { return str(d["error"]) }
+    return slice(msg, 0, i)
+}
+
+# Calls the dbdoc API. Throws a readable message (the server's "error" field when there is one).
+async fn app_api(method, path, body) {
+    opts = {"method": method, "headers": {"X-Dbdoc-Token": APP_TOKEN}}
+    if body != null { opts["body"] = body }
+    err = null
+    try {
+        return await fetch_json(path, opts)
+    } catch (e) {
+        err = str(e)
+    }
+    if starts_with(err, "HTTP ") { throw app_api_error(err) }
+    throw "dbdoc ui is not running any more - start it again with: dbdoc ui"
+}
+
+# ---- small DOM helpers ---------------------------------------------------------------------
+fn app_status(kind, text) {
+    s = by_id("status")
+    if s == null { return app_toast(kind, text) }
+    clear_children(s)
+    if text != null && text != "" { append(s, [el("div", {"class": "msg " + kind, "text": text})]) }
+}
+
+fn app_busy(btn, on, label) {
+    if btn == null { return null }
+    if on {
+        if !btn.disabled { btn.dataset.label = btn.textContent }
+        btn.textContent = label
+        btn.disabled = true
+    } else {
+        if btn.dataset.label { btn.textContent = btn.dataset.label }
+        btn.disabled = false
+    }
+}
+
+fn app_toast(kind, text) {
+    box = by_id("toasts")
+    if box == null { return null }
+    t = el("div", {"class": "toast " + kind, "text": text})
+    append(box, [t])
+    set_timeout(fn() { t.remove() }, 4000)
+}
+
+fn app_target(name) {
+    for t in app_state["targets"] { if t["name"] == name { return t } }
+    return null
+}
+
+fn app_tunnel_up(name) {
+    for t in app_state["tunnels"] { if t["name"] == name && t["up"] { return true } }
+    return false
+}
+
+fn app_fmt_num(v) {
+    if v == null { return "" }
+    if type(v) != "number" { return str(v) }
+    a = abs(v)
+    if a >= 1000000000 { return str(round(v / 100000000) / 10) + "G" }
+    if a >= 1000000 { return str(round(v / 100000) / 10) + "M" }
+    if a >= 10000 { return str(round(v / 100) / 10) + "k" }
+    if a == floor(a) { return str(v) }
+    return str(round(v * 100) / 100)
+}
+
+fn app_download(name, text, mime) {
+    blob = new Blob([text], {"type": mime})
+    url = URL.createObjectURL(blob)
+    a = el("a", {"href": url, "download": name})
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    set_timeout(fn() { URL.revokeObjectURL(url) }, 1000)
+}
+
+# ---- drawer (right side panel) -------------------------------------------------------------
+# opts: {"wide": bool, "action": label or null, "on_action": fn or null}. Returns the body node.
+fn app_drawer(title, opts) {
+    if opts == null { opts = {} }
+    d = by_id("drawer")
+    set_text(by_id("dTitle"), title)
+    b = by_id("dBody")
+    clear_children(b)
+    act = by_id("dAction")
+    if opts["action"] != null {
+        act.textContent = opts["action"]
+        act.style.display = ""
+        f = opts["on_action"]
+        act.onclick = fn(e) { f() }
+    } else {
+        act.style.display = "none"
+        act.onclick = null
+    }
+    if opts["wide"] { d.classList.add("wide") } else { d.classList.remove("wide") }
+    d.classList.add("open")
+    return b
+}
+
+fn app_drawer_close() { by_id("drawer").classList.remove("open") }
+
+# ---- views ---------------------------------------------------------------------------------
+fn app_show_view(id) {
+    found = null
+    for v in app_views { if v["id"] == id { found = v } }
+    if found == null { return null }
+    for v in app_views {
+        box = by_id("view_" + v["id"])
+        btn = by_id("tab_" + v["id"])
+        on = v["id"] == id
+        if box != null { if on { box.classList.add("on") } else { box.classList.remove("on") } }
+        if btn != null { if on { btn.classList.add("on") } else { btn.classList.remove("on") } }
+    }
+    if !found["built"] {
+        found["built"] = true
+        b = found["build"]
+        b(by_id("view_" + id))
+    }
+    app_state["view"] = id
+    localStorage.setItem("dbdoc.view", id)
+    s = found["show"]
+    if s != null { s() }
+    app_emit("view", id)
+}
+
+# Creates the header tabs and view boxes from the registry. main.killer calls it once, after
+# every module registered itself.
+fn app_mount_views() {
+    global app_views
+    app_views = sorted(app_views, fn(v) { return v["order"] })
+    nav = by_id("hdrViews")
+    main = by_id("main")
+    for v in app_views {
+        id = v["id"]
+        append(nav, [el("button", {"id": "tab_" + id, "text": v["label"], "onclick": fn(e) { app_show_view(id) }})])
+        append(main, [el("div", {"class": "view", "id": "view_" + id})])
+        app_command("view." + id, "Go to " + v["label"], "Views", fn() { app_show_view(id) }, null)
+    }
+}

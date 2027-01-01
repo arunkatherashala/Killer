@@ -542,7 +542,11 @@ fn ui_handler(req) {
     if req["query"]["t"] != UI["token"] {
       return ui_html(403, "<!doctype html><meta charset=utf-8><title>dbdoc</title><p style='font-family:sans-serif'>This dbdoc session needs its link: open the address printed by <code>dbdoc ui</code>.</p>")
     }
-    return ui_html(200, replace(UI_PAGE, "__DBDOC_TOKEN__", UI["token"]))
+    page = UI["page"]
+    if env_get("DBDOC_UI_DEV") == "1" {
+      try { page = ui_build_page() } catch e { return ui_html(500, "<!doctype html><meta charset=utf-8><title>dbdoc</title><pre>" + replace(replace(str(e), "&", "&amp;"), "<", "&lt;") + "</pre>") }
+    }
+    return ui_html(200, replace(page, "__DBDOC_TOKEN__", UI["token"]))
   }
   if !starts_with(path, "/api/") { return ui_json(404, {"error": "not found"}) }
   if req["headers"]["x-dbdoc-token"] != UI["token"] {
@@ -579,9 +583,26 @@ fn ui_open_browser(url) {
   return true
 }
 
+# The browser UI is written in Killer (ui_app\*.killer) and compiled to one JavaScript file here.
+# DBDOC_UI_ENTRY points at another entry file; DBDOC_UI_DEV=1 recompiles on every page load.
+fn ui_entry() {
+  e = env_get("DBDOC_UI_ENTRY")
+  if !blank(e) { return e }
+  root = env_get("DBDOC_ROOT")
+  if blank(root) { root = "." }
+  return root + "/ui_app/main.killer"
+}
+
+fn ui_build_page() {
+  entry = ui_entry()
+  if !file_exists(entry) { throw f"the dbdoc UI sources are missing: {entry}" }
+  return js_html_page(js_compile_file(entry), "dbdoc")
+}
+
 fn run_ui(flag_config, port, open_browser, max_rows, timeout_s) {
   # Fail early on a missing config instead of serving a page that cannot do anything.
   loaded = load_config(flag_config)
+  UI["page"] = ui_build_page()
   if port == 0 { port = free_port() }
   UI["config"] = flag_config
   UI["port"] = port

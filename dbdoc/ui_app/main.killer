@@ -1,0 +1,38 @@
+# Entry point of the dbdoc browser UI. `dbdoc ui` compiles this file (and everything it imports)
+# to one JavaScript file with js_compile_file and serves it inline. No hand-written JS/CSS/HTML.
+#
+# Each area is owned by one index file:
+#   query_all.killer  base style, sidebar, query editor, results, write mode, inspector, query tools
+#   ops_all.killer    monitor, activity, logs, schema diff, tunnels, discover, doctor
+#   wow_all.killer    themes, command palette, home dashboard, ER diagram, charts, visual plans
+
+import "core.killer"
+import "style.killer"
+import "shell.killer"
+import "query_all.killer"
+import "ops_all.killer"
+import "wow_all.killer"
+
+fn main_start() {
+    style_base()
+    shell_build()
+    qa_init()
+    ops_init()
+    wow_init()
+    app_mount_views()
+    shell_render_tools()
+    first = localStorage.getItem("dbdoc.view")
+    if first == null || app_target_view(first) == null {
+        first = "query"
+        if app_target_view("home") != null { first = "home" }
+    }
+    app_show_view(first)
+    qa_start()
+}
+
+fn app_target_view(id) {
+    for v in app_views { if v["id"] == id { return v } }
+    return null
+}
+
+main_start()

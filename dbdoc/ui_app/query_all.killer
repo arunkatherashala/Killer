@@ -1,0 +1,10 @@
+# Query area (owner: query port). Stub until ported.
+
+fn qa_init() {
+    app_view("query", "Query", 20, fn(box) { append(box, [el("div", {"class": "empty", "text": "Query view (porting)"})]) }, null)
+}
+
+# Runs after the first view is shown: load /api/overview, restore the last target.
+fn qa_start() {
+    return null
+}

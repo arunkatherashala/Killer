@@ -1,3 +1,5 @@
 #!/bin/sh
 # dbdoc launcher: runs dbdoc.killer with the Killer runtime (set KILLER to a killer binary, or put killer on PATH).
+DBDOC_ROOT="$(dirname "$0")"
+export DBDOC_ROOT
 exec "${KILLER:-killer}" run "$(dirname "$0")/dbdoc.killer" "$@"

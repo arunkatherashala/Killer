@@ -18,6 +18,7 @@ fn req(method, path, headers, query = {}, body = "") {
 fn setup() {
   UI["token"] = "tok123"
   UI["port"] = 4321
+  if UI["page"] == null { UI["page"] = js_html_page(js_compile_file("../ui_app/main.killer"), "dbdoc") }
 }
 
 fn good_headers() {
@@ -81,8 +82,10 @@ test "api checks token, body and endpoint" {
   assert_eq(ui_handler(req("GET", "/other", good_headers()))["status"], 404)
 }
 
-test "page JS survives the Killer source pass" {
-  assert(!contains(UI_PAGE, "__lambda_"))
-  assert(contains(UI_PAGE, "=>"))
-  assert(contains(UI_PAGE, "__DBDOC_TOKEN__"))
+test "the Killer UI compiles to one page with the token placeholder" {
+  setup()
+  page = UI["page"]
+  assert(starts_with(page, "<!doctype html>"))
+  assert(contains(page, "__DBDOC_TOKEN__"))
+  assert(contains(page, "app_mount_views"))
 }
