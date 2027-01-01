@@ -52,6 +52,8 @@ fn target_summary(cfg) {
       if !blank(t["endpoint"]) { where = t["endpoint"] }
     } else if wh_is(t["type"]) && !ep["tunnel"] {
       where = wh_where(t)
+    } else if kind == "lake" || kind == "odbc" {
+      where = d2_where(t)
     } else if kind == "file" {
       where = t["path"]
       if blank(where) && t["type"] == "kore" { where = str(len(t["tables"])) + " KORE tables" }

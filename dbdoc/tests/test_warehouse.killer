@@ -1,1 +1,396 @@
-import "../lib/dbdoc_test_imports_placeholder.killer"
+# Warehouse drivers (Trino / Presto, Snowflake, BigQuery, Databricks SQL): parsing, type mapping,
+# the read-only guard, config checks, plans, and live runs against the canned mock servers in
+# tests/mocks (real services are not reachable from the tests).
+
+import "../lib/inspect.killer"
+import "../lib/doctor.killer"
+import "mocks/serve_mock.killer"
+
+fn wht_srv(port) { return mk_serve("all", port) }
+
+# Starts the combined mock server -> {port, task, base}.
+fn wht_start() {
+  port = free_port()
+  h = async_spawn(wht_srv, port)
+  ok = false
+  for i in range(100) {
+    if !ok {
+      if port_open("127.0.0.1", port) { ok = true } else { sleep_ms(50) }
+    }
+  }
+  assert_eq(ok, true)
+  return {"port": port, "task": h, "base": "http://127.0.0.1:" + str(port)}
+}
+
+fn wht_state(m) {
+  r = http_request({"url": m["base"] + "/state", "timeout": 10, "allow_private": true, "allow_http": true, "retries": 0})
+  return json_parse(r["body"])
+}
+
+fn wht_stop(m) {
+  try { http_request({"url": m["base"] + "/stop", "timeout": 10, "allow_private": true, "allow_http": true, "retries": 0}) } catch e { }
+  async_await(m["task"])
+}
+
+fn wht_err(f) {
+  try { f() } catch e { return str(e) }
+  return null
+}
+
+fn wht_targets(m) {
+  env_set("WHT_TOKEN", "example-token-not-real")
+  env_set("WHT_BAD", "bad-token")
+  return {
+    "tr": {"type": "trino", "host": "127.0.0.1", "port": m["port"], "user": "analyst", "catalog": "hive", "schema": "sales", "tls": {"mode": "disable"}},
+    "tr_all": {"type": "trino", "host": "127.0.0.1", "port": m["port"], "user": "analyst", "tls": {"mode": "disable"}, "flavor": "presto"},
+    "sf": {"type": "snowflake", "account": "xy12345.us-east-1", "endpoint": m["base"], "warehouse": "ANALYTICS_WH", "role": "ANALYST_RO", "database": "ANALYTICS", "schema": "SALES", "auth": {"type": "env", "var": "WHT_TOKEN"}},
+    "sf_bad": {"type": "snowflake", "endpoint": m["base"], "database": "ANALYTICS", "auth": {"type": "env", "var": "WHT_BAD"}},
+    "bq": {"type": "bigquery", "project": "example-analytics", "dataset": "sales", "location": "US", "endpoint": m["base"], "maximum_bytes_billed": 10000000000, "auth": {"type": "env", "var": "WHT_TOKEN"}},
+    "dbx": {"type": "databricks", "host": "workspace.example.test", "endpoint": m["base"], "warehouse_id": "abcdef1234567890", "catalog": "main", "schema": "sales", "auth": {"type": "env", "var": "WHT_TOKEN"}},
+    "dbx_links": {"type": "databricks", "endpoint": m["base"], "warehouse_id": "abcdef1234567890", "catalog": "main", "disposition": "EXTERNAL_LINKS", "auth": {"type": "env", "var": "WHT_TOKEN"}}
+  }
+}
+
+# ---- unit tests ----------------------------------------------------------------------------------
+
+test "warehouse value casts: dates, timestamps, big numbers, json" {
+  assert_eq(wh_cast("date_days", "19783"), "2024-03-01")
+  assert_eq(wh_cast("date_days", "-1"), "1969-12-31")
+  assert_eq(wh_cast("epoch_s", "1709287200.123000000"), "2024-03-01 10:00:00.123")
+  assert_eq(wh_cast("epoch_tz", "1709287200.000000000 1500"), "2024-03-01 11:00:00.000 +01:00")
+  assert_eq(wh_cast("epoch_tz", "1709287200.000000000 1380"), "2024-03-01 09:00:00.000 -01:00")
+  assert_eq(wh_cast("epoch_us", "1709287200123456"), "2024-03-01 10:00:00.123456 UTC")
+  assert_eq(wh_cast("int", "42"), 42)
+  assert_eq(wh_cast("int", "12345678901234567890"), "12345678901234567890")
+  assert_eq(wh_cast("decimal", "12.50"), 12.5)
+  assert_eq(wh_cast("decimal", "123456789012345678.25"), "123456789012345678.25")
+  assert_eq(wh_cast("float", "0.25"), 0.25)
+  assert_eq(wh_cast("bool", "true"), true)
+  assert_eq(wh_cast("bool", "false"), false)
+  assert_eq(wh_cast("json", "{\"a\": [1]}")["a"][0], 1)
+  assert_eq(wh_cast("int", null), null)
+  assert_eq(wh_cast(null, "x"), "x")
+  assert_eq(wh_fmt_bytes(1610612736), "1.5 GB")
+  assert_eq(wh_urlenc("a b/ü"), "a%20b%2F%C3%BC")
+}
+
+test "warehouse type mapping per driver" {
+  assert_eq(tr_cast_kind("decimal(10,2)"), "decimal")
+  assert_eq(tr_cast_kind("bigint"), "int")
+  assert_eq(tr_cast_kind("varchar(20)"), null)
+  assert_eq(sf_cast_kind({"type": "fixed", "scale": 0}), "int")
+  assert_eq(sf_cast_kind({"type": "fixed", "scale": 2}), "decimal")
+  assert_eq(sf_cast_kind({"type": "timestamp_tz"}), "epoch_tz")
+  assert_eq(sf_cast_kind({"type": "variant"}), "json")
+  assert_eq(sf_type_text({"type": "fixed", "precision": 10, "scale": 2}), "NUMBER(10,2)")
+  assert_eq(dbx_cast_kind({"type_name": "LONG"}), "int")
+  assert_eq(dbx_cast_kind({"type_name": "STRUCT"}), "json")
+  f = {"name": "addr", "type": "RECORD", "mode": "REPEATED", "fields": [{"name": "city", "type": "STRING"}, {"name": "zip", "type": "INTEGER"}]}
+  assert_eq(bq_type_text(f), "ARRAY<STRUCT<city STRING, zip INTEGER>>")
+  v = bq_value(f, {"v": [{"v": {"f": [{"v": "Springfield"}, {"v": "10001"}]}}]})
+  assert_eq(v[0]["city"], "Springfield")
+  assert_eq(v[0]["zip"], 10001)
+  assert_eq(bq_value({"name": "t", "type": "TIMESTAMP"}, {"v": "1709287200123456"}), "2024-03-01 10:00:00.123456 UTC")
+  r = wh_rows_result(["a", "a", ""], ["INT", "INT", "TEXT"], ["int", null, null], [["1", "2", "x"], ["3", "4", "y"]], 1, 2)
+  assert_eq(r["columns"], ["a", "a_2", "col"])
+  assert_eq(len(r["rows"]), 1)
+  assert_eq(r["rows"][0]["a"], 1)
+  assert_eq(r["rows"][0]["a_2"], "2")
+  assert_eq(r["total"], 2)
+}
+
+test "warehouse read-only guard" {
+  tr = {"type": "trino"}
+  sf = {"type": "snowflake"}
+  bq = {"type": "bigquery"}
+  dbx = {"type": "databricks"}
+  assert_eq(guard_problem(tr, "select * from hive.sales.orders"), null)
+  assert_eq(guard_problem(tr, "show catalogs"), null)
+  assert_eq(guard_problem(tr, "insert into t values (1)") != null, true)
+  assert_eq(guard_problem(tr, "select * from table(system.query(query => 'delete from x'))") != null, true)
+  assert_eq(guard_problem(sf, "select system$typeof(1)"), null)
+  assert_eq(guard_problem(sf, "select system$cancel_all_queries(1)") != null, true)
+  assert_eq(guard_problem(sf, "select 'system$cancel_all_queries' as s"), null)
+  assert_eq(guard_problem(bq, "select * from `example-analytics.sales.orders`"), null)
+  assert_eq(guard_problem(bq, "select * from external_query('conn', 'select 1')") != null, true)
+  assert_eq(guard_problem(bq, "merge t using s on true when matched then delete") != null, true)
+  assert_eq(guard_problem(dbx, "select * from main.sales.orders"), null)
+  assert_eq(guard_problem(dbx, "select * from parquet.`s3://bucket/path`") != null, true)
+  assert_eq(guard_problem(dbx, "select * from read_files('/Volumes/x')") != null, true)
+  assert_eq(guard_problem(dbx, "select 1; drop table t") != null, true)
+  assert_eq(quote_ident(bq, "a`b"), "`a``b`")
+  assert_eq(wh_open_query(dbx, "main.sales", "orders"), "select * from `main`.`sales`.`orders` limit 100")
+  assert_eq(wh_open_query(sf, "SALES", "ORDERS"), "select * from \"SALES\".\"ORDERS\" limit 100")
+}
+
+test "warehouse config validation" {
+  good = {"targets": {
+    "tr": {"type": "trino", "host": "trino.example.test", "user": "analyst", "catalog": "hive", "tls": {"mode": "require"}, "auth": {"type": "env", "var": "TRINO_PASSWORD"}},
+    "sf": {"type": "snowflake", "account": "xy12345.us-east-1", "warehouse": "ANALYTICS_WH", "auth": {"type": "env", "var": "SNOWFLAKE_TOKEN"}},
+    "bq": {"type": "bigquery", "project": "example-analytics", "dataset": "sales", "maximum_bytes_billed": 10000000000},
+    "dbx": {"type": "databricks", "host": "workspace.example.test", "warehouse_id": "abcdef1234567890", "auth": {"type": "env", "var": "DATABRICKS_TOKEN"}}
+  }}
+  assert_eq(validate_config(good), [])
+  bad = {"targets": {
+    "tr": {"type": "trino", "host": "trino.example.test", "schema": "sales", "flavor": "hive"},
+    "sf": {"type": "snowflake", "auth": {"type": "env", "var": "X", "token_type": "keypair"}, "access": "write"},
+    "bq": {"type": "bigquery", "maximum_bytes_billed": -5, "auth": {"type": "none"}},
+    "dbx": {"type": "databricks", "host": "https://workspace.example.test/", "disposition": "ARROW", "auth": {"type": "env"}}
+  }}
+  p = join(validate_config(bad), "\n")
+  for want in ["targets.tr.flavor must be trino or presto", "targets.tr.schema needs \"catalog\"", "targets.tr.user is required",
+               "targets.sf needs \"account\"", "key-pair JWT sign-in is not supported yet", "targets.sf.access write is not supported",
+               "targets.bq needs \"project\"", "targets.bq.maximum_bytes_billed must be a positive number", "targets.bq.auth.type must be one of gcloud, env, secret",
+               "targets.dbx.host is the workspace host name only", "targets.dbx needs \"warehouse_id\"", "targets.dbx.disposition must be INLINE or EXTERNAL_LINKS", "targets.dbx.auth.var is required"] {
+    if index_of(p, want) < 0 { assert_eq(p, want) }
+  }
+}
+
+test "warehouse plans map to the visual plan shape" {
+  t = tr_plan_tree(MK_TR_PLAN)
+  assert_eq(t["Node Type"], "Output")
+  assert_eq(t["Plans"][0]["Node Type"], "Aggregate")
+  scan = t["Plans"][0]["Plans"][0]
+  assert_eq(scan["Relation Name"], "hive:sales:orders")
+  assert_eq(scan["Plan Rows"], 2500)
+  assert_eq(t["Total Cost"], 96 + 2500 + 60000)
+  two = tr_plan_tree({"1": MK_TR_PLAN["0"], "0": MK_TR_PLAN["0"]["children"][0]})
+  assert_eq(two["Node Type"], "Fragments")
+  assert_eq(len(two["Plans"]), 2)
+  s = sf_plan_tree(MK_SF_PLAN)
+  assert_eq(s["Node Type"], "Result")
+  assert_eq(s["Plans"][0]["Plans"][0]["Relation Name"], "ANALYTICS.SALES.ORDERS")
+  assert_eq(s["Plans"][0]["Plans"][0]["Partitions"], "12 of 48")
+  assert_eq(s["_id"], null)
+  assert_eq(sf_plan_tree({"x": 1}), null)
+}
+
+test "warehouse doctor checks never print tokens" {
+  env_set("WHT_DOC_TOKEN", "example-secret-value")
+  cfg = {"targets": {
+    "sf": {"type": "snowflake", "account": "xy12345.us-east-1", "auth": {"type": "env", "var": "WHT_DOC_TOKEN"}},
+    "dbx": {"type": "databricks", "host": "workspace.example.test", "warehouse_id": "w", "auth": {"type": "env", "var": "WHT_DOC_MISSING"}},
+    "bq": {"type": "bigquery", "project": "example-analytics", "auth": {"type": "env", "var": "WHT_DOC_TOKEN"}}
+  }}
+  out = wh_doctor_checks(cfg)
+  text = json_stringify(out)
+  assert_eq(index_of(text, "example-secret-value"), -1)
+  kinds = {}
+  for c in out { kinds[c["text"]] = c["kind"] }
+  assert_eq(kinds["sf: Snowflake token found in WHT_DOC_TOKEN"], "ok")
+  assert_eq(kinds["dbx: environment variable WHT_DOC_MISSING is not set"], "fail")
+  assert_eq(index_of(text, "no maximum_bytes_billed") >= 0, true)
+}
+
+# ---- live runs against the mock servers ----------------------------------------------------------
+
+test "trino: query with nextUri paging, early cancel, tables, columns, explain, errors" {
+  m = wht_start()
+  ts = wht_targets(m)
+  cfg = {"targets": ts}
+  err = null
+  try {
+    r = run_query(cfg, "tr", ts["tr"], "select * from orders", 1500, 60)
+    assert_eq(r["columns"], ["order_id", "amount", "region", "shipped", "created_at"])
+    assert_eq(len(r["rows"]), 1500)
+    assert_eq(r["rows"][0]["order_id"], 1)
+    assert_eq(r["rows"][0]["amount"], 3.11)
+    assert_eq(r["rows"][2]["shipped"], true)
+    assert_eq(r["types"][1], "decimal(10,2)")
+    assert_eq(index_of(r["note"], "cancelled on the cluster") >= 0, true)
+    small = run_query(cfg, "tr", ts["tr"], "select * from orders", 5000, 60)
+    assert_eq(len(small["rows"]), 2500)
+    assert_eq(small["total"], 2500)
+    assert_eq(index_of(driver_ping(cfg, "tr", ts["tr"]), "login OK as analyst on hive.sales (Trino 435") >= 0, true)
+    tabs = driver_tables(cfg, "tr", ts["tr"])
+    assert_eq(len(tabs), 3)
+    assert_eq(tabs[2]["query"], "select * from \"sales\".\"orders\" limit 100")
+    all = driver_tables(cfg, "tr_all", ts["tr_all"])
+    assert_eq(all[0]["query"], "select * from \"hive\".\"sales\".\"orders\" limit 100")
+    cols = driver_columns(cfg, "tr", ts["tr"], "sales", "orders")
+    assert_eq(cols[1]["type"], "decimal(10,2)")
+    plan = explain_query(cfg, "tr", ts["tr"], "select region, sum(amount) from orders group by 1", false)
+    assert_eq(plan["kind"], "postgres")
+    assert_eq(plan["plan"]["Plans"][0]["Plans"][0]["Relation Name"], "hive:sales:orders")
+    an = explain_query(cfg, "tr", ts["tr"], "select region from orders", true)
+    assert_eq(an["kind"], "text")
+    assert_eq(index_of(an["text"], "Input: 2500 rows") >= 0, true)
+    e = wht_err(fn() { run_query(cfg, "tr", ts["tr"], "select * from no_such_table", 10, 60) })
+    assert_eq(e, "Trino: TABLE_NOT_FOUND: line 1:15: Table 'hive.sales.no_such_table' does not exist")
+    e2 = wht_err(fn() { run_query(cfg, "tr", ts["tr"], "delete from orders", 10, 60) })
+    assert_eq(starts_with(e2, "refused:"), true)
+    started = time_ms()
+    e3 = wht_err(fn() { run_query(cfg, "tr", ts["tr"], "select * from slow_table", 10, 2) })
+    assert_eq(index_of(e3, "did not finish within 2s and was cancelled") >= 0, true)
+    assert_eq(time_ms() - started < 8000, true)
+    st = wht_state(m)["trino"]
+    assert_eq(len(st["cancels"]) >= 2, true)
+    assert_eq(st["headers"]["x-trino-user"], "analyst")
+    assert_eq(st["headers"]["x-trino-source"], "dbdoc")
+    env_set("WHT_TR_PW", "wrong-password")
+    bad = {"type": "trino", "host": "127.0.0.1", "port": m["port"], "user": "analyst", "tls": {"mode": "disable"}, "auth": {"type": "env", "var": "WHT_TR_PW"}}
+    e4 = wht_err(fn() { run_query(cfg, "bad", bad, "select 1", 10, 30) })
+    assert_eq(index_of(e4, "401") >= 0, true)
+    presto = run_query(cfg, "tr_all", ts["tr_all"], "select 1", 10, 30)
+    assert_eq(presto["rows"][0]["_col0"], 1)
+    assert_eq(wht_state(m)["trino"]["headers"]["x-presto-user"], "analyst")
+  } catch e { err = e }
+  wht_stop(m)
+  if err != null { throw err }
+}
+
+test "snowflake: async statement, partitions, types, tables, explain, errors, cancel" {
+  m = wht_start()
+  ts = wht_targets(m)
+  cfg = {"targets": ts}
+  err = null
+  try {
+    r = run_query(cfg, "sf", ts["sf"], "select * from orders", 100, 60)
+    assert_eq(len(r["rows"]), 7)
+    assert_eq(r["total"], 7)
+    row = r["rows"][0]
+    assert_eq(row["ID"], 1)
+    assert_eq(row["AMOUNT"], 2.5)
+    assert_eq(row["RATE"], 0.25)
+    assert_eq(row["SHIPPED"], false)
+    assert_eq(row["ORDER_DATE"], "2024-03-02")
+    assert_eq(row["CREATED"], "2024-03-01 10:00:00.123")
+    assert_eq(row["CREATED_TZ"], "2024-03-01 11:00:00.000 +01:00")
+    assert_eq(row["ATTRS"]["k"], 1)
+    assert_eq(r["types"][1], "NUMBER(10,2)")
+    assert_eq(index_of(r["note"], "3 result partitions") >= 0, true)
+    few = run_query(cfg, "sf", ts["sf"], "select * from orders", 2, 60)
+    assert_eq(len(few["rows"]), 2)
+    assert_eq(few["total"], 7)
+    st = wht_state(m)["snowflake"]
+    b = st["bodies"][0]
+    assert_eq(b["parameters"]["query_tag"], "dbdoc")
+    assert_eq(b["warehouse"], "ANALYTICS_WH")
+    assert_eq(b["role"], "ANALYST_RO")
+    assert_eq(st["headers"]["x-snowflake-authorization-token-type"], "PROGRAMMATIC_ACCESS_TOKEN")
+    assert_eq(index_of(driver_ping(cfg, "sf", ts["sf"]), "login OK as ANALYST (role ANALYST_RO") >= 0, true)
+    tabs = driver_tables(cfg, "sf", ts["sf"])
+    assert_eq(tabs[1]["name"], "ORDERS")
+    assert_eq(tabs[1]["query"], "select * from \"SALES\".\"ORDERS\" limit 100")
+    cols = driver_columns(cfg, "sf", ts["sf"], "SALES", "ORDERS")
+    assert_eq(cols[0]["name"], "ID")
+    plan = explain_query(cfg, "sf", ts["sf"], "select region, sum(amount) from orders group by 1", false)
+    assert_eq(plan["kind"], "postgres")
+    assert_eq(plan["plan"]["Plans"][0]["Node Type"], "Aggregate")
+    e = wht_err(fn() { run_query(cfg, "sf", ts["sf"], "select * from no_such_table", 10, 60) })
+    assert_eq(starts_with(e, "Snowflake: SQL compilation error: Object 'ANALYTICS.SALES.NO_SUCH_TABLE' does not exist"), true)
+    assert_eq(index_of(e, "(002003)") >= 0, true)
+    e2 = wht_err(fn() { run_query(cfg, "sf_bad", ts["sf_bad"], "select 1", 10, 60) })
+    assert_eq(index_of(e2, "Invalid OAuth access token") >= 0, true)
+    e3 = wht_err(fn() { run_query(cfg, "sf", ts["sf"], "select * from slow_table", 10, 2) })
+    assert_eq(index_of(e3, "did not finish within 2s and was cancelled") >= 0, true)
+    assert_eq(len(wht_state(m)["snowflake"]["cancels"]), 1)
+  } catch e { err = e }
+  wht_stop(m)
+  if err != null { throw err }
+}
+
+test "bigquery: dry run, byte cap, polling, paging, nested values, errors, cancel" {
+  m = wht_start()
+  ts = wht_targets(m)
+  cfg = {"targets": ts}
+  err = null
+  try {
+    est = wh_estimate(cfg, "bq", ts["bq"], "select * from orders")
+    assert_eq(est["bytes"], 1610612736)
+    assert_eq(est["text"], "BigQuery dry run: this query will scan 1.5 GB")
+    huge = wh_estimate(cfg, "bq", ts["bq"], "select * from huge_table")
+    assert_eq(huge["over_cap"], true)
+    r = run_query(cfg, "bq", ts["bq"], "select * from orders", 100, 60)
+    assert_eq(len(r["rows"]), 25)
+    assert_eq(r["total"], 25)
+    row = r["rows"][1]
+    assert_eq(row["order_id"], 2)
+    assert_eq(row["amount"], 8.25)
+    assert_eq(row["shipped"], true)
+    assert_eq(row["created_at"], "2024-03-01 10:00:00.123456 UTC")
+    assert_eq(row["tags"], ["a", "b2"])
+    assert_eq(row["address"]["zip"], 10002)
+    assert_eq(r["types"][6], "STRUCT<city STRING, zip INTEGER>")
+    assert_eq(index_of(r["note"], "dry run: this query will scan 1.5 GB") >= 0, true)
+    bodies = wht_state(m)["bigquery"]["bodies"]
+    real = bodies[len(bodies) - 1]
+    assert_eq(real["maximumBytesBilled"], "10000000000")
+    assert_eq(real["useLegacySql"], false)
+    assert_eq(real["defaultDataset"]["datasetId"], "sales")
+    assert_eq(real["labels"]["client"], "dbdoc")
+    e = wht_err(fn() { run_query(cfg, "bq", ts["bq"], "select * from huge_table", 10, 60) })
+    assert_eq(index_of(e, "would scan 50 GB, more than this target's maximum_bytes_billed (9.31 GB); nothing was run") >= 0, true)
+    few = run_query(cfg, "bq", ts["bq"], "select * from orders", 3, 60)
+    assert_eq(len(few["rows"]), 3)
+    tabs = driver_tables(cfg, "bq", ts["bq"])
+    assert_eq(tabs[1]["query"], "select * from `sales`.`orders` limit 100")
+    cols = driver_columns(cfg, "bq", ts["bq"], "sales", "orders")
+    assert_eq(cols[2]["type"], "ARRAY<STRING>")
+    assert_eq(index_of(driver_ping(cfg, "bq", ts["bq"]), "login OK as analyst@example.test (project example-analytics, dataset sales, US)") >= 0, true)
+    plan = explain_query(cfg, "bq", ts["bq"], "select * from orders", false)
+    assert_eq(index_of(plan["text"], "will scan 1.5 GB") >= 0, true)
+    an = explain_query(cfg, "bq", ts["bq"], "select * from orders", true)
+    assert_eq(index_of(an["text"], "S00: Input") >= 0, true)
+    e2 = wht_err(fn() { run_query(cfg, "bq", ts["bq"], "selec 1", 10, 60) })
+    assert_eq(index_of(e2, "refused") >= 0 || index_of(e2, "Syntax error") >= 0, true)
+    e3 = wht_err(fn() { run_query(cfg, "bq", ts["bq"], "select * from no_such_table", 10, 60) })
+    assert_eq(e3, "BigQuery: Not found: Table example-analytics:sales.no_such_table was not found in location US")
+    e4 = wht_err(fn() { run_query(cfg, "bq", ts["bq"], "select * from slow_table", 10, 2) })
+    assert_eq(index_of(e4, "did not finish within 2s and was cancelled") >= 0, true)
+    assert_eq(len(wht_state(m)["bigquery"]["cancels"]), 1)
+    e5 = wht_err(fn() { wh_estimate(cfg, "sf", ts["sf"], "select 1") })
+    assert_eq(index_of(e5, "only available for BigQuery") >= 0, true)
+  } catch e { err = e }
+  wht_stop(m)
+  if err != null { throw err }
+}
+
+test "databricks: polling, inline chunks, external links without the token, errors, cancel" {
+  m = wht_start()
+  ts = wht_targets(m)
+  cfg = {"targets": ts}
+  err = null
+  try {
+    r = run_query(cfg, "dbx", ts["dbx"], "select * from orders", 100, 60)
+    assert_eq(len(r["rows"]), 9)
+    assert_eq(r["total"], 9)
+    row = r["rows"][1]
+    assert_eq(row["order_id"], 2)
+    assert_eq(row["amount"], 10.75)
+    assert_eq(row["shipped"], true)
+    assert_eq(row["tags"], ["a", "b"])
+    assert_eq(row["address"]["city"], "Springfield")
+    assert_eq(r["types"][6], "array<string>")
+    assert_eq(index_of(r["note"], "3 result chunks") >= 0, true)
+    b = wht_state(m)["databricks"]["bodies"][0]
+    assert_eq(b["warehouse_id"], "abcdef1234567890")
+    assert_eq(b["catalog"], "main")
+    assert_eq(b["row_limit"], 101)
+    assert_eq(b["on_wait_timeout"], "CONTINUE")
+    few = run_query(cfg, "dbx", ts["dbx"], "select * from orders", 3, 60)
+    assert_eq(len(few["rows"]), 3)
+    links = run_query(cfg, "dbx_links", ts["dbx_links"], "select * from orders", 100, 60)
+    assert_eq(len(links["rows"]), 9)
+    st = wht_state(m)["databricks"]
+    assert_eq(len(st["file_auth"]), 3)
+    for a in st["file_auth"] { assert_eq(a, null) }
+    tabs = driver_tables(cfg, "dbx", ts["dbx"])
+    assert_eq(tabs[1]["query"], "select * from `sales`.`orders` limit 100")
+    cols = driver_columns(cfg, "dbx", ts["dbx"], "sales", "orders")
+    assert_eq(cols[2]["type"], "array<string>")
+    assert_eq(index_of(driver_ping(cfg, "dbx", ts["dbx"]), "login OK as analyst@example.test (warehouse abcdef1234567890, main.sales, Databricks SQL 2024.40)") >= 0, true)
+    plan = explain_query(cfg, "dbx", ts["dbx"], "select * from orders", false)
+    assert_eq(index_of(plan["text"], "Physical Plan") >= 0, true)
+    e = wht_err(fn() { run_query(cfg, "dbx", ts["dbx"], "select * from no_such_table", 10, 60) })
+    assert_eq(starts_with(e, "Databricks: BAD_REQUEST: [TABLE_OR_VIEW_NOT_FOUND]"), true)
+    wrong = {"type": "databricks", "endpoint": m["base"], "warehouse_id": "nope", "auth": {"type": "env", "var": "WHT_TOKEN"}}
+    e2 = wht_err(fn() { run_query(cfg, "w", wrong, "select 1", 10, 60) })
+    assert_eq(e2, "Databricks: RESOURCE_DOES_NOT_EXIST: SQL warehouse nope does not exist.")
+    e3 = wht_err(fn() { run_query(cfg, "dbx", ts["dbx"], "select * from slow_table", 10, 2) })
+    assert_eq(index_of(e3, "did not finish within 2s and was cancelled") >= 0, true)
+    assert_eq(len(wht_state(m)["databricks"]["cancels"]), 1)
+  } catch e { err = e }
+  wht_stop(m)
+  if err != null { throw err }
+}

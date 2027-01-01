@@ -73,7 +73,7 @@ chmod +x "$STAGE/dbdoc"
 [ -f "$STAGE/killer" ] && chmod +x "$STAGE/killer"
 if [ ! -f "$STAGE/killer" ]; then
   if [ -n "${KILLER:-}" ] && [ -f "$KILLER" ]; then
-    cp "$KILLER" "$STAGE/killer" && chmod +x "$STAGE/killer"
+    cp "$KILLER" "$STAGE/killer" && chmod +x "$STAGE/killer" && rm -f "$STAGE/KILLER-RUNTIME.txt"
     echo "bundled the Killer runtime from \$KILLER ($KILLER)"
   elif ! command -v killer >/dev/null 2>&1; then
     echo "warning: no killer runtime found: put it in $TARGET/killer, on PATH, or set KILLER" >&2
@@ -109,10 +109,14 @@ if [ "$NO_PATH" = 0 ]; then
     *)
       files="$(profiles)"
       [ -n "$files" ] || { touch "$HOME/.profile"; files="$HOME/.profile"; }
+      added=""
       for f in $files; do
-        grep -q "$MARK" "$f" || printf '\nexport PATH="%s:$PATH" %s\n' "$BIN" "$MARK" >> "$f"
+        if ! grep -q "$MARK" "$f"; then
+          printf '\nexport PATH="%s:$PATH" %s\n' "$BIN" "$MARK" >> "$f"
+          added="$added $f"
+        fi
       done
-      echo "added $BIN to PATH in: $files (open a new shell to use it)"
+      [ -z "$added" ] || echo "added $BIN to PATH in:$added (open a new shell to use it)"
       ;;
   esac
 fi

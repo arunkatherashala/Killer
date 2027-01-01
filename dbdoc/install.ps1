@@ -72,7 +72,7 @@ foreach ($d in 'lib', 'ui_app', 'examples') {
 if (-not (Test-Path (Join-Path $stage 'killer.exe'))) {
   $k = $null
   if ($env:KILLER -and (Test-Path $env:KILLER)) { $k = $env:KILLER }
-  if ($k) { Copy-Item $k (Join-Path $stage 'killer.exe'); Write-Host "bundled the Killer runtime from `$env:KILLER ($k)" }
+  if ($k) { Copy-Item $k (Join-Path $stage 'killer.exe'); Remove-Item (Join-Path $stage 'KILLER-RUNTIME.txt') -ErrorAction SilentlyContinue; Write-Host "bundled the Killer runtime from `$env:KILLER ($k)" }
   elseif (-not (Get-Command killer -ErrorAction SilentlyContinue)) {
     Write-Warning "no killer.exe found: put it in $target, on PATH, or set KILLER before running dbdoc"
   }

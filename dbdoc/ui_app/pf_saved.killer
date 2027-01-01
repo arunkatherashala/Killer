@@ -1,0 +1,311 @@
+# Saved queries, shared with the team: the "Saved queries" tool has two tabs.
+#   Team  dbdoc.queries.kore next to the config (commit it with the team config), via /api/queries
+#   Mine  this browser (localStorage "dbdoc.snippets", also filled by Ctrl+S) plus the personal
+#         dbdoc.queries.local.kore file next to the config
+# Rows can be opened ({{name}} parameters are asked for), copied or moved between the tabs and
+# deleted. Team queries are also in the command palette ("Team query: <name>").
+
+pf_sv = {"tab": "team", "team": [], "local": [], "team_path": "", "local_path": "", "loaded": false, "error": null, "draw": null}
+
+# ---- data ------------------------------------------------------------------------------------
+async fn pf_sv_load() {
+    try {
+        r = await app_api("GET", "/api/queries", null)
+        pf_sv_take(r)
+        pf_sv["error"] = null
+    } catch (e) {
+        pf_sv["error"] = str(e)
+    }
+    pf_sv["loaded"] = true
+    pf_sv_redraw()
+}
+
+fn pf_sv_take(r) {
+    pf_sv["team"] = type(r["team"]) == "array" ? r["team"] : []
+    pf_sv["local"] = type(r["local"]) == "array" ? r["local"] : []
+    pf_sv["team_path"] = str(r["team_path"])
+    pf_sv["local_path"] = str(r["local_path"])
+    for q in pf_sv["team"] { pf_sv_command(q) }
+}
+
+fn pf_sv_command(q) {
+    app_command("pf.team." + q["id"], "Team query: " + q["name"], "Team queries", fn() { pf_sv_open(pf_sv_row("team", q)) }, null)
+}
+
+fn pf_sv_browser() {
+    v = local_get("dbdoc.snippets", [])
+    return type(v) == "array" ? v : []
+}
+
+# One list shape for every source: {src: team|local|browser, id, name, folder, tags, description,
+# target_type, target, sql, raw}.
+fn pf_sv_row(src, q) {
+    tags = q["tags"]
+    if type(tags) != "array" { tags = [] }
+    return {"src": src, "id": str(q["id"]), "name": str(q["name"]), "folder": q["folder"] == null ? "" : str(q["folder"]),
+        "tags": tags, "description": q["description"] == null ? "" : str(q["description"]),
+        "target_type": q["target_type"], "target": q["target"], "sql": str(q["sql"]), "raw": q}
+}
+
+fn pf_sv_rows(tab) {
+    out = []
+    if tab == "team" {
+        for q in pf_sv["team"] { push(out, pf_sv_row("team", q)) }
+        return out
+    }
+    for q in pf_sv_browser() { push(out, pf_sv_row("browser", q)) }
+    for q in pf_sv["local"] { push(out, pf_sv_row("local", q)) }
+    return out
+}
+
+async fn pf_sv_post(body) {
+    r = await app_api("POST", "/api/queries", body)
+    pf_sv_take(r)
+    return r
+}
+
+fn pf_sv_api_query(x) {
+    return {"name": x["name"], "folder": x["folder"], "tags": x["tags"], "description": x["description"],
+        "target_type": x["target_type"], "target": x["target"], "sql": x["sql"]}
+}
+
+async fn pf_sv_delete(x) {
+    if x["src"] == "browser" {
+        local_set("dbdoc.snippets", filter(pf_sv_browser(), fn(y) { return str(y["id"]) != x["id"] }))
+        return null
+    }
+    await pf_sv_post({"scope": x["src"], "delete": x["id"]})
+}
+
+# Copies a row to the other tab (Team -> this browser, Mine -> Team); move also deletes the original.
+async fn pf_sv_transfer(x, move) {
+    try {
+        if x["src"] == "team" {
+            list = filter(pf_sv_browser(), fn(y) { return y["name"] != x["name"] })
+            t = x["target"] != null ? app_target(x["target"]) : null
+            insert(list, 0, {"id": str(Date.now()), "name": x["name"], "sql": x["sql"], "lang": t == null ? null : t["lang"], "target": x["target"], "at": new Date().toISOString()})
+            local_set("dbdoc.snippets", slice(list, 0, 500))
+        } else {
+            q = pf_sv_api_query(x)
+            if q["target_type"] == null && x["target"] != null {
+                t = app_target(x["target"])
+                if t != null { q["target_type"] = t["type"] }
+            }
+            await pf_sv_post({"scope": "team", "query": q})
+        }
+        if move { await pf_sv_delete(x) }
+        app_toast("ok", (move ? "Moved " : "Copied ") + x["name"] + (x["src"] == "team" ? " to Mine" : " to Team"))
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+    pf_sv_redraw()
+}
+
+# ---- parameters and opening ------------------------------------------------------------------
+fn pf_sv_params(text) {
+    out = []
+    parts = split(str(text), "{{")
+    i = 1
+    while i < len(parts) {
+        seg = parts[i]
+        j = index_of(seg, "}}")
+        if j > 0 {
+            nm = trim(slice(seg, 0, j))
+            ok = nm != ""
+            for ch in split(lower(nm), "") { if !contains("abcdefghijklmnopqrstuvwxyz0123456789_", ch) { ok = false } }
+            if ok {
+                for o in out { if o == nm { ok = false } }
+            }
+            if ok { push(out, nm) }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn pf_sv_is_number(s) {
+    t = trim(s)
+    if t == "" { return false }
+    return str(Number(t)) != "NaN"
+}
+
+# Asks for every {{name}} and fills it in (SQL: numbers bare, text quoted). null = cancelled.
+fn pf_sv_fill(text, lang) {
+    out = str(text)
+    sqlish = lang == null || lang == "sql"
+    for p in pf_sv_params(text) {
+        v = prompt("Value for {{" + p + "}}", "")
+        if v == null { return null }
+        esc = replace(v, "'", "''")
+        lit = v
+        if sqlish { lit = pf_sv_is_number(v) ? trim(v) : "'" + esc + "'" }
+        for ph in ["{{" + p + "}}", "{{ " + p + " }}"] {
+            if sqlish { out = replace(out, "'" + ph + "'", "'" + esc + "'") }
+            out = replace(out, ph, lit)
+        }
+    }
+    return out
+}
+
+# The target to open a query on: its own target, else the current one when the type fits, else the
+# first target of the right type.
+fn pf_sv_pick_target(x) {
+    if x["target"] != null && app_target(x["target"]) != null { return app_target(x["target"]) }
+    cur = app_state["target"]
+    ty = x["target_type"]
+    if ty == null { return cur }
+    if cur != null && cur["type"] == ty { return cur }
+    for t in app_state["targets"] { if t["type"] == ty { return t } }
+    return null
+}
+
+fn pf_sv_open(x) {
+    t = pf_sv_pick_target(x)
+    if t == null {
+        app_toast("warn", x["target_type"] != null ? "No " + x["target_type"] + " target in the config for " + x["name"] : "Choose a target first")
+        return null
+    }
+    sql = pf_sv_fill(x["sql"], t["lang"])
+    if sql == null { return null }
+    app_drawer_close()
+    app_emit("open_sql", {"sql": sql, "run": false, "target": t["name"]})
+}
+
+# ---- drawer ----------------------------------------------------------------------------------
+fn pf_sv_redraw() {
+    d = pf_sv["draw"]
+    if d != null && by_id("pfSaved") != null { d() }
+}
+
+fn pf_sv_match(x, q) {
+    if q == "" { return true }
+    hay = lower(join([x["name"], x["folder"], join(x["tags"], " "), x["description"], str(x["target"]), str(x["target_type"]), x["sql"]], " "))
+    for w in split(q, " ") { if w != "" && !contains(hay, w) { return false } }
+    return true
+}
+
+fn pf_sv_item(x) {
+    meta = []
+    if x["folder"] != "" { push(meta, el("span", {"class": "pf-folder", "text": x["folder"] + "/"})) }
+    push(meta, el("span", {"class": "sn", "text": x["name"]}))
+    if x["target"] != null { push(meta, el("span", {"class": "badge", "text": str(x["target"])})) } else if x["target_type"] != null { push(meta, el("span", {"class": "badge", "text": str(x["target_type"])})) }
+    if x["src"] == "local" { push(meta, el("span", {"class": "pf-src", "text": "local file", "title": pf_sv["local_path"]})) }
+    for tg in x["tags"] { push(meta, el("span", {"class": "pf-tag", "text": "#" + tg})) }
+    ps = pf_sv_params(x["sql"])
+    if len(ps) > 0 { push(meta, el("span", {"class": "pf-src", "text": "params: " + join(ps, ", ")})) }
+    other = x["src"] == "team" ? "Mine" : "Team"
+    btns = el("div", {"class": "pf-btns"}, [
+        el("button", {"text": "Open", "onclick": fn(e) { pf_sv_open(x) }}),
+        el("button", {"text": "Copy to " + other, "onclick": fn(e) { pf_sv_transfer(x, false) }}),
+        el("button", {"text": "Move to " + other, "onclick": fn(e) { pf_sv_transfer(x, true) }}),
+        el("button", {"text": "Delete", "onclick": fn(e) {
+            if window.confirm("Delete the saved query " + x["name"] + (x["src"] == "team" ? " for the whole team?" : "?")) { pf_sv_delete_ui(x) }
+        }})
+    ])
+    kids = [el("div", {"class": "pf-head"}, meta)]
+    if x["description"] != "" { push(kids, el("div", {"class": "muted", "text": x["description"]})) }
+    push(kids, el("div", {"class": "pf-sql", "text": x["sql"]}))
+    push(kids, btns)
+    return el("div", {"class": "pf-q", "data-src": x["src"], "data-name": x["name"]}, kids)
+}
+
+async fn pf_sv_delete_ui(x) {
+    try { await pf_sv_delete(x) } catch (e) { app_toast("err", str(e)) }
+    pf_sv_redraw()
+}
+
+fn pf_sv_tab_btn(id, label) {
+    cls = pf_sv["tab"] == id ? "pf-tab on" : "pf-tab"
+    return el("button", {"class": cls, "id": "pfTab_" + id, "text": label, "onclick": fn(e) {
+        pf_sv["tab"] = id
+        pf_sv_redraw()
+    }})
+}
+
+fn pf_sv_open_drawer() {
+    b = app_drawer("Saved queries", {"wide": true, "action": "Save current query", "on_action": fn() { pf_sv_save_form() }})
+    tabs = el("div", {"class": "pf-tabs"})
+    f = el("input", {"id": "pfFilter", "placeholder": "search name, folder, #tag, description, SQL"})
+    list = el("div", {"id": "pfSaved", "class": "pf-list"})
+    foot = el("div", {"class": "muted pf-foot"})
+    draw = fn() {
+        clear_children(tabs)
+        append(tabs, [pf_sv_tab_btn("team", "Team (" + str(len(pf_sv["team"])) + ")"), pf_sv_tab_btn("mine", "Mine (" + str(len(pf_sv_browser()) + len(pf_sv["local"])) + ")")])
+        q = lower(trim(replace(f.value, "#", "")))
+        rows = pf_sv_rows(pf_sv["tab"])
+        rows = sorted(rows, fn(x) { return lower(x["folder"] + "/" + x["name"]) })
+        kids = []
+        if pf_sv["error"] != null { push(kids, q_msg("err", pf_sv["error"])) }
+        if !pf_sv["loaded"] { push(kids, q_muted("Loading team queries...")) }
+        for x in rows { if pf_sv_match(x, q) { push(kids, pf_sv_item(x)) } }
+        if len(rows) == 0 && pf_sv["loaded"] {
+            push(kids, q_muted(pf_sv["tab"] == "team" ? "No team queries yet. Save one with the button above, or copy one from Mine." : "Nothing saved in this browser yet. Ctrl+S in the editor saves the current query here."))
+        }
+        q_fill(list, kids)
+        set_text(foot, pf_sv["tab"] == "team" ? "Team file: " + pf_sv["team_path"] + " (commit it with the team config)" : "Mine: this browser, plus " + pf_sv["local_path"])
+    }
+    pf_sv["draw"] = draw
+    f.addEventListener("input", fn(e) { draw() })
+    append(b, [tabs, f, list, foot])
+    draw()
+    f.focus()
+    pf_sv_load()
+}
+
+# The "Save current query" form: name, folder, tags, description, target type, Team or Mine.
+fn pf_sv_save_form() {
+    t = app_state["target"]
+    text = ""
+    try { text = trim(q_current_sql()) } catch (e) { text = "" }
+    if t == null || text == "" {
+        app_toast("warn", "Open the query view, choose a target and type a query first")
+        return null
+    }
+    b = app_drawer("Save query", {"action": "Save", "on_action": fn() { pf_sv_save_submit() }})
+    inp = fn(id, label, value, ph) {
+        return el("label", {"class": "pf-field"}, [el("span", {"text": label}), el("input", {"id": id, "value": value, "placeholder": ph})])
+    }
+    scope = el("select", {"id": "pfScope"}, [el("option", {"value": "team", "text": "Team (shared file)"}), el("option", {"value": "mine", "text": "Mine (this browser)"})])
+    ty = el("select", {"id": "pfType"}, [el("option", {"value": t["type"], "text": t["type"] + " (any target of this type)"}), el("option", {"value": "", "text": "no type check"})])
+    append(b, [
+        inp("pfName", "Name", q_tab_title(text, 0), "short name"),
+        inp("pfFolder", "Folder", "", "e.g. sales/daily"),
+        inp("pfTags", "Tags", "", "comma separated"),
+        inp("pfDesc", "Description", "", "what it answers"),
+        el("label", {"class": "pf-field"}, [el("span", {"text": "Target type"}), ty]),
+        el("label", {"class": "pf-field"}, [el("span", {"text": "Save to"}), scope]),
+        el("label", {"class": "pf-field"}, [el("span", {"text": ""}), el("label", {}, [el("input", {"type": "checkbox", "id": "pfPin"}), el("span", {"text": " only for target " + t["name"]})])]),
+        q_muted("Use {{name}} in the query for parameters; they are asked for when it is opened (dbdoc saved run --param name=value on the command line)."),
+        el("pre", {"class": "code pf-sql", "id": "pfText", "text": text})
+    ])
+    by_id("pfName").focus()
+}
+
+async fn pf_sv_save_submit() {
+    t = app_state["target"]
+    name = trim(by_id("pfName").value)
+    if name == "" {
+        app_toast("warn", "Give the query a name")
+        return null
+    }
+    text = by_id("pfText").textContent
+    if by_id("pfScope").value == "mine" {
+        list = filter(pf_sv_browser(), fn(y) { return y["name"] != name })
+        insert(list, 0, {"id": str(Date.now()), "name": name, "sql": text, "lang": t["lang"], "target": t["name"], "at": new Date().toISOString()})
+        local_set("dbdoc.snippets", slice(list, 0, 500))
+        pf_sv["tab"] = "mine"
+    } else {
+        ty = by_id("pfType").value
+        q = {"name": name, "folder": by_id("pfFolder").value, "tags": by_id("pfTags").value, "description": by_id("pfDesc").value,
+            "target_type": ty == "" ? null : ty, "target": by_id("pfPin").checked ? t["name"] : null, "sql": text}
+        try {
+            await pf_sv_post({"scope": "team", "query": q})
+        } catch (e) {
+            app_toast("err", str(e))
+            return null
+        }
+        pf_sv["tab"] = "team"
+    }
+    app_toast("ok", "Saved " + name)
+    pf_sv_open_drawer()
+}

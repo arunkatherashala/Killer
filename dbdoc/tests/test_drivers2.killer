@@ -1,0 +1,254 @@
+import "../lib/drivers.killer"
+import "../lib/inspect.killer"
+import "mocks/cql_mock.killer"
+import "mocks/iceberg_fixture.killer"
+
+fn d2t_dir(tag) {
+  base = env_get("TEMP")
+  if blank(base) { base = env_get("TMPDIR") }
+  if blank(base) { base = "/tmp" }
+  d = replace(pathJoin(base, "dbdoc-test-d2-" + tag + "-" + str(time_ms())), "\\", "/")
+  mkdir(d)
+  return d
+}
+
+fn d2t_cfg(name, t) {
+  return {"targets": {name: t}}
+}
+
+# ---- config ----------------------------------------------------------------------------------------
+
+test "the new types validate their own fields" {
+  p = join(validate_config({"targets": {
+    "cas": {"type": "cassandra", "host": "cas.example.test", "keyspace": "shop"},
+    "cas_nohost": {"type": "cassandra"},
+    "lake": {"type": "s3", "url": "s3://example-bucket/sales/", "format": "parquet"},
+    "lake_bad": {"type": "s3", "url": "gs://x/", "format": "orc"},
+    "ice": {"type": "iceberg", "path": "~/warehouse"},
+    "ice_none": {"type": "iceberg"},
+    "odbc_ok": {"type": "odbc", "dsn": "SalesDSN"},
+    "odbc_pw": {"type": "odbc", "connection_string": "Driver={X};Server=h;PWD=example-not-real;"},
+    "odbc_none": {"type": "odbc"},
+    "ora": {"type": "oracle", "host": "ora.example.test", "user": "reader", "service": "ORCLPDB1"},
+    "ora_nosvc": {"type": "oracle", "host": "ora.example.test", "user": "reader"},
+    "cas_w": {"type": "cassandra", "host": "h", "access": "write"}
+  }}), "\n")
+  assert(!contains(p, "targets.cas."))
+  assert(contains(p, "targets.cas_nohost needs \"host\""))
+  assert(!contains(p, "targets.lake."))
+  assert(contains(p, "targets.lake_bad.url must start with s3://"))
+  assert(contains(p, "targets.lake_bad.format must be parquet, csv or json"))
+  assert(!contains(p, "targets.ice."))
+  assert(contains(p, "targets.ice_none needs \"path\""))
+  assert(!contains(p, "targets.odbc_ok"))
+  assert(contains(p, "targets.odbc_pw.connection_string must not hold a password"))
+  assert(contains(p, "targets.odbc_none needs \"connection_string\" or \"dsn\""))
+  assert(!contains(p, "targets.ora."))
+  assert(contains(p, "targets.ora_nosvc needs \"service\""))
+  assert(contains(p, "targets.cas_w.access write is not supported"))
+  assert_eq(target_endpoint({"type": "cassandra", "host": "h"})["port"], 9042)
+  assert_eq(target_endpoint({"type": "oracle", "host": "h"})["port"], 1521)
+}
+
+test "d2 dispatch covers exactly the new types" {
+  for ty in ["cassandra", "s3", "iceberg", "odbc", "oracle"] { assert(d2_is(ty)) }
+  for ty in ["postgres", "duckdb", "trino", "mongodb"] { assert(!d2_is(ty)) }
+  assert_eq(d2_where({"type": "s3", "url": "s3://example-bucket/x/"}), "s3://example-bucket/x/")
+  assert_eq(d2_where({"type": "odbc", "connection_string": "Driver={Some Driver};Server=h;"}), "ODBC {Some Driver}")
+  assert_eq(d2_where({"type": "odbc", "dsn": "SalesDSN"}), "ODBC DSN SalesDSN")
+}
+
+# ---- Cassandra -------------------------------------------------------------------------------------
+
+test "cql guard allows SELECT / DESCRIBE only" {
+  assert_eq(guard_problem({"type": "cassandra"}, "SELECT * FROM shop.orders WHERE id = 1;"), null)
+  assert_eq(guard_problem({"type": "cassandra"}, "DESCRIBE KEYSPACES"), null)
+  assert_eq(guard_problem({"type": "cassandra"}, "select * from t where name = 'drop table x'"), null)
+  assert(guard_problem({"type": "cassandra"}, "INSERT INTO t (a) VALUES (1)") != null)
+  assert(guard_problem({"type": "cassandra"}, "SELECT * FROM t; DROP TABLE t") != null)
+  assert(guard_problem({"type": "cassandra"}, "BEGIN BATCH UPDATE t SET a = 1 WHERE k = 1 APPLY BATCH") != null)
+  assert(guard_problem({"type": "cassandra"}, "USE shop") != null)
+  assert(guard_problem({"type": "cassandra"}, "") != null)
+}
+
+test "cql decodes every value type the mock sends" {
+  r = cql_rows(cql_parse_result(cqlm_types()))
+  row = r["rows"][0]
+  assert_eq(row["t"], "caf" + chr(233) + " " + chr(8364))
+  assert_eq(row["i"], -42)
+  assert_eq(str(row["bi"]), "9007199254740993")
+  assert_eq(row["u"], "123e4567-e89b-12d3-a456-426614174000")
+  assert(starts_with(row["ts"], "2023-11-14"))
+  assert_eq(row["b"], true)
+  assert_eq(row["d"], -2.5)
+  assert_eq(str(row["dec"]), "-123.45")
+  assert_eq(row["l"], [1, 2, 3])
+  assert_eq(row["s"], ["x", "y"])
+  assert_eq(row["m"]["k1"], 7)
+  assert_eq(row["m"]["k2"], -8)
+  assert_eq(row["bl"], "0xdeadbeef")
+  assert_eq(row["dt"], "2024-01-01")
+  assert_eq(row["ip"], "10.0.0.7")
+  assert_eq(row["n"], null)
+  assert_eq(row["f"], 1.5)
+  assert_eq(row["si"], -300)
+}
+
+test "cassandra end to end against the mock CQL server (paging, tables, columns, table info)" {
+  m = cqlm_start({})
+  t = {"type": "cassandra", "host": "127.0.0.1", "port": m["port"], "keyspace": "shop", "page_size": 2}
+  cfg = d2t_cfg("cas", t)
+  err = null
+  try {
+    assert(contains(driver_ping(cfg, "cas", t), "Cassandra-compatible 4.1.3"))
+    r = run_query(cfg, "cas", t, "SELECT id, name, amount FROM orders", 100, 30)
+    assert_eq(r["columns"], ["id", "name", "amount"])
+    assert_eq(len(r["rows"]), 5)
+    assert_eq(r["rows"][4]["id"], 5)
+    small = run_query(cfg, "cas", t, "SELECT * FROM orders", 3, 30)
+    assert_eq(len(small["rows"]), 3)
+    assert(small["total"] > 3)
+    tabs = driver_tables(cfg, "cas", t)
+    assert_eq(map(tabs, fn(x) { return x["schema"] + "." + x["name"] }), ["shop.all_types", "shop.orders"])
+    cols = driver_columns(cfg, "cas", t, "shop", "orders")
+    assert_eq(map(cols, fn(c) { return c["name"] }), ["id", "name", "amount"])
+    assert_eq(cols[0]["nullable"], "NO")
+    info = table_info(cfg, "cas", t, "shop", "orders")
+    assert(contains(info["ddl"], "PRIMARY KEY (\"id\", \"name\")"))
+    assert(contains(info["ddl"], "CLUSTERING ORDER BY (\"name\" ASC)"))
+    assert_eq(info["indexes"][0]["name"], "orders_name_idx")
+    assert_eq(info["stats"]["estimated_partitions"], 5)
+    bad = null
+    try { run_query(cfg, "cas", t, "SELECT nonsense", 10, 30) } catch e { bad = str(e) }
+    assert(bad != null && contains(bad, "no viable alternative"))
+    refused = null
+    try { run_query(cfg, "cas", t, "TRUNCATE orders", 10, 30) } catch e2 { refused = str(e2) }
+    assert(refused != null)
+  } catch e3 { err = e3 }
+  queries = cqlm_stop(m)
+  if err != null { throw err }
+  assert(!("TRUNCATE orders" in queries))
+  assert("USE \"shop\"" in queries)
+}
+
+test "cassandra PasswordAuthenticator login and a wrong password" {
+  m = cqlm_start({"user": "reader", "password": "example-pw-not-real"})
+  env_set("D2T_CQL_PW", "example-pw-not-real")
+  env_set("D2T_CQL_BAD", "example-bad-pw")
+  t = {"type": "cassandra", "host": "127.0.0.1", "port": m["port"], "user": "reader", "auth": {"type": "env", "var": "D2T_CQL_PW"}}
+  cfg = d2t_cfg("cas", t)
+  err = null
+  try {
+    ok = driver_ping(cfg, "cas", t)
+    assert_eq(slice(ok, 0, 17), "login OK as reade")
+    t2 = {"type": "cassandra", "host": "127.0.0.1", "port": m["port"], "user": "reader", "auth": {"type": "env", "var": "D2T_CQL_BAD"}}
+    bad = null
+    try { driver_ping(d2t_cfg("cas2", t2), "cas2", t2) } catch e { bad = str(e) }
+    assert_eq(slice(str(bad), 0, 12), "login failed")
+    assert_eq(contains(bad, "example-bad-pw"), false)
+    t3 = {"type": "cassandra", "host": "127.0.0.1", "port": m["port"]}
+    nologin = null
+    try { driver_ping(d2t_cfg("cas3", t3), "cas3", t3) } catch e2 { nologin = str(e2) }
+    assert(contains(str(nologin), "requires a login"))
+  } catch e3 { err = e3 }
+  cqlm_stop(m)
+  if err != null { throw err }
+}
+
+test "cassandra refuses tls require with an explanation" {
+  t = {"type": "cassandra", "host": "cassandra.us-east-1.amazonaws.com", "port": 9142, "tls": {"mode": "require"}}
+  e = null
+  try { driver_ping(d2t_cfg("ks", t), "ks", t) } catch x { e = str(x) }
+  assert(e != null && contains(e, "Keyspaces"))
+}
+
+# ---- S3 / folder sources (DuckDB) --------------------------------------------------------------------
+
+test "a local folder source: hive-partitioned sub-folder and top-level file tables" {
+  d = d2t_dir("lake")
+  for x in [d + "/sales", d + "/sales/region=eu", d + "/sales/region=us"] { mkdir(x) }
+  c = conn_open("duckdb:")
+  conn_exec(c, f"COPY (SELECT 1 AS id, 10.0 AS amt) TO '{d}/sales/region=eu/p0.parquet' (FORMAT parquet)")
+  conn_exec(c, f"COPY (SELECT 2 AS id, 20.0 AS amt) TO '{d}/sales/region=us/p0.parquet' (FORMAT parquet)")
+  conn_exec(c, f"COPY (SELECT 7 AS id, 'x' AS name) TO '{d}/customers.parquet' (FORMAT parquet)")
+  conn_close(c)
+  t = {"type": "s3", "path": d, "format": "parquet"}
+  cfg = d2t_cfg("lake", t)
+  names = map(driver_tables(cfg, "lake", t), fn(x) { return x["name"] })
+  assert_eq(names, ["customers", "sales"])
+  r = run_query(cfg, "lake", t, "SELECT id, region FROM sales ORDER BY id", 10, 30)
+  assert_eq(map(r["rows"], fn(x) { return x["region"] }), ["eu", "us"])
+  cols = map(driver_columns(cfg, "lake", t, "main", "customers"), fn(x) { return x["name"] })
+  assert_eq(cols, ["id", "name"])
+  assert(contains(driver_ping(cfg, "lake", t), "2 file table(s)"))
+  assert(guard_problem(t, "COPY sales TO 'x.csv'") != null)
+  info = table_info(cfg, "lake", t, "main", "sales")
+  assert(contains(info["ddl"], "CREATE VIEW"))
+}
+
+test "an s3 source without network access fails with a clear message" {
+  t = {"type": "s3", "url": "s3://example-bucket-not-real/none/", "anonymous": true, "install_extensions": false}
+  e = null
+  try { driver_tables(d2t_cfg("s3", t), "s3", t) } catch x { e = str(x) }
+  assert(e != null && len(e) > 0)
+}
+
+# ---- Iceberg ---------------------------------------------------------------------------------------
+
+test "iceberg warehouse: tables, snapshots and time travel" {
+  if !icef_supported() {
+    println("skipped: this DuckDB cannot load the avro / iceberg extensions")
+    return null
+  }
+  wh = d2t_dir("ice")
+  root = icef_build(wh)
+  t = {"type": "iceberg", "path": wh}
+  cfg = d2t_cfg("ice", t)
+  tabs = driver_tables(cfg, "ice", t)
+  assert_eq(map(tabs, fn(x) { return x["name"] }), ["orders"])
+  assert_eq(tabs[0]["kind"], "iceberg table")
+  now = run_query(cfg, "ice", t, "SELECT count(*) AS n FROM orders", 10, 30)
+  assert_eq(int(now["rows"][0]["n"]), 8)
+  src = root + "/metadata/v2.metadata.json"
+  old = run_query(cfg, "ice", t, f"SELECT count(*) AS n FROM iceberg_scan('{root}', snapshot_from_id = 1001)", 10, 30)
+  assert_eq(int(old["rows"][0]["n"]), 5)
+  info = table_info(cfg, "ice", t, "main", "orders")
+  assert_eq(info["stats"]["snapshots"], 2)
+  assert_eq(int(info["stats"]["current_snapshot_id"]), 1002)
+  assert(len(filter(info["notes"], fn(n) { return contains(n, "snapshot_from_id = 1001") })) == 1)
+}
+
+# ---- ODBC / Oracle ---------------------------------------------------------------------------------
+
+test "odbc connection strings keep passwords in braces and out of the safe copy" {
+  env_set("D2T_ODBC_PW", "p;w}d-example")
+  t = {"type": "odbc", "connection_string": "Driver={Some Driver};Server=db.example.test", "user": "reader", "auth": {"type": "env", "var": "D2T_ODBC_PW"}}
+  cs = odb_connection_string(d2t_cfg("o", t), "o", t)
+  assert_eq(cs["full"], "Driver={Some Driver};Server=db.example.test;UID={reader};PWD={p;w}}d-example};")
+  assert(!contains(cs["safe"], "example}"))
+  assert_eq(odb_parts(cs["full"])[3], "PWD={p;w}}d-example}")
+  ora = {"type": "oracle", "host": "ora.example.test", "service": "ORCLPDB1", "user": "reader", "driver": "Oracle in instantclient_21", "auth": {"type": "env", "var": "D2T_ODBC_PW"}}
+  oc = odb_connection_string(d2t_cfg("ora", ora), "ora", ora)
+  assert(starts_with(oc["safe"], "Driver={Oracle in instantclient_21};DBQ=ora.example.test:1521/ORCLPDB1;UID={reader};"))
+  assert_eq(guard_problem(ora, "SELECT * FROM dual"), null)
+  assert(guard_problem(ora, "DELETE FROM t") != null)
+}
+
+test "odbc picks a backend and lights up builtins only when Killer has them" {
+  assert(odb_has_builtin("len"))
+  assert(!odb_has_builtin("odbc_connect"))
+  b = odb_backend()
+  assert(b == null || b == "ffi")
+  if b == null { assert(contains(odb_no_backend(), "no ODBC support")) }
+}
+
+test "odbc through the driver manager reports driver errors cleanly" {
+  if odb_backend() != "ffi" || !odb_windows() {
+    println("skipped: no ODBC driver manager here")
+    return null
+  }
+  t = {"type": "odbc", "connection_string": "Driver={dbdoc test driver that is not installed};"}
+  e = null
+  try { driver_ping(d2t_cfg("o", t), "o", t) } catch x { e = str(x) }
+  assert(e != null && contains(e, "IM002"))
+}

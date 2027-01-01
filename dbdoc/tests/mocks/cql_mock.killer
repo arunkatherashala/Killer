@@ -269,7 +269,9 @@ fn cqlm_serve_conn(h, opts, queries) {
 fn cqlm_serve(l, opts) {
   queries = []
   while true {
-    h = fsk_accept(l, 20000)
+    h = null
+    try { h = fsk_accept(l, 20000) } catch ea { h = null }
+    if h == null { continue }
     res = null
     try { res = cqlm_serve_conn(h, opts, queries) } catch e { res = null }
     fsk_close(h)

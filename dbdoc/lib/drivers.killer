@@ -14,6 +14,7 @@ import "search.killer"
 import "clickhouse.killer"
 import "mssql.killer"
 import "wh_drivers.killer"
+import "drivers2.killer"
 
 # ---- shared helpers ------------------------------------------------------------------------------
 
@@ -44,6 +45,7 @@ fn guard_problem(target, text) {
   if target["type"] == "clickhouse" { return ch_problem(text) }
   if target["type"] == "sqlserver" { return ms_problem(text) }
   if wh_is(target["type"]) { return wh_problem(target, text) }
+  if d2_is(target["type"]) { return d2_problem(target, text) }
   lang = query_language(target)
   if lang == "redis" { return redis_problem(text) }
   if lang == "mongo" { return mongo_problem(text) }
@@ -409,6 +411,7 @@ fn run_query(cfg, name, target, text, max_rows, timeout_s) {
   if ty == "clickhouse" { return ch_run(cfg, name, target, text, max_rows, timeout_s) }
   if ty == "sqlserver" { return ms_run(cfg, name, target, text, max_rows, timeout_s) }
   if wh_is(ty) { return wh_run(cfg, name, target, text, max_rows, timeout_s) }
+  if d2_is(ty) { return d2_run(cfg, name, target, text, max_rows, timeout_s) }
   throw f"querying {ty} is not supported yet; use `dbdoc connect {name} --gui`"
 }
 
@@ -462,6 +465,7 @@ fn driver_ping(cfg, name, target) {
   if ty == "clickhouse" { return ch_ping(cfg, name, target) }
   if ty == "sqlserver" { return ms_ping(cfg, name, target) }
   if wh_is(ty) { return wh_ping(cfg, name, target) }
+  if d2_is(ty) { return d2_ping(cfg, name, target) }
   ep = ensure_reachable(cfg, name, target)
   return f"{ty} reachable on {ep['host']}:{ep['port']}"
 }
@@ -489,6 +493,7 @@ fn driver_tables(cfg, name, target) {
   if ty == "clickhouse" { return ch_tables(cfg, name, target) }
   if ty == "sqlserver" { return ms_tables(cfg, name, target) }
   if wh_is(ty) { return wh_tables(cfg, name, target) }
+  if d2_is(ty) { return d2_tables(cfg, name, target) }
   if ty == "redis" {
     c = redis_open(cfg, name, target)
     err = null
@@ -556,6 +561,7 @@ fn driver_columns(cfg, name, target, schema, table) {
   if ty == "clickhouse" { return ch_columns(cfg, name, target, schema, table) }
   if ty == "sqlserver" { return ms_columns(cfg, name, target, schema, table) }
   if wh_is(ty) { return wh_columns(cfg, name, target, schema, table) }
+  if d2_is(ty) { return d2_columns(cfg, name, target, schema, table) }
   if ty == "redis" {
     c = redis_open(cfg, name, target)
     out = null

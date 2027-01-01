@@ -5,6 +5,8 @@
 #   query_all.killer  base style, sidebar, query editor, results, write mode, inspector, query tools
 #   ops_all.killer    monitor, activity, logs, schema diff, tunnels, discover, doctor
 #   wow_all.killer    themes, command palette, home dashboard, ER diagram, charts, visual plans
+#   hm_all.killer     host metrics: Host section in Monitor, CPU/mem indicator on Home cards
+#   pf_all.killer     platform: team saved queries (Team / Mine) in the Saved queries tool
 
 import "core.killer"
 import "style.killer"
@@ -13,6 +15,8 @@ import "query_all.killer"
 import "ops_all.killer"
 import "wow_all.killer"
 import "wh_all.killer"
+import "hm_all.killer"
+import "pf_all.killer"
 
 fn main_start() {
     style_base()
@@ -21,6 +25,8 @@ fn main_start() {
     ops_init()
     wow_init()
     wh_init()
+    hm_init()
+    pf_init()
     app_mount_views()
     shell_render_tools()
     first = localStorage.getItem("dbdoc.view")

@@ -97,6 +97,10 @@ fn table_info(cfg, name, target, schema, table) {
     if info["ddl"] == null && len(info["columns"]) > 0 { info["ddl"] = generated_ddl(target, info) }
     return info
   }
+  if d2_is(ty) {
+    info2 = d2_table_info(cfg, name, target, schema, table)
+    if info2 != null { return info2 }
+  }
   if !(ty in INSPECT_SQL_TYPES) {
     info = {"schema": schema, "table": table, "type": ty, "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "stats": {}, "ddl": null, "notes": []}
     for c in driver_columns(cfg, name, target, schema, table) {

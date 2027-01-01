@@ -1,0 +1,554 @@
+# ODBC data sources, and Oracle through an ODBC driver.
+#
+#   {"type": "odbc", "connection_string": "Driver={Some Driver};Server=db.example.test;Database=sales;",
+#    "user": "reader", "auth": {"type": "env", "var": "DB_PW"}}
+#   {"type": "odbc", "dsn": "SalesDSN", "user": "reader", "auth": {...}}
+#   {"type": "oracle", "host": "ora.example.test", "port": 1521, "service": "ORCLPDB1", "user": "reader",
+#    "auth": {...}, "driver": "Oracle in instantclient_21"}        # driver: optional, found when installed
+#
+# Killer has no ODBC (or Oracle TNS) support of its own, so this module picks a backend at run time:
+#   1. "builtin": odbc_connect / odbc_query / odbc_tables / odbc_columns / odbc_close, once Killer ships
+#      them (proposed in the [drivers] Killer feature request). They are reached through eval() because
+#      a direct call to a function Killer doesn't have yet is a compile error; switch to direct calls
+#      when they exist.
+#   2. "ffi": the system ODBC driver manager (odbc32.dll, libodbc.so.2) through Killer's C FFI. The FFI
+#      passes at most 6 integer arguments, so it can only connect with SQLBrowseConnect (drivers that
+#      don't implement it answer IM001) and can't call SQLGetDiagRec (7 arguments); error text is read
+#      from the driver manager's trace file, which is deleted right away.
+# Passwords go into the connection string in memory only. Reads only: the SQL guard, a read-only access
+# mode hint, autocommit off and a ROLLBACK at the end (and SET TRANSACTION READ ONLY on Oracle).
+
+import "query.killer"
+
+ODB = {"lib": null, "win": null}
+ODB_SYSTEM_SCHEMAS = ["SYS", "SYSTEM", "OUTLN", "XDB", "MDSYS", "CTXSYS", "ORDSYS", "ORDDATA", "OLAPSYS", "WMSYS", "DBSNMP",
+  "APPQOSSYS", "GSMADMIN_INTERNAL", "LBACSYS", "DVSYS", "AUDSYS", "OJVMSYS", "ORACLE_OCM", "DBSFWUSER", "REMOTE_SCHEDULER_AGENT",
+  "GGSYS", "ANONYMOUS", "XS$NULL", "SI_INFORMTN_SCHEMA", "ORDPLUGINS", "MDDATA", "DIP", "GSMCATUSER", "GSMUSER", "SYSBACKUP", "SYSDG", "SYSKM", "SYSRAC"]
+ODB_MAX_CELL = 1048576
+
+fn odb_is(ty) {
+  return ty == "odbc" || ty == "oracle"
+}
+
+# True when Killer has a function (or variable) with this name.
+fn odb_has_builtin(name) {
+  try { eval("type(" + name + ")") } catch e { return false }
+  return true
+}
+
+fn odb_backend() {
+  if odb_has_builtin("odbc_connect") { return "builtin" }
+  if odb_ffi_lib() != null { return "ffi" }
+  return null
+}
+
+fn odb_no_backend() {
+  return "this Killer build has no ODBC support (no odbc_* builtins), and no ODBC driver manager (odbc32.dll / libodbc.so.2) could be loaded through the FFI"
+}
+
+# ---- connection strings --------------------------------------------------------------------------
+
+# A value inside {braces} (ODBC escapes } as }}), so ; and = in passwords are safe.
+fn odb_brace(v) {
+  return "{" + replace(str(v), "}", "}}") + "}"
+}
+
+fn odb_has_key(cs, key) {
+  for part in odb_parts(cs) {
+    k = index_of(part, "=")
+    if k > 0 && lower(trim(slice(part, 0, k))) == lower(key) { return true }
+  }
+  return false
+}
+
+# "k=v;k={v;with;semicolons};" -> ["k=v", "k={v;with;semicolons}"]
+fn odb_parts(cs) {
+  out = []
+  cur = ""
+  depth = false
+  s = str(cs)
+  i = 0
+  while i < len(s) {
+    ch = s[i]
+    if depth {
+      cur = cur + ch
+      if ch == "}" {
+        if i + 1 < len(s) && s[i + 1] == "}" {
+          cur = cur + "}"
+          i = i + 1
+        } else {
+          depth = false
+        }
+      }
+    } else if ch == "{" {
+      depth = true
+      cur = cur + ch
+    } else if ch == ";" {
+      if trim(cur) != "" { push(out, trim(cur)) }
+      cur = ""
+    } else {
+      cur = cur + ch
+    }
+    i = i + 1
+  }
+  if trim(cur) != "" { push(out, trim(cur)) }
+  return out
+}
+
+fn odb_without_driver(cs) {
+  keep = []
+  for part in odb_parts(cs) {
+    k = index_of(part, "=")
+    key = lower(trim(slice(part, 0, max(k, 0))))
+    if !(key in ["driver", "dsn", "filedsn"]) { push(keep, part) }
+  }
+  if len(keep) == 0 { return "" }
+  return join(keep, ";") + ";"
+}
+
+# The installed ODBC driver names (Windows registry or odbcinst.ini).
+fn odb_drivers() {
+  out = []
+  if odb_windows() {
+    r = proc_run(["reg", "query", "HKLM\\SOFTWARE\\ODBC\\ODBCINST.INI\\ODBC Drivers"], {"timeout_ms": 10000})
+    if r["ok"] {
+      for line in split(r["stdout"], "\n") {
+        l = trim(line)
+        k = index_of(l, "REG_SZ")
+        if k > 0 { push(out, trim(slice(l, 0, k))) }
+      }
+    }
+    return out
+  }
+  for f in ["/etc/odbcinst.ini", "/usr/local/etc/odbcinst.ini"] {
+    if fileExists(f) {
+      for line in split(readFile(f), "\n") {
+        l = trim(line)
+        if starts_with(l, "[") && ends_with(l, "]") && l != "[ODBC]" { push(out, slice(l, 1, len(l) - 1)) }
+      }
+    }
+  }
+  return out
+}
+
+fn odb_oracle_driver(target) {
+  if !blank(target["driver"]) { return target["driver"] }
+  for d in odb_drivers() {
+    if starts_with(lower(d), "oracle") { return d }
+  }
+  throw "no Oracle ODBC driver is installed (install the Oracle Instant Client ODBC package) and the target sets no \"driver\""
+}
+
+fn odb_oracle_dbq(target, ep) {
+  if !blank(target["tns"]) { return target["tns"] }
+  svc = target["service"]
+  if blank(svc) { svc = target["database"] }
+  if blank(svc) { throw "an oracle target needs \"service\" (the service name) or \"tns\" (a TNS alias or descriptor)" }
+  return f"{ep['host']}:{ep['port']}/{svc}"
+}
+
+# The full connection string (with the password) and a safe version for messages.
+fn odb_connection_string(cfg, name, target) {
+  creds = resolve_credentials(cfg, target)
+  cs = ""
+  if target["type"] == "oracle" {
+    ep = ensure_reachable(cfg, name, target)
+    cs = "Driver=" + odb_brace(odb_oracle_driver(target)) + ";DBQ=" + odb_oracle_dbq(target, ep) + ";"
+  } else if !blank(target["connection_string"]) {
+    cs = str(target["connection_string"])
+  } else if !blank(target["dsn"]) {
+    cs = "DSN=" + odb_brace(target["dsn"]) + ";"
+  } else {
+    throw "an odbc target needs \"connection_string\" or \"dsn\""
+  }
+  if !ends_with(cs, ";") { cs = cs + ";" }
+  if !blank(creds["user"]) && !odb_has_key(cs, "UID") { cs = cs + "UID=" + odb_brace(creds["user"]) + ";" }
+  safe = cs
+  if creds["password"] != null && !odb_has_key(cs, "PWD") { cs = cs + "PWD=" + odb_brace(creds["password"]) + ";" }
+  return {"full": cs, "safe": safe}
+}
+
+fn odb_lit(s) {
+  out = []
+  for ch in str(s) {
+    if ch == "\\" { push(out, "\\\\") } else if ch == "\"" { push(out, "\\\"") } else if ch == "\n" { push(out, "\\n") } else if ch == "\r" { push(out, "\\r") } else if ch == "\t" { push(out, "\\t") } else { push(out, ch) }
+  }
+  return "\"" + join(out, "") + "\""
+}
+
+# ---- backend 1: future Killer builtins -----------------------------------------------------------
+
+# One self-contained expression per call (eval takes one expression and can't see our variables).
+fn odb_builtin(cs, body) {
+  return eval("(fn() { h = odbc_connect(" + odb_lit(cs) + ", {\"read_only\": true}); r = null; e = null; try { r = " + body + " } catch x { e = x }; odbc_close(h); if e != null { throw e }; return r })()")
+}
+
+# ---- backend 2: the ODBC driver manager through the FFI ------------------------------------------
+
+fn odb_windows() {
+  if ODB["win"] == null {
+    ok = false
+    try {
+      ffi_open("kernel32.dll")
+      ok = true
+    } catch e { ok = false }
+    ODB["win"] = ok
+  }
+  return ODB["win"]
+}
+
+fn odb_ffi_lib() {
+  if ODB["lib"] != null { return ODB["lib"] }
+  names = ["libodbc.so.2", "libodbc.so", "libodbc.2.dylib"]
+  if odb_windows() { names = ["odbc32.dll"] }
+  for n in names {
+    h = null
+    try { h = ffi_open(n) } catch e { h = null }
+    if h != null {
+      ODB["lib"] = h
+      return h
+    }
+  }
+  return null
+}
+
+# SQLRETURN is a 16-bit signed value; the FFI hands back a wider integer.
+fn odb_rc(v) {
+  v = int(v) % 65536
+  if v < 0 { v = v + 65536 }
+  if v >= 32768 { v = v - 65536 }
+  return v
+}
+
+fn odb_ok(rc) {
+  return rc == 0 || rc == 1
+}
+
+fn odb_trace_path() {
+  d = pathJoin(dbdoc_dir(), "tmp")
+  if !fileExists(d) { mkdir(d) }
+  # Traces of earlier runs the driver manager wrote to after we deleted them.
+  for f in listDir(d) {
+    if starts_with(f, "odbc-trace-") { try { deleteFile(pathJoin(d, f)) } catch e { } }
+  }
+  return pathJoin(d, "odbc-trace-" + str(time_ms()) + "-" + str(int(random() * 100000)) + ".log")
+}
+
+# "[SQLSTATE] message" lines the driver manager wrote to the trace, oldest first, without duplicates.
+fn odb_trace_diags(path) {
+  out = []
+  if path == null || !fileExists(path) { return out }
+  text = ""
+  try { text = readFile(path) } catch e { return out }
+  for line in split(text, "\n") {
+    k = index_of(line, "DIAG [")
+    if k >= 0 {
+      d = trim(slice(line, k + 5, len(line)))
+      if !(d in out) { push(out, d) }
+    }
+  }
+  return out
+}
+
+fn odb_ffi_open(cs) {
+  L = odb_ffi_lib()
+  if L == null { throw odb_no_backend() }
+  c = {"lib": L, "env": null, "dbc": null, "stmt": null, "trace": null, "bufs": [], "connected": false}
+  pe = ffi_alloc(8)
+  push(c["bufs"], pe)
+  if !odb_ok(odb_rc(ffi_call(L, "SQLAllocHandle", "iip>i", 1, 0, pe))) { throw "ODBC: cannot allocate an environment handle" }
+  c["env"] = ffi_peek(pe, 0, "i64")
+  ffi_call(L, "SQLSetEnvAttr", "llll>i", c["env"], 200, 3, 0)
+  pd = ffi_alloc(8)
+  push(c["bufs"], pd)
+  if !odb_ok(odb_rc(ffi_call(L, "SQLAllocHandle", "ilp>i", 2, c["env"], pd))) {
+    odb_ffi_close(c)
+    throw "ODBC: cannot allocate a connection handle"
+  }
+  c["dbc"] = ffi_peek(pd, 0, "i64")
+  if odb_windows() {
+    c["trace"] = odb_trace_path()
+    ffi_call(L, "SQLSetConnectAttr", "llsl>i", c["dbc"], 105, c["trace"], -3)
+    ffi_call(L, "SQLSetConnectAttr", "llll>i", c["dbc"], 104, 1, 0)
+  }
+  # read-only access mode (a hint the driver may ignore) and no autocommit, so ROLLBACK undoes all
+  ffi_call(L, "SQLSetConnectAttr", "llll>i", c["dbc"], 101, 1, 0)
+  out = ffi_alloc(2048)
+  ol = ffi_alloc(8)
+  push(c["bufs"], out)
+  push(c["bufs"], ol)
+  rc = odb_rc(ffi_call(L, "SQLBrowseConnect", "lslplp>i", c["dbc"], cs, -3, out, 2048, ol))
+  # Browsing is a dialogue: after the driver is picked some drivers ask again for the same keys.
+  rest = odb_without_driver(cs)
+  tries = 0
+  while rc == 99 && tries < 1 && rest != "" {
+    rc = odb_rc(ffi_call(L, "SQLBrowseConnect", "lslplp>i", c["dbc"], rest, -3, out, 2048, ol))
+    tries = tries + 1
+  }
+  if rc == 99 {
+    need = ffi_peek(out, 0, "str")
+    odb_ffi_close(c)
+    throw "ODBC: the driver needs more connection attributes: " + need
+  }
+  if !odb_ok(rc) {
+    msg = odb_ffi_error(c, "connect failed")
+    odb_ffi_close(c)
+    if index_of(msg, "IM001") >= 0 { msg = msg + " (this driver does not implement SQLBrowseConnect, the only connect call Killer's FFI can make; it needs Killer's ODBC builtins)" }
+    throw msg
+  }
+  c["connected"] = true
+  ffi_call(L, "SQLSetConnectAttr", "llll>i", c["dbc"], 102, 0, 0)
+  odb_ffi_trace_off(c)
+  return c
+}
+
+fn odb_ffi_error(c, what) {
+  diags = odb_trace_diags(c["trace"])
+  if len(diags) == 0 {
+    if c["trace"] == null { return "ODBC: " + what + " (no diagnostics: SQLGetDiagRec needs 7 arguments, more than Killer's FFI passes)" }
+    return "ODBC: " + what
+  }
+  return "ODBC: " + what + ": " + join(slice(diags, max(0, len(diags) - 3), len(diags)), "; ")
+}
+
+fn odb_ffi_trace_off(c) {
+  if c["trace"] == null { return null }
+  try { ffi_call(c["lib"], "SQLSetConnectAttr", "llll>i", c["dbc"], 104, 0, 0) } catch e { }
+}
+
+fn odb_ffi_trace_on(c) {
+  if c["trace"] == null { return null }
+  try { ffi_call(c["lib"], "SQLSetConnectAttr", "llll>i", c["dbc"], 104, 1, 0) } catch e { }
+}
+
+fn odb_ffi_close(c) {
+  L = c["lib"]
+  odb_ffi_trace_off(c)
+  if c["stmt"] != null { try { ffi_call(L, "SQLFreeHandle", "il>i", 3, c["stmt"]) } catch e0 { } }
+  if c["connected"] {
+    try { ffi_call(L, "SQLEndTran", "ili>i", 2, c["dbc"], 1) } catch e1 { }
+    try { ffi_call(L, "SQLDisconnect", "l>i", c["dbc"]) } catch e2 { }
+  }
+  if c["dbc"] != null { try { ffi_call(L, "SQLFreeHandle", "il>i", 2, c["dbc"]) } catch e3 { } }
+  if c["env"] != null { try { ffi_call(L, "SQLFreeHandle", "il>i", 1, c["env"]) } catch e4 { } }
+  for b in c["bufs"] { try { ffi_free(b) } catch e5 { } }
+  c["bufs"] = []
+  c["stmt"] = null
+  c["dbc"] = null
+  c["env"] = null
+  c["connected"] = false
+  if c["trace"] != null && fileExists(c["trace"]) { try { deleteFile(c["trace"]) } catch e6 { } }
+}
+
+fn odb_ffi_exec(c, sql) {
+  L = c["lib"]
+  if c["stmt"] != null {
+    ffi_call(L, "SQLFreeHandle", "il>i", 3, c["stmt"])
+    c["stmt"] = null
+  }
+  ps = ffi_alloc(8)
+  push(c["bufs"], ps)
+  if !odb_ok(odb_rc(ffi_call(L, "SQLAllocHandle", "ilp>i", 3, c["dbc"], ps))) { throw "ODBC: cannot allocate a statement handle" }
+  c["stmt"] = ffi_peek(ps, 0, "i64")
+  odb_ffi_trace_on(c)
+  rc = odb_rc(ffi_call(L, "SQLExecDirect", "lsl>i", c["stmt"], sql, -3))
+  odb_ffi_trace_off(c)
+  if !odb_ok(rc) && rc != 100 { throw odb_ffi_error(c, "the query failed") }
+}
+
+# Column names, type names and nullability from the implementation row descriptor.
+fn odb_ffi_columns(c) {
+  L = c["lib"]
+  pn = ffi_alloc(8)
+  ffi_call(L, "SQLNumResultCols", "lp>i", c["stmt"], pn)
+  n = ffi_peek(pn, 0, "i16")
+  ffi_free(pn)
+  out = []
+  if n <= 0 { return out }
+  pi = ffi_alloc(8)
+  ffi_call(L, "SQLGetStmtAttr", "lllll>i", c["stmt"], 10012, pi, 8, 0)
+  ird = ffi_peek(pi, 0, "i64")
+  ffi_free(pi)
+  nb = ffi_alloc(512)
+  for i in range(1, n + 1) {
+    ffi_poke(nb, 0, "i64", 0)
+    ffi_call(L, "SQLGetDescField", "lllpll>i", ird, i, 1011, nb, 512, 0)
+    nm = ffi_peek(nb, 0, "str")
+    ffi_poke(nb, 0, "i64", 0)
+    ffi_call(L, "SQLGetDescField", "lllpll>i", ird, i, 14, nb, 512, 0)
+    tn = ffi_peek(nb, 0, "str")
+    ffi_poke(nb, 0, "i64", 0)
+    ffi_call(L, "SQLGetDescField", "lllpll>i", ird, i, 1008, nb, 8, 0)
+    nl = ffi_peek(nb, 0, "i16")
+    if blank(nm) { nm = "col" + str(i) }
+    nullable = "YES"
+    if nl == 0 { nullable = "NO" }
+    push(out, {"name": nm, "type": tn, "nullable": nullable})
+  }
+  ffi_free(nb)
+  return out
+}
+
+# One cell as text (SQL_C_CHAR), read in chunks; null for SQL NULL.
+fn odb_ffi_cell(c, col, buf, ind) {
+  L = c["lib"]
+  parts = []
+  total = 0
+  while true {
+    rc = odb_rc(ffi_call(L, "SQLGetData", "lllplp>i", c["stmt"], col, 1, buf, 4096, ind))
+    if rc == 100 { break }
+    if !odb_ok(rc) { throw odb_ffi_error(c, f"reading column {col} failed") }
+    n = ffi_peek(ind, 0, "i64")
+    if n == -1 { return null }
+    s = ffi_peek(buf, 0, "str")
+    push(parts, s)
+    total = total + len(s)
+    if rc == 0 || total > ODB_MAX_CELL { break }
+  }
+  return join(parts, "")
+}
+
+fn odb_ffi_rows(c, max_rows) {
+  L = c["lib"]
+  cols = odb_ffi_columns(c)
+  names = []
+  for col in cols {
+    nm = col["name"]
+    k = 2
+    while nm in names {
+      nm = col["name"] + "_" + str(k)
+      k = k + 1
+    }
+    push(names, nm)
+  }
+  rows = []
+  buf = ffi_alloc(4097)
+  ind = ffi_alloc(8)
+  err = null
+  try {
+    while len(rows) <= max_rows {
+      rc = odb_rc(ffi_call(L, "SQLFetch", "l>i", c["stmt"]))
+      if rc == 100 { break }
+      if !odb_ok(rc) { throw odb_ffi_error(c, "fetching rows failed") }
+      d = {}
+      for i in range(0, len(cols)) { d[names[i]] = odb_ffi_cell(c, i + 1, buf, ind) }
+      push(rows, d)
+    }
+  } catch e { err = e }
+  ffi_free(buf)
+  ffi_free(ind)
+  if err != null { throw err }
+  return {"columns": names, "meta": cols, "rows": rows}
+}
+
+fn odb_ffi_query(cs, target, sql, max_rows) {
+  c = odb_ffi_open(cs)
+  out = null
+  err = null
+  try {
+    if target["type"] == "oracle" { odb_ffi_exec(c, "SET TRANSACTION READ ONLY") }
+    odb_ffi_exec(c, sql)
+    out = odb_ffi_rows(c, max_rows)
+  } catch e { err = e }
+  odb_ffi_close(c)
+  if err != null { throw err }
+  return out
+}
+
+# ---- the driver interface ------------------------------------------------------------------------
+
+fn odb_query(cfg, name, target, sql, max_rows) {
+  b = odb_backend()
+  if b == null { throw odb_no_backend() }
+  cs = odb_connection_string(cfg, name, target)
+  if b == "builtin" {
+    r = odb_builtin(cs["full"], "odbc_query(h, " + odb_lit(sql) + ", " + str(int(max_rows) + 1) + ")")
+    names = []
+    for col in r["columns"] { push(names, type(col) == "dict" ? col["name"] : col) }
+    return {"columns": names, "meta": r["columns"], "rows": r["rows"]}
+  }
+  return odb_ffi_query(cs["full"], target, sql, max_rows)
+}
+
+fn odb_problem(target, text) {
+  return read_only_problem(text)
+}
+
+fn odb_run(cfg, name, target, sql, max_rows, timeout_s) {
+  r = odb_query(cfg, name, target, sql, max_rows)
+  rows = r["rows"]
+  total = len(rows)
+  if total > max_rows { rows = slice(rows, 0, max_rows) }
+  return {"columns": r["columns"], "rows": rows, "total": total}
+}
+
+fn odb_ping(cfg, name, target) {
+  sql = target["ping_query"]
+  if blank(sql) {
+    sql = "SELECT 1 AS ok"
+    if target["type"] == "oracle" { sql = "SELECT USER AS login_user, SYS_CONTEXT('USERENV', 'DB_NAME') AS db FROM DUAL" }
+  }
+  r = odb_query(cfg, name, target, sql, 1)
+  row = {}
+  if len(r["rows"]) > 0 { row = r["rows"][0] }
+  via = odb_backend()
+  if target["type"] == "oracle" { return f"login OK as {row['LOGIN_USER']} (Oracle database {row['DB']}, ODBC via {via})" }
+  return f"login OK (ODBC via {via})"
+}
+
+fn odb_tables_sql(target) {
+  if !blank(target["tables_query"]) { return target["tables_query"] }
+  if target["type"] == "oracle" {
+    sys = []
+    for s in ODB_SYSTEM_SCHEMAS { push(sys, "'" + s + "'") }
+    not_sys = "NOT IN (" + join(sys, ", ") + ")"
+    only = target["schema"]
+    filt = "owner " + not_sys
+    if !blank(only) { filt = "owner = " + sql_literal(upper(str(only))) }
+    return "SELECT owner AS table_schema, table_name, 'table' AS table_type FROM all_tables WHERE " + filt + " UNION ALL SELECT owner, view_name, 'view' FROM all_views WHERE " + filt + " ORDER BY 1, 2"
+  }
+  return "SELECT table_schema, table_name, table_type FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog', 'sys', 'INFORMATION_SCHEMA') ORDER BY 1, 2"
+}
+
+fn odb_qualified(schema, table) {
+  q = "\"" + replace(str(table), "\"", "\"\"") + "\""
+  if !blank(schema) { q = "\"" + replace(str(schema), "\"", "\"\"") + "\"." + q }
+  return q
+}
+
+fn odb_pick(row, names) {
+  for n in names {
+    if row[n] != null { return row[n] }
+    if row[upper(n)] != null { return row[upper(n)] }
+  }
+  return null
+}
+
+fn odb_tables(cfg, name, target) {
+  r = odb_query(cfg, name, target, odb_tables_sql(target), 100000)
+  out = []
+  for row in r["rows"] {
+    s = odb_pick(row, ["table_schema"])
+    t = odb_pick(row, ["table_name"])
+    k = odb_pick(row, ["table_type"])
+    if t == null { continue }
+    kind = lower(str(k))
+    if index_of(kind, "view") >= 0 { kind = "view" } else { kind = "table" }
+    push(out, {"schema": s, "name": t, "kind": kind, "query": "SELECT * FROM " + odb_qualified(s, t)})
+  }
+  return out
+}
+
+# Any driver: the column list of an empty result (WHERE 1 = 0), from the row descriptor.
+fn odb_columns(cfg, name, target, schema, table) {
+  r = odb_query(cfg, name, target, "SELECT * FROM " + odb_qualified(schema, table) + " WHERE 1 = 0", 0)
+  out = []
+  for m in r["meta"] {
+    if type(m) == "dict" {
+      push(out, {"name": m["name"], "type": m["type"], "nullable": m["nullable"] == null ? "YES" : m["nullable"]})
+    } else {
+      push(out, {"name": m, "type": null, "nullable": "YES"})
+    }
+  }
+  return out
+}

@@ -30,55 +30,11 @@ fn q_save_snippet() {
     t = q_st["target"]
     insert(list, 0, {"id": str(Date.now()), "name": nm, "sql": text, "lang": t["lang"], "target": t["name"], "at": new Date().toISOString()})
     q_put_snippets(slice(list, 0, 500))
-    q_open_snippets()
+    pf_sv_show("mine")
 }
 
-fn q_open_snippet(x) {
-    t = q_st["target"]
-    if (t == null || (x["lang"] && t["lang"] != x["lang"])) && app_target(x["target"]) != null { q_select_target(x["target"]) }
-    if q_st["target"] == null { return null }
-    app_show_view("query")
-    q_new_tab(x["sql"])
-    app_drawer_close()
-}
-
-fn q_snippet_row(x, redraw) {
-    return el("div", {"class": "snip", "title": x["sql"]}, [
-        el("span", {"class": "sn", "text": x["name"]}),
-        el("span", {"class": "badge", "text": x["target"] == null ? "" : x["target"]}),
-        el("span", {"class": "sq", "text": replace(str(x["sql"]), APP_NL, " ")}),
-        el("button", {"text": "Open", "onclick": fn(e) { q_open_snippet(x) }}),
-        el("button", {"text": "Delete", "onclick": fn(e) {
-            if window.confirm("Delete the saved query " + x["name"] + "?") {
-                q_put_snippets(filter(q_get_snippets(), fn(y) { return y["id"] != x["id"] }))
-                redraw()
-            }
-        }})
-    ])
-}
-
-fn q_open_snippets() {
-    b = app_drawer("Saved queries", {"action": "Save current query", "on_action": fn() { q_save_snippet() }})
-    f = el("input", {"placeholder": "filter saved queries", "style": "padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)"})
-    list = el("div", {"style": "display:flex;flex-direction:column;gap:6px"})
-    st = {"draw": null}
-    draw = fn() {
-        q = lower(f.value)
-        all = q_get_snippets()
-        kids = []
-        for x in all {
-            hay = lower(str(x["name"]) + " " + str(x["sql"]) + " " + str(x["target"]))
-            if q == "" || contains(hay, q) { push(kids, q_snippet_row(x, st["draw"])) }
-        }
-        if len(all) == 0 { push(kids, q_muted("Save a query with the button above or Ctrl+S. Saved queries stay in this browser.")) }
-        q_fill(list, kids)
-    }
-    st["draw"] = draw
-    f.addEventListener("input", fn(e) { draw() })
-    append(b, [f, list])
-    draw()
-    f.focus()
-}
+# The Saved queries drawer (Team and Mine tabs) lives in pf_saved.killer.
+fn q_open_snippets() { pf_sv_open_drawer() }
 
 # ---- history ----
 fn q_get_history() {

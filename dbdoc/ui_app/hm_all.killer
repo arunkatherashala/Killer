@@ -1,0 +1,68 @@
+# Host metrics area: OS CPU, memory, disk, IO and network next to the database metrics.
+# hm_init adds a "Host" section to the Monitor view and a tiny CPU/mem indicator to Home target
+# cards whose host is this machine. Both hook in through app events and DOM observers, so the
+# monitor and home modules stay untouched. Data comes from POST /api/host/sample.
+
+import "hm_host.killer"
+import "hm_home.killer"
+
+fn hm_style() {
+    add_style(css({
+        "#hmHost": {"margin-top": "10px"},
+        "#hmHost .hm-top": {"display": "flex", "flex-wrap": "wrap", "gap": "12px", "align-items": "stretch"},
+        ".hm-ring": {"display": "flex", "align-items": "center", "gap": "10px", "padding": "8px 12px", "border": "1px solid var(--line)", "border-radius": "8px", "background": "var(--panel)", "min-width": "170px"},
+        ".hm-ring svg": {"width": "64px", "height": "64px", "flex": "none"},
+        ".hm-ring .bg": {"stroke": "var(--line)"},
+        ".hm-ring .fg": {"transition": "stroke-dashoffset .8s ease, stroke .4s"},
+        ".hm-ring .lbl": {"font": "600 13px var(--mono)", "fill": "var(--text)"},
+        ".hm-ring .t": {"font-weight": "600"},
+        ".hm-ring .s": {"color": "var(--muted)", "font-size": "12px"},
+        ".hm-disks": {"flex": "1", "min-width": "240px", "padding": "8px 12px", "border": "1px solid var(--line)", "border-radius": "8px", "background": "var(--panel)"},
+        ".hm-disk": {"display": "grid", "grid-template-columns": "70px 1fr auto", "gap": "8px", "align-items": "center", "font-size": "12px", "margin": "3px 0"},
+        ".hm-disk .m": {"font-family": "var(--mono)", "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap"},
+        ".hm-bar": {"height": "8px", "border-radius": "4px", "background": "var(--line)", "overflow": "hidden"},
+        ".hm-bar i": {"display": "block", "height": "100%", "background": "var(--ok)", "transition": "width .8s ease"},
+        ".hm-bar i.warn": {"background": "var(--warn)"},
+        ".hm-bar i.bad": {"background": "var(--bad)"},
+        ".hm-disk .v": {"color": "var(--muted)", "text-align": "right", "font-family": "var(--mono)", "white-space": "nowrap"},
+        ".hm-src": {"cursor": "help"},
+        ".hm-src.local": {"background": "var(--ok-soft)", "color": "var(--ok)"},
+        ".hm-src.cloudwatch": {"background": "var(--warn-soft)", "color": "var(--warn)"},
+        ".hm-src.kube": {"background": "var(--accent-soft)", "color": "var(--accent)"},
+        ".hm-src.none": {"color": "var(--muted)"},
+        ".hm-notes": {"color": "var(--muted)", "font-size": "12px", "margin-top": "4px"},
+        ".hm-mini": {"display": "inline-flex", "gap": "6px", "align-items": "center", "font": "11px var(--mono)", "color": "var(--muted)", "cursor": "help"},
+        ".hm-mini span": {"display": "inline-flex", "align-items": "center", "gap": "3px"},
+        ".hm-mini .hm-bar": {"width": "26px", "height": "5px"},
+        ":root[data-motion=reduce] .hm-ring .fg, :root[data-motion=reduce] .hm-bar i": {"transition": "none"}
+    }), "hm")
+}
+
+fn hm_init() {
+    hm_style()
+    hm_host_init()
+    hm_home_init()
+}
+
+# ---- shared helpers ----
+
+fn hm_level(p) {
+    if p == null { return "" }
+    if p >= 90 { return "bad" }
+    if p >= 75 { return "warn" }
+    return ""
+}
+
+fn hm_pct_text(p) {
+    if p == null { return "–" }
+    return str(round(p)) + "%"
+}
+
+fn hm_bar(p) {
+    w = 0
+    if p != null { w = min(100, max(0, p)) }
+    i = el("i", {"style": "width:" + str(w) + "%"})
+    lv = hm_level(p)
+    if lv != "" { i.classList.add(lv) }
+    return el("div", {"class": "hm-bar"}, [i])
+}

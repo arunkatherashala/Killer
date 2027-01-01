@@ -91,6 +91,13 @@ fn rel_stage(root, out, version, plat, killer_flag) {
   for f in files {
     if fileExists(pathJoin(root, f)) { rel_copy(pathJoin(root, f), pathJoin(dir, f)) }
   }
+  if !win {
+    # A Windows checkout may have CRLF line endings; sh scripts must have LF.
+    for f in ["dbdoc", "install.sh"] {
+      p = pathJoin(dir, f)
+      if fileExists(p) { writeFile(p, replace(readFile(p), "\r\n", "\n")) }
+    }
+  }
   rel_copy_dir(pathJoin(root, "lib"), pathJoin(dir, "lib"), [".killer"])
   rel_copy_dir(pathJoin(root, "ui_app"), pathJoin(dir, "ui_app"), [".killer"])
   if fileExists(pathJoin(root, "examples")) { rel_copy_dir(pathJoin(root, "examples"), pathJoin(dir, "examples"), []) }

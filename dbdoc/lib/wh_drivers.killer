@@ -92,7 +92,12 @@ fn wh_call_timeout(deadline, cap=90) {
 }
 
 fn wh_short(text) {
-  s = first_line(str(text))
+  # Warehouse errors often put the detail on the second line ("SQL compilation error:\n...").
+  parts = []
+  for l in split(replace(str(text), "\r", ""), "\n") {
+    if !blank(trim(l)) { push(parts, trim(l)) }
+  }
+  s = join(parts, " ")
   if len(s) > 500 { s = slice(s, 0, 500) + "..." }
   return s
 }
@@ -245,7 +250,8 @@ fn wh_explain(cfg, name, target, sql, analyze) {
 # {bytes, text}: what running the query would scan, without running it. Only BigQuery has a free dry run.
 fn wh_estimate(cfg, name, target, sql) {
   if target["type"] != "bigquery" {
-    throw f"a free dry run is only available for BigQuery targets; use Explain for {WH_LABELS[target['type']]}"
+    label = wh_label(target["type"])
+    throw f"a free dry run is only available for BigQuery targets; use Explain for {label}"
   }
   if blank(sql) || blank(trim(sql)) { throw "type a query first" }
   problem = wh_problem(target, sql)

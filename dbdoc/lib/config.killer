@@ -8,7 +8,7 @@ import "util.killer"
 import "warehouse.killer"
 
 # Every database type dbdoc knows. kind: "network" (host or via tunnel), "file" (a local file),
-# "aws" (an AWS service API). lang: what `dbdoc query` takes ("sql", "redis", "mongo", "partiql", "search"; null: not queryable yet).
+# "aws" (an AWS service API), "lake" (files / Iceberg read by DuckDB), "odbc" (an ODBC connection string). lang: what `dbdoc query` takes ("sql", "redis", "mongo", "partiql", "search"; null: not queryable yet).
 # ClickHouse and SQL Server take "sql" but have their own read-only guards (see guard_problem).
 DRIVERS = {
   "postgres": {"label": "PostgreSQL", "kind": "network", "port": 5432, "lang": "sql", "needs_user": true},
@@ -27,7 +27,12 @@ DRIVERS = {
   "trino": {"label": "Trino / Presto", "kind": "network", "port": 8080, "lang": "sql", "needs_user": true},
   "snowflake": {"label": "Snowflake", "kind": "cloud", "port": null, "lang": "sql", "needs_user": false},
   "bigquery": {"label": "BigQuery", "kind": "cloud", "port": null, "lang": "sql", "needs_user": false},
-  "databricks": {"label": "Databricks SQL", "kind": "cloud", "port": null, "lang": "sql", "needs_user": false}
+  "databricks": {"label": "Databricks SQL", "kind": "cloud", "port": null, "lang": "sql", "needs_user": false},
+  "cassandra": {"label": "Cassandra / ScyllaDB / Keyspaces", "kind": "network", "port": 9042, "lang": "cql", "needs_user": false},
+  "oracle": {"label": "Oracle (ODBC)", "kind": "network", "port": 1521, "lang": "sql", "needs_user": true},
+  "odbc": {"label": "ODBC data source", "kind": "odbc", "port": null, "lang": "sql", "needs_user": false},
+  "s3": {"label": "S3 / folder files", "kind": "lake", "port": null, "lang": "sql", "needs_user": false},
+  "iceberg": {"label": "Apache Iceberg", "kind": "lake", "port": null, "lang": "sql", "needs_user": false}
 }
 TARGET_TYPES = sorted(keys(DRIVERS))
 
@@ -183,6 +188,29 @@ fn is_number(v) {
   return type(v) == "number"
 }
 
+# s3 / iceberg (DuckDB lake sources) and odbc targets have no host to check.
+fn lake_odbc_config_problems(where, t) {
+  ty = t["type"]
+  out = []
+  if ty == "s3" {
+    u = t["url"]
+    if blank(u) && blank(t["path"]) { push(out, f"{where} needs \"url\" (s3://bucket/prefix/) or \"path\" (a local folder)") }
+    if !blank(u) && !starts_with(lower(u), "s3://") && !starts_with(lower(u), "https://") && !starts_with(lower(u), "http://") { push(out, f"{where}.url must start with s3:// (or http(s)://)") }
+    if t["format"] != null && !(lower(str(t["format"])) in ["parquet", "csv", "json"]) { push(out, f"{where}.format must be parquet, csv or json") }
+    if t["tables"] != null && type(t["tables"]) != "dict" { push(out, f"{where}.tables must be an object of name -> file or glob") }
+  } else if ty == "iceberg" {
+    if blank(t["path"]) && blank(t["url"]) && blank(t["catalog_uri"]) { push(out, f"{where} needs \"path\" (a table or warehouse folder, local or s3://) or \"catalog_uri\" (an Iceberg REST catalog)") }
+  } else if ty == "odbc" {
+    cs = t["connection_string"]
+    if blank(cs) && blank(t["dsn"]) { push(out, f"{where} needs \"connection_string\" or \"dsn\"") }
+    if !blank(cs) && (index_of(lower(cs), ";pwd=") >= 0 || starts_with(lower(cs), "pwd=") || index_of(lower(cs), "password=") >= 0) {
+      push(out, f"{where}.connection_string must not hold a password; use \"auth\"")
+    }
+  }
+  if t["access"] == "write" { push(out, f"{where}.access write is not supported for {ty}") }
+  return out
+}
+
 # Every problem found in the config, as human-readable strings. An empty list means it is usable.
 fn validate_config(cfg) {
   problems = []
@@ -212,7 +240,7 @@ fn validate_config(cfg) {
       continue
     }
     if t["access"] != null && !(t["access"] in ["read", "write"]) { push(problems, f"{where}.access must be read or write") }
-    if t["access"] == "write" && ty in ["athena", "kore"] { push(problems, f"{where}.access write is not supported for {ty}") }
+    if t["access"] == "write" && ty in ["athena", "kore", "cassandra", "oracle"] { push(problems, f"{where}.access write is not supported for {ty}") }
     if ty == "athena" {
       if blank(t["workgroup"]) && blank(t["output"]) {
         push(problems, f"{where} needs \"workgroup\" or \"output\" (an s3:// results location)")
@@ -232,6 +260,13 @@ fn validate_config(cfg) {
     if wh_is(ty) {
       for p in wh_config_problems(where, t) { push(problems, p) }
       if DRIVERS[ty]["kind"] != "network" { continue }
+    }
+    if DRIVERS[ty]["kind"] == "lake" || ty == "odbc" {
+      for p in lake_odbc_config_problems(where, t) { push(problems, p) }
+      continue
+    }
+    if ty == "oracle" && blank(t["service"]) && blank(t["tns"]) && blank(t["database"]) {
+      push(problems, f"{where} needs \"service\" (the Oracle service name) or \"tns\"")
     }
     if DRIVERS[ty]["kind"] == "file" {
       if blank(t["path"]) && !(ty == "duckdb" && type(t["views"]) == "dict") && !(ty == "kore" && type(t["tables"]) == "dict") {

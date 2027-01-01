@@ -1,0 +1,69 @@
+# The second batch of drivers behind one small interface, so drivers.killer / inspect.killer only need
+# one line each: Cassandra (CQL), Apache Iceberg and S3 / folder file sources (DuckDB), and ODBC / Oracle.
+
+import "cassandra.killer"
+import "lakehouse.killer"
+import "odbc.killer"
+
+fn d2_is(ty) {
+  return ty == "cassandra" || lake_is(ty) || odb_is(ty)
+}
+
+fn d2_problem(target, text) {
+  ty = target["type"]
+  if ty == "cassandra" { return cql_problem(text) }
+  if odb_is(ty) { return odb_problem(target, text) }
+  return read_only_problem(text)
+}
+
+fn d2_run(cfg, name, target, text, max_rows, timeout_s) {
+  ty = target["type"]
+  if ty == "cassandra" { return cql_run(cfg, name, target, text, max_rows, timeout_s) }
+  if odb_is(ty) { return odb_run(cfg, name, target, text, max_rows, timeout_s) }
+  return lake_run(cfg, name, target, text, max_rows)
+}
+
+fn d2_ping(cfg, name, target) {
+  ty = target["type"]
+  if ty == "cassandra" { return cql_ping(cfg, name, target) }
+  if odb_is(ty) { return odb_ping(cfg, name, target) }
+  return lake_ping(cfg, name, target)
+}
+
+fn d2_tables(cfg, name, target) {
+  ty = target["type"]
+  if ty == "cassandra" { return cql_tables(cfg, name, target) }
+  if odb_is(ty) { return odb_tables(cfg, name, target) }
+  return lake_tables(cfg, name, target)
+}
+
+fn d2_columns(cfg, name, target, schema, table) {
+  ty = target["type"]
+  if ty == "cassandra" { return cql_columns(cfg, name, target, schema, table) }
+  if odb_is(ty) { return odb_columns(cfg, name, target, schema, table) }
+  return lake_columns(cfg, name, target, schema, table)
+}
+
+# Where the data lives, for the targets list (never shows the connection string: it may hold secrets).
+fn d2_where(t) {
+  if t["type"] == "odbc" {
+    if !blank(t["dsn"]) { return "ODBC DSN " + str(t["dsn"]) }
+    for part in odb_parts(t["connection_string"]) {
+      k = index_of(part, "=")
+      if k > 0 && lower(trim(slice(part, 0, k))) == "driver" { return "ODBC " + trim(slice(part, k + 1, len(part))) }
+    }
+    return "ODBC connection string"
+  }
+  if !blank(t["catalog_uri"]) { return "REST catalog " + str(t["catalog_uri"]) }
+  loc = t["url"]
+  if blank(loc) { loc = t["path"] }
+  return str(loc)
+}
+
+# null: the generic columns-only inspector is used (ODBC).
+fn d2_table_info(cfg, name, target, schema, table) {
+  ty = target["type"]
+  if ty == "cassandra" { return cql_table_info(cfg, name, target, schema, table) }
+  if lake_is(ty) { return lake_table_info(cfg, name, target, schema, table) }
+  return null
+}

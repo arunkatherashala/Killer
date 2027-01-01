@@ -28,7 +28,7 @@ test "validation names each broken field" {
   cfg["targets"]["pg"]["via"]["kube"] = "missing"
   cfg["targets"]["pg"]["tls"]["mode"] = "maybe"
   cfg["targets"]["lake"] = {"type": "athena", "output": "http://x"}
-  cfg["targets"]["bad"] = {"type": "oracle"}
+  cfg["targets"]["bad"] = {"type": "informix"}
   cfg["targets"]["iam"] = {"type": "postgres", "host": "h", "user": "u", "auth": {"type": "iam_rds"}, "tls": {"mode": "prefer"}}
   text = join(validate_config(cfg), "\n")
   assert_contains(text, "targets.pg.via.kube 'missing' is not defined")

@@ -1,0 +1,84 @@
+# Tiny CPU / memory indicator on Home target cards whose host is this machine (SQLite, DuckDB,
+# localhost servers). Cards are re-rendered by the home view, so a MutationObserver on the card
+# list re-adds the indicator; one shared local sample is taken every 15 s while Home is shown.
+
+hm_home = {"sources": null, "sample": null, "timer": null, "obs": null, "box": null, "busy": false}
+
+fn hm_home_init() {
+    app_on("view", fn(id) { hm_home_view(id) })
+    app_on("overview", fn(x) { hm_home["sources"] = null })
+}
+
+fn hm_home_view(id) {
+    h = hm_home
+    if h["timer"] != null { clear_timer(h["timer"]) }
+    h["timer"] = null
+    if id != "home" { return null }
+    hm_home_watch()
+    h["timer"] = set_interval(fn() { hm_home_tick() }, 15000)
+    hm_home_tick()
+}
+
+fn hm_home_watch() {
+    h = hm_home
+    box = by_id("wowCards")
+    if box == null || box == h["box"] { return null }
+    if h["obs"] != null { h["obs"].disconnect() }
+    h["box"] = box
+    h["obs"] = new MutationObserver(fn(muts) { hm_home_decorate() })
+    h["obs"].observe(box, {"childList": true})
+}
+
+fn hm_home_local() {
+    out = []
+    src = hm_home["sources"]
+    if src == null { return out }
+    for s in src { if s["source"] == "local" { push(out, s["target"]) } }
+    return out
+}
+
+async fn hm_home_tick() {
+    h = hm_home
+    if app_state["view"] != "home" || document.hidden || h["busy"] { return null }
+    h["busy"] = true
+    hm_home_watch()
+    try {
+        if h["sources"] == null {
+            r = await app_api("GET", "/api/host/sources", null)
+            h["sources"] = r["sources"] ?? []
+        }
+        loc = hm_home_local()
+        if len(loc) > 0 {
+            h["sample"] = await app_api("POST", "/api/host/sample", {"target": loc[0], "db": false})
+        }
+    } catch (e) {
+        h["sample"] = null
+    }
+    h["busy"] = false
+    hm_home_decorate()
+}
+
+fn hm_home_decorate() {
+    h = hm_home
+    s = h["sample"]
+    box = by_id("wowCards")
+    if box == null || s == null { return null }
+    loc = hm_home_local()
+    for c in box.querySelectorAll(".wow-card") { hm_home_card(c, loc, s) }
+}
+
+fn hm_home_card(c, loc, s) {
+    nm = c.getAttribute("data-target")
+    if !(nm in loc) { return null }
+    b = c.querySelector(".wow-card-b")
+    if b == null { return null }
+    old = b.querySelector(".hm-mini")
+    key = hm_pct_text(s["cpu_pct"]) + "|" + hm_pct_text(s["mem_pct"])
+    if old != null && old.getAttribute("data-k") == key { return null }
+    tip = "This machine (" + str(s["os"] ?? "local") + "): CPU " + hm_pct_text(s["cpu_pct"]) + ", memory " + hm_pct_text(s["mem_pct"]) + ". Open Monitor for the Host section."
+    mini = el("span", {"class": "hm-mini", "title": tip, "data-k": key}, [
+        el("span", {}, ["cpu", hm_bar(s["cpu_pct"])]),
+        el("span", {}, ["mem", hm_bar(s["mem_pct"])])
+    ])
+    if old != null { b.replaceChild(mini, old) } else { b.insertBefore(mini, b.firstChild) }
+}

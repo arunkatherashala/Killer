@@ -1,0 +1,230 @@
+# "Host" section of the Monitor view: CPU and memory rings, disk usage bars per mount, disk IO and
+# network sparklines and a badge saying where the numbers come from. It follows the monitor's
+# target, interval and Start/Pause state through a cheap 1 s check that runs only while the Monitor
+# view is shown, so ops_monitor.killer needs no changes.
+
+HM_KEEP = 120
+HM_RING_C = 163.36
+hm_ui = {"target": null, "hist": [], "watch": null, "busy": false, "last_at": 0, "last": null, "error": null}
+
+fn hm_host_init() {
+    app_on("view", fn(id) { hm_host_view(id) })
+}
+
+fn hm_host_view(id) {
+    h = hm_ui
+    if h["watch"] != null { clear_timer(h["watch"]) }
+    h["watch"] = null
+    if id != "monitor" { return null }
+    hm_host_mount()
+    h["watch"] = set_interval(fn() { hm_host_check() }, 1000)
+    hm_host_check()
+}
+
+fn hm_host_mount() {
+    if by_id("hmHost") != null { return null }
+    anchor = by_id("mSessions")
+    if anchor == null { return null }
+    box = el("div", {"id": "hmHost"}, [
+        el("div", {"class": "sect"}, [
+            el("h2", {"text": "Host"}),
+            el("span", {"id": "hmSrc", "class": "badge hm-src none", "text": "…"}),
+            el("span", {"class": "muted", "id": "hmInfo"})
+        ]),
+        el("div", {"class": "hm-top"}, [
+            hm_ring("hmCpu", "CPU"),
+            hm_ring("hmMem", "Memory"),
+            el("div", {"class": "hm-disks", "id": "hmDisks"})
+        ]),
+        el("div", {"class": "panels", "id": "hmPanels", "style": "margin-top:8px"}),
+        el("div", {"class": "hm-notes", "id": "hmNotes"})
+    ])
+    anchor.parentNode.insertBefore(box, anchor.nextSibling)
+}
+
+fn hm_ring(id, title) {
+    svg = ops_sv("svg", {"viewBox": "0 0 64 64"})
+    svg.appendChild(ops_sv("circle", {"class": "bg", "cx": "32", "cy": "32", "r": "26", "fill": "none", "stroke-width": "7"}))
+    svg.appendChild(ops_sv("circle", {"class": "fg", "id": id + "Arc", "cx": "32", "cy": "32", "r": "26", "fill": "none", "stroke-width": "7",
+        "stroke": "var(--ok)", "stroke-linecap": "round", "transform": "rotate(-90 32 32)",
+        "stroke-dasharray": str(HM_RING_C), "stroke-dashoffset": str(HM_RING_C)}))
+    lbl = ops_sv("text", {"class": "lbl", "id": id + "Val", "x": "32", "y": "37", "text-anchor": "middle"})
+    lbl.textContent = "–"
+    svg.appendChild(lbl)
+    return el("div", {"class": "hm-ring"}, [svg, el("div", {}, [
+        el("div", {"class": "t", "text": title}),
+        el("div", {"class": "s", "id": id + "Sub", "text": ""})
+    ])])
+}
+
+fn hm_ring_set(id, p, sub) {
+    arc = by_id(id + "Arc")
+    if arc == null { return null }
+    v = 0
+    if p != null { v = min(100, max(0, p)) }
+    arc.setAttribute("stroke-dashoffset", str(HM_RING_C * (1 - v / 100)))
+    lv = hm_level(p)
+    col = "var(--ok)"
+    if lv != "" { col = "var(--" + lv + ")" }
+    arc.setAttribute("stroke", col)
+    by_id(id + "Val").textContent = hm_pct_text(p)
+    by_id(id + "Sub").textContent = sub
+}
+
+fn hm_host_check() {
+    h = hm_ui
+    m = ops_mon
+    if app_state["view"] != "monitor" || document.hidden { return null }
+    if by_id("hmHost") == null { hm_host_mount() }
+    if m["target"] != h["target"] {
+        h["target"] = m["target"]
+        h["hist"] = []
+        h["last"] = null
+        h["error"] = null
+        h["last_at"] = 0
+        hm_host_render()
+    }
+    if h["target"] == null || !m["running"] || h["busy"] { return null }
+    every = ops_num(ops_value("mEvery"))
+    if every == null { every = 10000 }
+    if time_ms() - h["last_at"] < every { return null }
+    hm_host_tick()
+}
+
+async fn hm_host_tick() {
+    h = hm_ui
+    name = h["target"]
+    h["busy"] = true
+    h["last_at"] = time_ms()
+    try {
+        r = await app_api("POST", "/api/host/sample", {"target": name})
+        if h["target"] == name {
+            h["last"] = r
+            h["error"] = null
+            push(h["hist"], r)
+            if len(h["hist"]) > HM_KEEP { h["hist"] = slice(h["hist"], 1, len(h["hist"])) }
+        }
+    } catch (e) {
+        if h["target"] == name { h["error"] = str(e) }
+    }
+    h["busy"] = false
+    hm_host_render()
+}
+
+fn hm_gb(b) {
+    if b == null { return "–" }
+    return ops_fmt_bytes(b)
+}
+
+fn hm_host_render() {
+    h = hm_ui
+    if by_id("hmHost") == null { return null }
+    r = h["last"]
+    src = by_id("hmSrc")
+    info = by_id("hmInfo")
+    if r == null {
+        src.className = "badge hm-src none"
+        src.textContent = "…"
+        src.title = ""
+        t = "Start the monitor to sample the host."
+        if ops_mon["running"] { t = "Sampling the host..." }
+        if h["error"] != null { t = h["error"] }
+        info.textContent = t
+        hm_ring_set("hmCpu", null, "")
+        hm_ring_set("hmMem", null, "")
+        clear_children(by_id("hmDisks"))
+        clear_children(by_id("hmPanels"))
+        clear_children(by_id("hmNotes"))
+        return null
+    }
+    s = r["source"] ?? "none"
+    src.className = "badge hm-src " + s
+    src.textContent = r["source_label"] ?? s
+    src.title = r["source_help"] ?? ""
+    bits = []
+    if r["os"] != null { push(bits, str(r["os"])) }
+    if r["via"] != null { push(bits, "via " + str(r["via"])) }
+    if r["ms"] != null { push(bits, str(r["ms"]) + " ms") }
+    if h["error"] != null { push(bits, "last error: " + h["error"]) }
+    info.textContent = join(bits, " · ")
+    hidden = s == "none"
+    by_id("hmHost").querySelector(".hm-top").style.display = hidden ? "none" : ""
+    by_id("hmPanels").style.display = hidden ? "none" : ""
+
+    cs = ""
+    if r["cpus"] != null { cs = str(r["cpus"]) + " CPUs" }
+    ld = r["load"]
+    if ld != null && len(ld) > 0 && ld[0] != null { cs = cs + " · load " + str(round(ld[0] * 100) / 100) }
+    if r["run_queue"] != null { cs = cs + " · queue " + str(r["run_queue"]) }
+    hm_ring_set("hmCpu", r["cpu_pct"], cs)
+    ms = ""
+    if r["mem_total"] != null { ms = hm_gb(r["mem_used"]) + " of " + hm_gb(r["mem_total"]) }
+    sw = r["swap"]
+    if sw != null && sw["used"] != null && sw["used"] > 0 { ms = ms + " · swap " + hm_gb(sw["used"]) }
+    hm_ring_set("hmMem", r["mem_pct"], ms)
+
+    rows = [el("div", {"class": "t", "text": "Disks", "style": "font-weight:600;margin-bottom:4px"})]
+    disks = r["disk"] ?? []
+    for d in disks { push(rows, hm_disk_row(d)) }
+    if len(disks) == 0 { push(rows, el("div", {"class": "muted", "text": "no disk data from this source"})) }
+    ops_replace(by_id("hmDisks"), rows)
+
+    ts = []
+    for x in h["hist"] { push(ts, x["ts"]) }
+    pans = []
+    push(pans, hm_spark_panel("Disk read", "B/s", fn(x) { return (x["io"] ?? {})["read_bps"] }))
+    push(pans, hm_spark_panel("Disk write", "B/s", fn(x) { return (x["io"] ?? {})["write_bps"] }))
+    push(pans, hm_spark_panel("Disk IOPS", "", fn(x) { return (x["io"] ?? {})["iops"] }))
+    push(pans, hm_spark_panel("Network in", "B/s", fn(x) { return (x["net"] ?? {})["rx_bps"] }))
+    push(pans, hm_spark_panel("Network out", "B/s", fn(x) { return (x["net"] ?? {})["tx_bps"] }))
+    db = r["db"]
+    if db != null && db["size_bytes"] != null {
+        push(pans, hm_spark_panel("DB size", "B", fn(x) { return (x["db"] ?? {})["size_bytes"] }))
+    }
+    ops_replace(by_id("hmPanels"), pans)
+
+    notes = r["notes"] ?? []
+    nk = []
+    if r["error"] != null { push(nk, ops_msg("warn", str(r["error"]))) }
+    for n in notes { push(nk, el("div", {"text": "note: " + str(n)})) }
+    ops_replace(by_id("hmNotes"), nk)
+}
+
+fn hm_disk_row(d) {
+    v = hm_gb(d["used"]) + " / " + hm_gb(d["total"])
+    if d["total"] == null { v = "" }
+    io = []
+    if d["read_bps"] != null { push(io, "r " + ops_fmt_val(d["read_bps"], "B/s")) }
+    if d["write_bps"] != null { push(io, "w " + ops_fmt_val(d["write_bps"], "B/s")) }
+    tip = str(d["mount"]) + ": " + hm_pct_text(d["pct"]) + " used"
+    if len(io) > 0 { tip = tip + " · " + join(io, " ") }
+    if d["iops"] != null { tip = tip + " · " + str(round(d["iops"])) + " IOPS" }
+    return el("div", {"class": "hm-disk", "title": tip}, [
+        el("span", {"class": "m", "text": str(d["mount"])}),
+        hm_bar(d["pct"]),
+        el("span", {"class": "v", "text": hm_pct_text(d["pct"]) + "  " + v})
+    ])
+}
+
+fn hm_spark_panel(title, unit, pick) {
+    vals = []
+    for x in hm_ui["hist"] { push(vals, pick(x)) }
+    ts = []
+    for x in hm_ui["hist"] { push(ts, x["ts"]) }
+    cur = null
+    if len(vals) > 0 { cur = vals[len(vals) - 1] }
+    pv = "–"
+    if cur != null { pv = ops_fmt_val(cur, unit) }
+    wrap = el("div", {"class": "panel"}, [
+        el("div", {"class": "pt", "text": title}),
+        el("div", {"class": "pv", "text": pv}),
+        el("div", {"class": "ps", "text": "host." + hm_metric_name(title)})
+    ])
+    wrap.appendChild(ops_spark(vals, ts, unit, wrap))
+    return wrap
+}
+
+fn hm_metric_name(title) {
+    n = {"Disk read": "disk_read_bps", "Disk write": "disk_write_bps", "Disk IOPS": "disk_iops", "Network in": "net_rx_bps", "Network out": "net_tx_bps", "DB size": "db_size_bytes"}
+    return n[title] ?? title
+}

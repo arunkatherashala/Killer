@@ -1,0 +1,39 @@
+# Platform module (prefix pf_): team saved queries (pf_saved.killer). The "Saved queries" tool
+# that query_all.killer registers opens pf_sv_open_drawer() through q_open_snippets().
+
+import "pf_saved.killer"
+
+fn pf_style() {
+    add_style(css({
+        ".pf-tabs": {"display": "flex", "gap": "6px"},
+        ".pf-tab": {"border-radius": "14px", "padding": "4px 12px"},
+        ".pf-tab.on": {"background": "var(--accent)", "color": "#fff", "border-color": "var(--accent)"},
+        "#pfFilter": {"padding": "5px 8px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--bg)", "color": "var(--text)"},
+        ".pf-list": {"display": "flex", "flex-direction": "column", "gap": "8px"},
+        ".pf-q": {"border": "1px solid var(--line)", "border-radius": "6px", "padding": "8px 10px", "display": "flex", "flex-direction": "column", "gap": "5px"},
+        ".pf-head": {"display": "flex", "flex-wrap": "wrap", "gap": "6px", "align-items": "center"},
+        ".pf-head .sn": {"font-weight": "600"},
+        ".pf-folder": {"color": "var(--muted)"},
+        ".pf-tag": {"font-size": "11px", "color": "var(--accent)"},
+        ".pf-src": {"font-size": "11px", "color": "var(--muted)", "border": "1px solid var(--line)", "border-radius": "8px", "padding": "0 6px"},
+        ".pf-sql": {"font-family": "var(--mono)", "font-size": "12px", "color": "var(--muted)", "white-space": "pre-wrap", "word-break": "break-word", "max-height": "90px", "overflow": "auto"},
+        ".pf-btns": {"display": "flex", "gap": "6px", "flex-wrap": "wrap"},
+        ".pf-foot": {"font-size": "11px", "word-break": "break-all"},
+        ".pf-field": {"display": "flex", "gap": "8px", "align-items": "center"},
+        ".pf-field > span": {"width": "110px", "color": "var(--muted)"},
+        ".pf-field input, .pf-field select": {"flex": "1", "padding": "5px 8px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--bg)", "color": "var(--text)"}
+    }), "pf")
+}
+
+fn pf_init() {
+    pf_style()
+    # Load team queries once the config is known, so they are in the command palette.
+    app_on("overview", fn(ov) { pf_sv_load() })
+    app_command("pf.saved", "Saved queries: Team and Mine", "Tools", fn() { pf_sv_open_drawer() }, null)
+}
+
+# Opens the Saved queries drawer on one tab ("team" or "mine").
+fn pf_sv_show(tab) {
+    pf_sv["tab"] = tab
+    pf_sv_open_drawer()
+}

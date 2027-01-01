@@ -19,6 +19,12 @@ fn wh_is(ty) {
   return ty in WH_TYPES
 }
 
+fn wh_label(ty) {
+  l = WH_LABELS[ty]
+  if l == null { return str(ty) }
+  return l
+}
+
 fn wh_auth_type(t) {
   a = t["auth"]
   if type(a) == "dict" && !blank(a["type"]) { return a["type"] }
