@@ -1030,7 +1030,14 @@ impl<'a> Parser<'a> {
             return Ok(Expr::Dict(pairs));
         }
         loop {
-            let key = self.parse_expr(0)?;
+            // Unquoted identifier keys: {name: "Alice"} means {"name": "Alice"}
+            let key = match (self.peek().cloned(), self.t.get(self.i + 1).map(|x| &x.kind)) {
+                (Some(TokenKind::Identifier(name)), Some(TokenKind::Colon)) => {
+                    self.advance();
+                    Expr::String(name)
+                }
+                _ => self.parse_expr(0)?,
+            };
             self.expect(":", matches!(self.peek(), Some(TokenKind::Colon)))?;
             self.advance();
             let val = self.parse_expr(0)?;

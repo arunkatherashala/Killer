@@ -5307,7 +5307,16 @@ fn compile_expr_str(
         let inner = expr[1..expr.len() - 1].trim();
         if let Some(entries) = split_dict_literal_entries(inner) {
             for (key_src, val_src) in &entries {
-                compile_expr_str(key_src, line_no, state, context)?;
+                // Unquoted identifier keys: {name: "Alice"} means {"name": "Alice"}
+                let k = key_src.trim();
+                if !k.is_empty()
+                    && k.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                    && k.chars().all(|c| c.is_alphanumeric() || c == '_')
+                {
+                    state.instructions.push(Instruction::ConstStr(k.into()));
+                } else {
+                    compile_expr_str(key_src, line_no, state, context)?;
+                }
                 compile_expr_str(val_src, line_no, state, context)?;
             }
             state.instructions.push(Instruction::BuildDict(entries.len()));

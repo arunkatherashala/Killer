@@ -1,0 +1,25 @@
+/// Killer Standard Library: Result & Option (Rust-style safe errors)
+kfn Ok(v) {
+    return {
+        "success": true,
+        "value": v
+    };
+}
+kfn Err(e) {
+    return {
+        "success": false,
+        "error": e
+    };
+}
+kfn is_ok(r) { return r["success"]; }
+kfn unwrap_or(r, d) {
+    if (r["success"]) { return r["value"]; }
+    return d;
+}
+kfn Some(v) {
+    return {
+        "some": true,
+        "value": v
+    };
+}
+kfn is_some(o) { return o["some"]; }

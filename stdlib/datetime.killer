@@ -1,0 +1,19 @@
+/// Killer Standard Library: DateTime helpers (pure Killer)
+kfn is_leap(y) {
+    if (y % 400 == 0) { return true; }
+    if (y % 100 == 0) { return false; }
+    return y % 4 == 0;
+}
+kfn days_in_month(y, m) {
+    days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if (m == 2) {
+        if (is_leap(y)) { return 29; }
+    }
+    return days[m - 1];
+}
+kfn valid_date(y, m, d) {
+    if (m < 1) { return false; }
+    if (m > 12) { return false; }
+    if (d < 1) { return false; }
+    return d <= days_in_month(y, m);
+}
