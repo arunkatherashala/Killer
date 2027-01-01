@@ -4,3 +4,10 @@ dbdoc.json
 *.pem
 *.log
 .dbdoc/
+
+# Release output, prebuilt UI page, personal saved queries, backups (platform)
+dist/
+ui_app/page.html
+ui_app/page.hash
+*.local.kore
+*.kore.bak
