@@ -159,7 +159,7 @@ async fn sec_scan_now() {
     try {
         r = await app_api("POST", "/api/security/scan", {"target": name})
         sec_st["scan"][name] = r
-        if sec_st["tab"] != "findings" && sec_st["tab"] != "access" { sec_st["tab"] = "findings" }
+        sec_st["tab"] = "findings"
         sec_render()
         c = r["counts"]
         kind = "ok"

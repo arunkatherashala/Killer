@@ -564,7 +564,12 @@ fn dq_query(cfg, name, t, sql, max_rows, timeout) {
 }
 
 fn dq_samples(cfg, name, t, d, r, res, timeout) {
-  if res["status"] == "pass" || res["status"] == "error" { return res }
+  if res["status"] == "error" { return res }
+  if res["status"] == "pass" {
+    # no extra query: just the SQL that lists the rows the rule would flag, for "open in Query"
+    try { res["sql"] = dq_rule_sql(d, r)["list_sql"] } catch e { }
+    return res
+  }
   try {
     q = dq_rule_sql(d, r)
     res["sql"] = q["list_sql"]

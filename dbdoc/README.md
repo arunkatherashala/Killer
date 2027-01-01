@@ -278,6 +278,79 @@ Override the choice with `"host_metrics": "local" | "cloudwatch" | "kube" | "non
 Monitor has a Host section and Home cards show CPU/mem for local targets. Alert rules can use the `host.*`
 metric names (`host.cpu_pct`, `host.mem_pct`, `host.disk_pct`, ...).
 
+### Alerts and scheduled jobs (`dbdoc watch`)
+
+Add a `watch` section to your config:
+
+```json
+"watch": {
+  "interval": "60s",
+  "timezone": "local",
+  "in_ui": false,
+  "notify": {
+    "default": ["ops"],
+    "channels": {
+      "ops":   {"type": "webhook", "url": "env:ALERT_HOOK_URL"},
+      "chat":  {"type": "slack", "url": "env:SLACK_HOOK_URL", "min_severity": "critical"},
+      "team":  {"type": "teams", "url": "env:TEAMS_HOOK_URL"},
+      "local": {"type": "desktop"},
+      "log":   {"type": "command", "command": "my-alert-script"},
+      "mail":  {"type": "email", "smtp": "mail.example.com:465", "from": "dbdoc@example.com", "to": ["ops@example.com"], "user": "env:SMTP_USER", "password": "env:SMTP_PASS"}
+    }
+  },
+  "rules": [
+    {"name": "slow-db",  "kind": "threshold", "target": "prod", "metric": "response_ms", "op": ">", "value": 500, "for": 3, "cooldown": "10m"},
+    {"name": "host-cpu", "kind": "threshold", "target": "local", "metric": "host.cpu_pct", "op": ">", "value": 90, "for": "5m"},
+    {"name": "conn-odd", "kind": "anomaly", "target": "prod", "metric": "connections", "sensitivity": 3, "warmup": 10, "direction": "up"},
+    {"name": "stuck-orders", "kind": "query", "target": "prod", "sql": "select count(*) as n from orders where status = 'stuck'", "column": "n", "op": ">", "value": 0, "severity": "critical", "notify": ["chat"]},
+    {"name": "prod-down", "kind": "down", "target": "prod", "after": 3}
+  ],
+  "jobs": [
+    {"name": "open-list", "kind": "query", "target": "prod", "sql": "select id from orders where status = 'open'", "every": "15m"},
+    {"name": "nightly-snapshot", "kind": "snapshot", "target": "prod", "cron": "0 3 * * *"},
+    {"name": "nightly-backup", "kind": "backup", "target": "prod", "cron": "30 2 * * *"},
+    {"name": "weekly-quality", "kind": "quality", "target": "prod", "cron": "0 6 * * 1"},
+    {"name": "bench", "kind": "bench", "target": "prod", "every": "1d", "enabled": false},
+    {"name": "security", "kind": "security", "target": "prod", "every": "1d"}
+  ]
+}
+```
+
+- **Rules** move through ok → pending → firing → resolved. `for` is a number of checks or a duration;
+  `cooldown` and `repeat` limit how often a rule notifies again. Anomaly rules learn an EWMA baseline per target
+  and metric (kept in `DBDOC_HOME`) and fire when the z-score passes `sensitivity` after `warmup` samples.
+- **Notifications** go out on firing and on resolved, with duplicates suppressed. `env:NAME` keeps URLs and
+  secrets out of the file. Email supports implicit TLS (port 465) or a plain relay only; STARTTLS is not
+  supported, so use a webhook or `command` channel instead.
+- **Jobs** use `cron` (5 fields) or `every` (`30s`, `15m`, `1d`). Query job results are saved under
+  `DBDOC_HOME/jobs`, with a notification when rows > 0.
+- `dbdoc ui --watch` (or `watch.in_ui: true`) runs rules and jobs inside the UI server.
+
+In the UI, the **Alerts** view shows firing and pending alerts and lets you manage rules (enable/disable, edit,
+add, test now, anomaly sensitivity). It also has a history timeline, notifier setup with "Send test", and a
+Jobs tab (next run, last status, run now). Saving writes the config and keeps a `.bak`.
+
+### Backup, restore and import
+
+Backups go to `~/.dbdoc/backups/<target>/<time>/` (or `$DBDOC_HOME/backups`) with a `manifest.kore` listing
+tables, row counts, sizes and SHA-256 hashes. The source is never written to.
+
+| Database | How it is backed up |
+|---|---|
+| SQLite | `VACUUM INTO` |
+| DuckDB | `EXPORT DATABASE` (Parquet) or a file copy |
+| PostgreSQL / MySQL | `pg_dump` / `mysqldump` when installed (password passed through the environment or a temporary file, never on the command line), otherwise a built-in logical dump in a read-only transaction |
+| MongoDB | collections as JSON lines |
+
+Restore and import only go to targets with `"access": "write"`:
+- Restore shows a plan first. SQLite and DuckDB restores write a new file next to the target unless you pass
+  `--replace`; replacing, or restoring into production, needs the target name typed to confirm.
+- Import infers column types and runs in one transaction with batched inserts; a bad row rolls everything back.
+  `--dry-run` inserts every row and then rolls back.
+
+In the UI: **Tools → Backup & restore** (run with progress; list with verify, restore and delete; retention) and
+**Tools → Import data** (drag and drop up to 20 MB, editable inferred schema, dry run).
+
 ### Saved queries
 
 Team queries live in `dbdoc.queries.kore` next to the config (commit it); personal ones stay in the browser or
@@ -377,6 +450,14 @@ dbdoc diagnose orders-dev --cloudwatch 60
 dbdoc pii orders-dev
 dbdoc replay orders-new --from orders-dev --days 7
 dbdoc estimate bigquery "select ..."  bytes a BigQuery query would scan (dry run)
+dbdoc watch [--once]                  run alert rules and scheduled jobs (or a single cycle)
+dbdoc alerts list | test <rule> | history | check
+dbdoc jobs list | run <job>
+dbdoc backup <target> [--tables a,b] [--exclude c] [--compress] [--keep N] [--days D] [--out DIR]
+dbdoc backups [target] [--json]       list backups; also backups rm <backup>, backups prune <target> --keep N|--days D
+dbdoc verify <backup>                 manifest, SHA-256, row counts, SQLite integrity_check
+dbdoc restore <backup> --to <target> [--replace] [--yes]
+dbdoc import <file> --to <target> --table <name> [--create|--append] [--dry-run] [--format csv|tsv|json|jsonl|parquet|kore]
 dbdoc top orders-dev [--once] [--json] [--no-db]   live host + database dashboard
 dbdoc saved list | run <name> [target] --param status=open | add <name> "<sql>" [--folder F --tags a,b --mine] | rm <name>
 dbdoc version [--check]               version, and whether an update is available
