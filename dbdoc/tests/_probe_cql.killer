@@ -1,0 +1,11 @@
+﻿import "../lib/cassandra.killer"
+import "mocks/cql_mock.killer"
+b = cqlm_types()
+println(len(b))
+r = cql_parse_result(b)
+println(len(r["columns"]), len(r["rows"]))
+i = 0
+for c in r["columns"] {
+  try { println(c["name"], cql_decode(c["type"], r["rows"][0][i])) } catch e { println("FAIL", c["name"], e, r["rows"][0][i]) }
+  i = i + 1
+}

@@ -1,0 +1,183 @@
+import "../lib/platform.killer"
+
+fn pft_dir(tag) {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  d = pathJoin(base, "dbdoc-test-platform-" + tag + "-" + str(time_ms()))
+  mkdir(d)
+  env_set("DBDOC_HOME", pathJoin(d, "home"))
+  return d
+}
+
+test "versions compare numerically and prereleases sort first" {
+  assert_eq(pf_version_cmp("0.10.0", "0.9.9"), 1)
+  assert_eq(pf_version_cmp("v1.2.3", "1.2.3"), 0)
+  assert_eq(pf_version_cmp("1.2", "1.2.1"), -1)
+  assert_eq(pf_version_cmp("1.2.0-rc.1", "1.2.0"), -1)
+  assert_eq(pf_version_cmp("1.2.0", "1.2.0-rc.2"), 1)
+  assert_throws(fn() { pf_version_parts("latest") })
+}
+
+test "release feed: GitHub format, lists skip drafts, asset for the platform" {
+  one = "{\"tag_name\": \"v0.3.0\", \"html_url\": \"https://example.com/r\", \"assets\": [{\"name\": \"dbdoc-0.3.0-windows-x64.zip\", \"browser_download_url\": \"https://example.com/w.zip\"}, {\"name\": \"dbdoc-0.3.0-linux-x64.tar.gz\", \"browser_download_url\": \"https://example.com/l.tgz\"}, {\"name\": \"SHA256SUMS\", \"browser_download_url\": \"https://example.com/s\"}]}"
+  r = pf_parse_release(one, "https://example.com/feed")
+  assert_eq(r["version"], "0.3.0")
+  assert_eq(pf_pick_asset(r, "windows-x64")["url"], "https://example.com/w.zip")
+  assert_eq(pf_pick_asset(r, "linux-x64")["name"], "dbdoc-0.3.0-linux-x64.tar.gz")
+  assert_eq(pf_pick_asset(r, "macos-arm64"), null)
+  list = "[{\"tag_name\": \"v0.5.0\", \"draft\": true}, {\"tag_name\": \"v0.4.0-rc.1\", \"prerelease\": true}, {\"tag_name\": \"v0.3.1\", \"assets\": []}]"
+  assert_eq(pf_parse_release(list, "x")["version"], "0.3.1")
+  assert_throws(fn() { pf_parse_release("{\"name\": \"no tag\"}", "x") })
+}
+
+test "SHA256SUMS parsing and file hashes" {
+  d = pft_dir("sums")
+  p = pathJoin(d, "a.txt")
+  writeFile(p, "abc")
+  assert_eq(pf_sha256_file(p), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  s = pf_parse_sums("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a.txt\r\n# comment\nBA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD *b.zip\nbad line\n")
+  assert_eq(s["a.txt"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  assert_eq(s["b.zip"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  assert_eq(len(keys(s)), 2)
+}
+
+test "update feed URL precedence" {
+  env_set("DBDOC_UPDATE_URL", "")
+  assert_eq(pf_update_url({}, null), PF_DEFAULT_UPDATE_URL)
+  assert_eq(pf_update_url({"update": {"url": "https://mirror.example.com/latest"}}, null), "https://mirror.example.com/latest")
+  assert_eq(pf_update_url({"update": {"url": "https://mirror.example.com/latest"}}, "file:///x/latest.json"), "file:///x/latest.json")
+}
+
+# Builds a release (archive + SHA256SUMS + latest.json) in a folder and an installed layout, then updates.
+fn pft_release(d, version, good_sum) {
+  rel = pathJoin(d, "rel")
+  mkdir(rel)
+  src = pathJoin(d, "src-" + version)
+  app = pathJoin(src, "dbdoc-" + version)
+  mkdir(app)
+  writeFile(pathJoin(app, "dbdoc.killer"), "# dbdoc " + version + "\n")
+  plat = pf_platform()
+  name = pf_archive_name(version, plat)
+  arch = pathJoin(rel, name)
+  cmd = pf_archive_ext(plat) == "zip" ? ["tar", "-a", "-cf", arch, "-C", src, "dbdoc-" + version] : ["tar", "-czf", arch, "-C", src, "dbdoc-" + version]
+  r = proc_run(cmd, {"timeout_ms": 60000})
+  assert(r["ok"], r["stderr"])
+  sum = good_sum ? pf_sha256_file(arch) : "0000000000000000000000000000000000000000000000000000000000000000"
+  writeFile(pathJoin(rel, "SHA256SUMS"), sum + "  " + name + "\n")
+  feed = pathJoin(rel, "latest.json")
+  writeFile(feed, json_stringify({"tag_name": "v" + version, "assets": [{"name": name, "browser_download_url": arch}, {"name": "SHA256SUMS", "browser_download_url": pathJoin(rel, "SHA256SUMS")}]}))
+  return feed
+}
+
+fn pft_install(d) {
+  inst = pathJoin(d, "inst")
+  mkdir(pathJoin(pathJoin(inst, "versions"), DBDOC_VERSION))
+  writeFile(pathJoin(pathJoin(pathJoin(inst, "versions"), DBDOC_VERSION), "dbdoc.killer"), "# old\n")
+  writeFile(pathJoin(inst, "current"), DBDOC_VERSION + "\n")
+  return inst
+}
+
+test "update downloads, verifies, switches atomically and rolls back" {
+  d = pft_dir("upd")
+  inst = pft_install(d)
+  feed = pft_release(d, "99.0.0", true)
+  chk = pf_check({}, feed)
+  assert(chk["newer"])
+  r = pf_update({}, {"url": feed, "install": inst})
+  assert(r["updated"])
+  assert_eq(pf_read_pointer(inst, "current"), "99.0.0")
+  assert_eq(pf_read_pointer(inst, "previous"), DBDOC_VERSION)
+  assert(fileExists(pathJoin(pathJoin(pathJoin(inst, "versions"), "99.0.0"), "dbdoc.killer")))
+  assert(fileExists(pathJoin(pathJoin(pathJoin(inst, "versions"), DBDOC_VERSION), "dbdoc.killer")))
+  again = pf_update({}, {"url": feed, "install": inst})
+  assert(!again["updated"])
+  rb = pf_rollback(inst)
+  assert_eq(rb["to"], DBDOC_VERSION)
+  assert_eq(pf_read_pointer(inst, "current"), DBDOC_VERSION)
+  assert_eq(pf_read_pointer(inst, "previous"), "99.0.0")
+}
+
+test "update refuses a checksum mismatch and changes nothing" {
+  d = pft_dir("bad")
+  inst = pft_install(d)
+  feed = pft_release(d, "98.0.0", false)
+  assert_throws(fn() { pf_update({}, {"url": feed, "install": inst}) })
+  assert_eq(pf_read_pointer(inst, "current"), DBDOC_VERSION)
+  assert(!fileExists(pathJoin(pathJoin(inst, "versions"), "98.0.0")))
+}
+
+test "prebuilt UI page is used only while the sources hash matches" {
+  d = pft_dir("ui")
+  entry = pathJoin(d, "main.killer")
+  writeFile(entry, "import \"part.killer\"\npart()\n")
+  writeFile(pathJoin(d, "part.killer"), "fn part() { println(\"hi\") }\n")
+  assert_eq(pf_ui_prebuilt(entry), null)
+  b = pf_ui_prebuild(entry)
+  assert(b["bytes"] > 0)
+  page = pf_ui_prebuilt(entry)
+  assert(page != null)
+  assert(contains(page, "<!doctype html>") || contains(page, "<!DOCTYPE html>"))
+  writeFile(pathJoin(d, "part.killer"), "fn part() { println(\"changed\") }\n")
+  assert_eq(pf_ui_prebuilt(entry), null)
+}
+
+test "query parameters are found and filled as SQL literals" {
+  assert_eq(pf_q_params("select * from t where a = {{id}} and b = '{{ name }}' and c = {{id}} and d = {{bad-name}}"), ["id", "name"])
+  sql = "select * from t where id = {{id}} and name = {{name}} and code = '{{code}}'"
+  assert_eq(pf_q_fill(sql, {"id": "42", "name": "O'Neil", "code": "x'y"}, "sql"), "select * from t where id = 42 and name = 'O''Neil' and code = 'x''y'")
+  assert_eq(pf_q_fill("GET user:{{id}}", {"id": "7"}, "redis"), "GET user:7")
+  assert_throws(fn() { pf_q_fill(sql, {"id": "1"}, "sql") })
+}
+
+test "team saved queries: upsert, find, delete with a .bak copy" {
+  d = pft_dir("q")
+  paths = pf_q_paths(pathJoin(d, "dbdoc.json"))
+  assert_eq(paths["team"], pathJoin(d, "dbdoc.queries.kore"))
+  assert_eq(pf_q_read(paths["team"]), [])
+  a = pf_q_upsert(paths["team"], {"name": "Open orders", "sql": "select * from orders where status = {{status}}", "folder": "/sales/", "tags": "Orders, daily ,orders", "target_type": "sqlite", "description": "what is still open"})
+  assert_eq(a["folder"], "sales")
+  assert_eq(a["tags"], ["orders", "daily"])
+  assert_eq(a["params"], ["status"])
+  pf_q_upsert(paths["team"], {"name": "Customers", "sql": "select\n  *\nfrom customers -- \"quoted\"", "target": "shop"})
+  pf_q_upsert(paths["team"], {"name": "open orders", "folder": "sales", "sql": "select 1"})
+  list = pf_q_read(paths["team"])
+  assert_eq(len(list), 2)
+  assert_eq(pf_q_find(list, "sales/open orders")["sql"], "select 1")
+  assert_eq(pf_q_find(list, "customers")["sql"], "select\n  *\nfrom customers -- \"quoted\"")
+  assert_eq(pf_q_find(list, "nope"), null)
+  assert_throws(fn() { pf_q_upsert(paths["team"], {"name": "x", "sql": "select 1", "target_type": "nosuchdb"}) })
+  assert_throws(fn() { pf_q_upsert(paths["team"], {"name": " ", "sql": "select 1"}) })
+  pf_q_delete(paths["team"], "Customers")
+  assert_eq(len(pf_q_read(paths["team"])), 1)
+  assert(fileExists(paths["team"] + ".bak"))
+  assert_eq(len(pf_q_read(paths["team"] + ".bak")), 2)
+  assert_throws(fn() { pf_q_delete(paths["team"], "Customers") })
+}
+
+test "api: save to team and local, list, delete" {
+  d = pft_dir("api")
+  cfgp = pathJoin(d, "dbdoc.json")
+  writeFile(cfgp, "{\"targets\": {}}")
+  r = pf_api_queries(cfgp, "POST", {}, {"scope": "team", "query": {"name": "t1", "sql": "select 1"}})
+  assert_eq(len(r["team"]), 1)
+  r = pf_api_queries(cfgp, "POST", {}, {"scope": "local", "query": {"name": "m1", "sql": "select 2"}})
+  assert_eq(len(r["local"]), 1)
+  r = pf_api_queries(cfgp, "DELETE", {"id": r["team"][0]["id"], "scope": "team"}, {})
+  assert_eq(len(r["team"]), 0)
+  r = pf_api_queries(cfgp, "POST", {}, {"scope": "local", "delete": "m1"})
+  assert_eq(len(r["local"]), 0)
+  assert_throws(fn() { pf_api_queries(cfgp, "POST", {}, {"scope": "public", "query": {"name": "x", "sql": "select 1"}}) })
+  g = pf_api_queries(cfgp, "GET", {}, {})
+  assert_eq(g["team_path"], pathJoin(d, "dbdoc.queries.kore"))
+}
+
+test "cli parser: only its own commands" {
+  assert_eq(pf_cli(["targets"]), null)
+  assert_eq(pf_cli(["version"]), null)
+  o = pf_parse(["--config", "c.json", "saved", "run", "x", "--param", "id=4", "--param", "q=a=b", "--json", "--yes"])
+  assert_eq(o["pos"], ["saved", "run", "x"])
+  assert_eq(o["params"]["q"], "a=b")
+  assert_eq(o["format"], "json")
+  assert(o["yes"])
+  assert_throws(fn() { pf_parse(["saved", "--bogus"]) })
+}

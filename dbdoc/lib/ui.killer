@@ -13,6 +13,8 @@ import "blast.killer"
 import "perflab.killer"
 import "pii.killer"
 import "replay.killer"
+import "platform.killer"
+import "hostmetrics.killer"
 
 # Settings for the running server (a dict, because functions cannot rebind globals).
 UI = {"token": "", "port": 0, "config": null, "max_rows": 500, "timeout": 300}
@@ -48,6 +50,8 @@ fn target_summary(cfg) {
     } else if t["type"] == "dynamodb" {
       where = "region " + str(aws_region_for(cfg, t))
       if !blank(t["endpoint"]) { where = t["endpoint"] }
+    } else if wh_is(t["type"]) && !ep["tunnel"] {
+      where = wh_where(t)
     } else if kind == "file" {
       where = t["path"]
       if blank(where) && t["type"] == "kore" { where = str(len(t["tables"])) + " KORE tables" }
@@ -209,6 +213,13 @@ fn ui_connect(body) {
   return {"message": driver_ping(cfg, body["target"], t), "ms": time_ms() - started}
 }
 
+# BigQuery dry run for the query editor: {bytes, text} (what the query would scan; free, runs nothing).
+fn ui_wh_estimate(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  return wh_estimate(cfg, body["target"], t, body["sql"])
+}
+
 fn ui_overview() {
   loaded = load_config(UI["config"])
   cfg = loaded["config"]
@@ -243,6 +254,18 @@ fn ui_metrics(body) {
   cfg = ui_config()["config"]
   t = ui_target(cfg, body)
   return db_metrics(cfg, body["target"], t)
+}
+
+# Host metrics (hostmetrics.killer). Not logged: the Monitor page samples every few seconds.
+fn hm_ui_sample(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  return hm_sample(cfg, body["target"], t, {"db": body["db"] != false})
+}
+
+fn hm_ui_sources() {
+  cfg = ui_config()["config"]
+  return {"sources": hm_sources(cfg), "os": hm_local_os(), "metrics": HM_METRIC_DOCS}
 }
 
 fn ui_logs_export(body) {
@@ -487,6 +510,7 @@ fn ui_log_call(path, args, res, err, started) {
 }
 
 fn ui_api(method, path, query, body) {
+  if path == "/api/queries" { return pf_api_queries(UI["config"], method, query, body) }
   if method == "GET" {
     if path == "/api/overview" { return ui_overview() }
     if path == "/api/doctor" {
@@ -501,6 +525,7 @@ fn ui_api(method, path, query, body) {
     if path == "/api/discover/sources" { return ui_discover_sources() }
     if path == "/api/snapshots" { return ui_snapshots(query) }
     if path == "/api/ai/status" { return ui_ai_status() }
+    if path == "/api/host/sources" { return hm_ui_sources() }
   }
   if method == "POST" {
     if path == "/api/ai/ask" { return ui_ai(body, "ask") }
@@ -520,8 +545,10 @@ fn ui_api(method, path, query, body) {
     if path == "/api/write" { return ui_write(body) }
     if path == "/api/export" { return ui_export(body) }
     if path == "/api/connect" { return ui_connect(body) }
+    if path == "/api/wh/estimate" { return ui_wh_estimate(body) }
     if path == "/api/tunnels/stop" { return ui_tunnel_stop(body) }
     if path == "/api/metrics" { return ui_metrics(body) }
+    if path == "/api/host/sample" { return hm_ui_sample(body) }
     if path == "/api/profile" { return ui_profile(body) }
     if path == "/api/explain" { return ui_explain(body) }
     if path == "/api/logs/export" { return ui_logs_export(body) }
@@ -595,6 +622,8 @@ fn ui_entry() {
 fn ui_build_page() {
   entry = ui_entry()
   if !file_exists(entry) { throw f"the dbdoc UI sources are missing: {entry}" }
+  pre = pf_ui_prebuilt(entry)
+  if pre != null { return pre }
   return js_html_page(js_compile_file(entry), "dbdoc")
 }
 

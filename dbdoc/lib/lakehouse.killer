@@ -1,0 +1,477 @@
+# Data lakes through the DuckDB engine built into Killer:
+#
+#   s3       Parquet / CSV / JSON files under s3://bucket/prefix/ ("url") or a local folder ("path").
+#            Each sub-folder (hive partitions like region=eu/ included) or top-level file is a table.
+#            {"type": "s3", "url": "s3://example-lake/sales/", "format": "parquet", "aws_profile": "dev"}
+#            {"type": "s3", "path": "~/data/exports", "format": "csv"}
+#   iceberg  Apache Iceberg tables: "path" is one table folder or a warehouse folder of tables (local or
+#            s3://), or "catalog_uri" is an Iceberg REST catalog (with "warehouse").
+#            {"type": "iceberg", "path": "s3://example-lake/warehouse/", "aws_profile": "dev"}
+#
+# Every call opens an in-memory DuckDB, loads the extensions it needs (httpfs, avro + iceberg; a first
+# use downloads them from the DuckDB extension repository unless "install_extensions": false) and
+# creates one view per table. S3 credentials come from the target's AWS profile
+# (aws configure export-credentials) and live only in a TEMPORARY secret of that in-memory database.
+# Queries go through the SQL read-only guard, like DuckDB files.
+
+import "query.killer"
+
+LAKE_FORMATS = {"parquet": ["parquet"], "csv": ["csv", "csv.gz", "tsv"], "json": ["json", "jsonl", "ndjson", "json.gz"]}
+LAKE_MAX_FILES = 20000
+LAKE_CACHE = {}
+LAKE_CACHE_MS = 60000
+
+fn lake_is(ty) {
+  return ty == "s3" || ty == "iceberg"
+}
+
+fn lake_lit(s) {
+  return "'" + replace(str(s), "'", "''") + "'"
+}
+
+fn lake_ident(s) {
+  return "\"" + replace(str(s), "\"", "\"\"") + "\""
+}
+
+fn lake_location(target) {
+  loc = target["url"]
+  if blank(loc) { loc = target["path"] }
+  if blank(loc) { return null }
+  loc = str(loc)
+  if !lake_is_remote(loc) { loc = replace(expand_home(loc), "\\", "/") }
+  return loc
+}
+
+fn lake_is_remote(loc) {
+  l = lower(str(loc))
+  return starts_with(l, "s3://") || starts_with(l, "s3a://") || starts_with(l, "gs://") || starts_with(l, "http://") || starts_with(l, "https://")
+}
+
+fn lake_format(target) {
+  f = target["format"]
+  if blank(f) { return "parquet" }
+  return lower(str(f))
+}
+
+# ---- DuckDB setup --------------------------------------------------------------------------------
+
+# LOAD, and when the extension is missing, INSTALL (a download) then LOAD.
+fn lake_load(c, target, ext) {
+  try {
+    conn_exec(c, "LOAD " + ext)
+    return null
+  } catch e { }
+  if target["install_extensions"] == false {
+    throw f"the DuckDB extension '{ext}' is not installed and install_extensions is false. Install it once on a machine with internet access (duckdb: INSTALL {ext}) or copy the {ext}.duckdb_extension file into ~/.duckdb/extensions/<duckdb version>/<platform>/"
+  }
+  try {
+    conn_exec(c, "INSTALL " + ext)
+    conn_exec(c, "LOAD " + ext)
+  } catch e2 {
+    throw f"the DuckDB extension '{ext}' could not be installed ({first_line(str(e2))}). DuckDB downloads extensions from extensions.duckdb.org on first use; offline, copy {ext}.duckdb_extension into ~/.duckdb/extensions/<duckdb version>/<platform>/"
+  }
+}
+
+# Short-lived AWS keys for the target's profile -> an in-memory DuckDB secret. Keys never leave memory.
+fn lake_s3_secret(cfg, target, c) {
+  parts = []
+  if target["anonymous"] != true {
+    creds = null
+    try { creds = aws_run(cfg, target, ["configure", "export-credentials", "--format", "process"], 60000) } catch e {
+      throw "S3 credentials: " + str(e)
+    }
+    if type(creds) != "dict" || blank(creds["AccessKeyId"]) { throw "S3 credentials: aws configure export-credentials returned no keys" }
+    push(parts, "KEY_ID " + lake_lit(creds["AccessKeyId"]))
+    push(parts, "SECRET " + lake_lit(creds["SecretAccessKey"]))
+    if !blank(creds["SessionToken"]) { push(parts, "SESSION_TOKEN " + lake_lit(creds["SessionToken"])) }
+  }
+  region = aws_region_for(cfg, target)
+  if blank(region) { region = "us-east-1" }
+  push(parts, "REGION " + lake_lit(region))
+  ep = target["endpoint"]
+  if !blank(ep) {
+    e = str(ep)
+    ssl = !starts_with(lower(e), "http://")
+    e = replace(replace(e, "https://", ""), "http://", "")
+    while ends_with(e, "/") { e = slice(e, 0, len(e) - 1) }
+    push(parts, "ENDPOINT " + lake_lit(e))
+    push(parts, "URL_STYLE 'path'")
+    push(parts, "USE_SSL " + (ssl ? "true" : "false"))
+  }
+  try { conn_exec(c, "CREATE OR REPLACE TEMPORARY SECRET dbdoc_s3 (TYPE s3, " + join(parts, ", ") + ")") } catch e3 {
+    # The statement holds the keys; only say that it failed.
+    throw "S3 credentials: DuckDB refused the S3 secret (check region / endpoint)"
+  }
+}
+
+fn lake_open_raw(cfg, target) {
+  c = conn_open("duckdb:")
+  try {
+    loc = lake_location(target)
+    remote = (loc != null && lake_is_remote(loc)) || !blank(target["catalog_uri"])
+    if remote { lake_load(c, target, "httpfs") }
+    if target["type"] == "iceberg" {
+      lake_load(c, target, "avro")
+      lake_load(c, target, "iceberg")
+    }
+    if loc != null && (starts_with(lower(loc), "s3://") || starts_with(lower(loc), "s3a://")) { lake_s3_secret(cfg, target, c) }
+  } catch e {
+    conn_close(c)
+    throw e
+  }
+  return c
+}
+
+# ---- discovering tables --------------------------------------------------------------------------
+
+fn lake_clean_name(s) {
+  out = ""
+  for ch in lower(str(s)) {
+    if index_of("abcdefghijklmnopqrstuvwxyz0123456789_", ch) >= 0 { out = out + ch } else { out = out + "_" }
+  }
+  while starts_with(out, "_") { out = slice(out, 1, len(out)) }
+  while ends_with(out, "_") { out = slice(out, 0, len(out) - 1) }
+  if out == "" { out = "t" }
+  if index_of("0123456789", out[0]) >= 0 { out = "t_" + out }
+  return out
+}
+
+fn lake_base(loc) {
+  b = loc
+  if !ends_with(b, "/") { b = b + "/" }
+  return b
+}
+
+fn lake_strip_ext(name, exts) {
+  for e in exts {
+    if ends_with(lower(name), "." + e) { return slice(name, 0, len(name) - len(e) - 1) }
+  }
+  return name
+}
+
+fn lake_reader(fmt, src, hive) {
+  h = hive ? "true" : "false"
+  if fmt == "csv" { return f"read_csv({lake_lit(src)}, union_by_name = true, hive_partitioning = {h})" }
+  if fmt == "json" { return f"read_json_auto({lake_lit(src)}, union_by_name = true, hive_partitioning = {h})" }
+  return f"read_parquet({lake_lit(src)}, union_by_name = true, hive_partitioning = {h})"
+}
+
+# File paths -> {table: {source, files, hive, kind}}. A sub-folder (and everything under it) is one
+# table; a file directly under the location is a table named after the file.
+fn lake_group_files(base, files, exts) {
+  groups = {}
+  for f in files {
+    p = replace(str(f), "\\", "/")
+    rel = p
+    if starts_with(p, base) { rel = slice(p, len(base), len(p)) }
+    segs = split(rel, "/")
+    if len(segs) == 1 {
+      nm = lake_clean_name(lake_strip_ext(segs[0], exts))
+      if groups[nm] != null { nm = nm + "_file" }
+      groups[nm] = {"source": p, "files": 1, "hive": false, "kind": "file"}
+    } else {
+      nm = lake_clean_name(segs[0])
+      g = groups[nm]
+      if g == null {
+        g = {"dir": base + segs[0], "files": 0, "hive": false, "kind": "folder", "exts": {}}
+        groups[nm] = g
+      }
+      g["files"] = g["files"] + 1
+      for s in slice(segs, 1, len(segs) - 1) { if index_of(s, "=") > 0 { g["hive"] = true } }
+      for e in exts { if ends_with(lower(p), "." + e) { g["exts"][e] = true } }
+    }
+  }
+  for nm in keys(groups) {
+    g = groups[nm]
+    if g["kind"] == "folder" {
+      es = keys(g["exts"])
+      if len(es) == 1 {
+        g["source"] = g["dir"] + "/**/*." + es[0]
+      } else {
+        srcs = []
+        for e in es { push(srcs, g["dir"] + "/**/*." + e) }
+        g["source"] = srcs
+      }
+    }
+  }
+  return groups
+}
+
+fn lake_reader_any(fmt, src, hive) {
+  if type(src) == "array" {
+    parts = []
+    for s in src { push(parts, "SELECT * FROM " + lake_reader(fmt, s, hive)) }
+    return "(" + join(parts, " UNION ALL BY NAME ") + ")"
+  }
+  return lake_reader(fmt, src, hive)
+}
+
+fn lake_file_tables(c, target) {
+  loc = lake_location(target)
+  if loc == null { throw "an s3 target needs \"url\" (s3://bucket/prefix/) or \"path\" (a local folder)" }
+  fmt = lake_format(target)
+  exts = LAKE_FORMATS[fmt]
+  if exts == null { throw f"format must be parquet, csv or json (got {fmt})" }
+  if !lake_is_remote(loc) && !fileExists(loc) { throw f"folder not found: {loc}" }
+  base = lake_base(loc)
+  files = []
+  for e in exts {
+    pat = base + "**/*." + e
+    rows = null
+    try { rows = conn_query(c, "SELECT file FROM glob(" + lake_lit(pat) + ") LIMIT " + str(LAKE_MAX_FILES)) } catch err {
+      throw f"listing {pat}: {first_line(replace(str(err), 'conn_query: ', ''))}"
+    }
+    for r in rows { push(files, r["file"]) }
+  }
+  groups = lake_group_files(base, files, exts)
+  extra = target["tables"]
+  if type(extra) == "dict" {
+    for nm in keys(extra) {
+      src = str(extra[nm])
+      if !lake_is_remote(src) && !starts_with(src, "/") && index_of(src, ":") < 0 { src = base + src }
+      groups[nm] = {"source": src, "files": null, "hive": index_of(src, "=") > 0, "kind": "configured"}
+    }
+  }
+  out = {}
+  for nm in keys(groups) {
+    g = groups[nm]
+    out[nm] = {"name": nm, "from": lake_reader_any(fmt, g["source"], g["hive"]), "kind": g["kind"], "files": g["files"], "source": g["source"], "location": null}
+  }
+  return out
+}
+
+# The newest metadata file of an Iceberg table folder (by its version number), or null.
+fn lake_iceberg_metadata_files(c, dir) {
+  rows = conn_query(c, "SELECT file FROM glob(" + lake_lit(dir + "/metadata/*.metadata.json") + ")")
+  out = []
+  for r in rows { push(out, replace(str(r["file"]), "\\", "/")) }
+  return out
+}
+
+fn lake_metadata_version(path) {
+  parts = split(path, "/")
+  f = parts[len(parts) - 1]
+  if starts_with(f, "v") { f = slice(f, 1, len(f)) }
+  num = ""
+  for ch in f {
+    if index_of("0123456789", ch) < 0 { break }
+    num = num + ch
+  }
+  if num == "" { return -1 }
+  return int(num)
+}
+
+fn lake_iceberg_source(c, dir) {
+  hint = dir + "/metadata/version-hint.text"
+  if !lake_is_remote(dir) && fileExists(hint) { return dir }
+  files = lake_iceberg_metadata_files(c, dir)
+  if len(files) == 0 { return null }
+  best = files[0]
+  for f in files { if lake_metadata_version(f) > lake_metadata_version(best) { best = f } }
+  return best
+}
+
+fn lake_iceberg_tables(c, target) {
+  out = {}
+  if !blank(target["catalog_uri"]) { return lake_rest_tables(c, target) }
+  loc = lake_location(target)
+  if loc == null { throw "an iceberg target needs \"path\" (a table or warehouse folder, local or s3://) or \"catalog_uri\"" }
+  if !lake_is_remote(loc) && !fileExists(loc) { throw f"folder not found: {loc}" }
+  root = loc
+  while ends_with(root, "/") { root = slice(root, 0, len(root) - 1) }
+  dirs = []
+  if len(lake_iceberg_metadata_files(c, root)) > 0 {
+    push(dirs, root)
+  } else {
+    for pat in ["/*/metadata/*.metadata.json", "/*/*/metadata/*.metadata.json"] {
+      for r in conn_query(c, "SELECT file FROM glob(" + lake_lit(root + pat) + ") LIMIT " + str(LAKE_MAX_FILES)) {
+        p = replace(str(r["file"]), "\\", "/")
+        d = slice(p, 0, index_of(p, "/metadata/"))
+        if !(d in dirs) { push(dirs, d) }
+      }
+    }
+  }
+  for d in dirs {
+    rel = d
+    if starts_with(d, root + "/") { rel = slice(d, len(root) + 1, len(d)) }
+    segs = split(rel, "/")
+    nm = lake_clean_name(segs[len(segs) - 1])
+    ns = null
+    if len(segs) > 1 { ns = segs[0] }
+    src = lake_iceberg_source(c, d)
+    if src == null { continue }
+    key = nm
+    if out[key] != null && ns != null { key = lake_clean_name(ns) + "_" + nm }
+    out[key] = {"name": key, "from": "iceberg_scan(" + lake_lit(src) + ", allow_moved_paths = true)", "kind": "iceberg table", "files": null, "source": src, "location": d, "namespace": ns}
+  }
+  return out
+}
+
+# An Iceberg REST catalog, attached read-only. Untested against a live catalog (none available here).
+fn lake_rest_tables(c, target) {
+  wh = target["warehouse"]
+  if blank(wh) { wh = "" }
+  opts = ["TYPE iceberg", "READ_ONLY", "ENDPOINT " + lake_lit(target["catalog_uri"])]
+  at = auth_type(target)
+  if at == "none" {
+    push(opts, "AUTHORIZATION_TYPE 'none'")
+  } else {
+    creds = resolve_credentials(null, target)
+    if blank(creds["password"]) { throw "the REST catalog login needs a client secret (auth)" }
+    sec = ["TYPE iceberg", "CLIENT_ID " + lake_lit(creds["user"]), "CLIENT_SECRET " + lake_lit(creds["password"])]
+    if !blank(target["oauth_uri"]) { push(sec, "OAUTH2_SERVER_URI " + lake_lit(target["oauth_uri"])) }
+    try { conn_exec(c, "CREATE OR REPLACE TEMPORARY SECRET dbdoc_iceberg (" + join(sec, ", ") + ")") } catch e {
+      throw "the Iceberg catalog secret was refused by DuckDB"
+    }
+    push(opts, "SECRET dbdoc_iceberg")
+  }
+  try { conn_exec(c, "ATTACH " + lake_lit(wh) + " AS dbdoc_catalog (" + join(opts, ", ") + ")") } catch e2 {
+    throw "Iceberg REST catalog " + str(target["catalog_uri"]) + ": " + first_line(str(e2))
+  }
+  out = {}
+  for r in conn_query(c, "SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dbdoc_catalog' ORDER BY 1, 2") {
+    key = r["table_name"]
+    if out[key] != null { key = r["schema_name"] + "_" + r["table_name"] }
+    out[key] = {"name": key, "from": "dbdoc_catalog." + lake_ident(r["schema_name"]) + "." + lake_ident(r["table_name"]), "kind": "iceberg table", "files": null, "source": null, "location": null, "namespace": r["schema_name"]}
+  }
+  return out
+}
+
+fn lake_cache_key(target) {
+  return json_stringify(target)
+}
+
+# Table discovery is cached for a minute per target (S3 listings are slow); the views are cheap.
+fn lake_tables_of(c, target) {
+  k = lake_cache_key(target)
+  hit = LAKE_CACHE[k]
+  if hit != null && time_ms() - hit["at"] < LAKE_CACHE_MS { return hit["tables"] }
+  t = null
+  if target["type"] == "iceberg" { t = lake_iceberg_tables(c, target) } else { t = lake_file_tables(c, target) }
+  LAKE_CACHE[k] = {"at": time_ms(), "tables": t}
+  return t
+}
+
+fn lake_forget() {
+  for k in keys(LAKE_CACHE) { LAKE_CACHE[k] = null }
+}
+
+# An in-memory DuckDB with a view per table; returns {conn, tables}.
+fn lake_open(cfg, target) {
+  c = lake_open_raw(cfg, target)
+  tables = null
+  try {
+    tables = lake_tables_of(c, target)
+    for nm in sorted(keys(tables)) {
+      t = tables[nm]
+      if t == null { continue }
+      conn_exec(c, "CREATE OR REPLACE VIEW " + lake_ident(nm) + " AS SELECT * FROM " + t["from"])
+    }
+  } catch e {
+    conn_close(c)
+    throw e
+  }
+  return {"conn": c, "tables": tables}
+}
+
+fn lake_with(cfg, target, f) {
+  h = lake_open(cfg, target)
+  out = null
+  err = null
+  try { out = f(h) } catch e { err = e }
+  try { conn_close(h["conn"]) } catch e2 { }
+  if err != null { throw err }
+  return out
+}
+
+# ---- the driver interface ------------------------------------------------------------------------
+
+fn lake_run(cfg, name, target, sql, max_rows) {
+  rows = lake_with(cfg, target, fn(h) { return conn_query(h["conn"], sql) })
+  return result_of(rows, max_rows)
+}
+
+fn lake_ping(cfg, name, target) {
+  return lake_with(cfg, target, fn(h) {
+    v = conn_query(h["conn"], "SELECT version() AS v")[0]["v"]
+    n = 0
+    for k in keys(h["tables"]) { if h["tables"][k] != null { n = n + 1 } }
+    where = lake_location(target)
+    if where == null { where = target["catalog_uri"] }
+    what = "file"
+    if target["type"] == "iceberg" { what = "Iceberg" }
+    return f"DuckDB {v} reads {n} {what} table(s) at {where}"
+  })
+}
+
+fn lake_tables(cfg, name, target) {
+  return lake_with(cfg, target, fn(h) {
+    out = []
+    for nm in sorted(keys(h["tables"])) {
+      t = h["tables"][nm]
+      if t == null { continue }
+      push(out, {"schema": "main", "name": nm, "kind": t["kind"], "query": "SELECT * FROM " + lake_ident(nm) + " LIMIT 100"})
+    }
+    return out
+  })
+}
+
+fn lake_columns_in(h, table) {
+  out = []
+  for r in conn_query(h["conn"], "DESCRIBE SELECT * FROM " + lake_ident(table)) {
+    push(out, {"name": r["column_name"], "type": r["column_type"], "nullable": r["null"]})
+  }
+  return out
+}
+
+fn lake_columns(cfg, name, target, schema, table) {
+  return lake_with(cfg, target, fn(h) { return lake_columns_in(h, table) })
+}
+
+fn lake_table_info(cfg, name, target, schema, table) {
+  return lake_with(cfg, target, fn(h) {
+    notes = []
+    info = {"schema": schema, "table": table, "type": target["type"], "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "stats": {}, "ddl": null, "notes": notes}
+    t = h["tables"][table]
+    if t == null { throw f"no table {table} here" }
+    for col in lake_columns_in(h, table) {
+      push(info["columns"], {"name": col["name"], "type": col["type"], "nullable": col["nullable"], "default": null, "pk": false, "description": null})
+    }
+    info["ddl"] = "CREATE VIEW " + lake_ident(table) + " AS SELECT * FROM " + t["from"] + ";"
+    if t["files"] != null { info["stats"]["files"] = t["files"] }
+    if t["kind"] == "iceberg table" && t["source"] != null {
+      lake_iceberg_info(h["conn"], t, info)
+    } else {
+      push(notes, "source: " + (type(t["source"]) == "array" ? join(t["source"], ", ") : str(t["source"])))
+    }
+    return info
+  })
+}
+
+# Snapshots (for time travel), the current snapshot and the data files of an Iceberg table.
+fn lake_iceberg_info(c, t, info) {
+  notes = info["notes"]
+  src = lake_lit(t["source"])
+  snaps = []
+  try { snaps = conn_query(c, "SELECT sequence_number, snapshot_id, timestamp_ms, manifest_list FROM iceberg_snapshots(" + src + ") ORDER BY sequence_number") } catch e {
+    push(notes, "snapshots: " + first_line(str(e)))
+  }
+  info["stats"]["snapshots"] = len(snaps)
+  if len(snaps) > 0 {
+    cur = snaps[len(snaps) - 1]
+    info["stats"]["current_snapshot_id"] = cur["snapshot_id"]
+    info["stats"]["current_snapshot_time"] = str(cur["timestamp_ms"])
+  }
+  try {
+    m = conn_query(c, "SELECT count(*) AS files, sum(record_count) AS records FROM iceberg_metadata(" + src + ", allow_moved_paths = true) WHERE status <> 'DELETED'")
+    if len(m) > 0 {
+      info["stats"]["data_files"] = m[0]["files"]
+      info["stats"]["records"] = m[0]["records"]
+    }
+  } catch e2 { push(notes, "data files: " + first_line(str(e2))) }
+  info["snapshots"] = snaps
+  for s in snaps {
+    push(notes, f"snapshot {s['snapshot_id']} (sequence {s['sequence_number']}, {s['timestamp_ms']}): time travel with SELECT * FROM iceberg_scan({src}, snapshot_from_id = {s['snapshot_id']})")
+  }
+  push(notes, "metadata: " + str(t["source"]))
+}

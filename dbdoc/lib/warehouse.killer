@@ -44,6 +44,8 @@ fn wh_config_problems(where, t) {
   }
   if !(at in WH_AUTH[ty]) {
     push(out, f"{where}.auth.type must be one of {join(WH_AUTH[ty], ', ')} for {ty}")
+  } else if ty == "trino" {
+    # Trino also goes through the network-target checks in validate_config (auth.var, secret_id, user).
   } else if at == "env" && blank(a["var"]) {
     push(out, f"{where}.auth.var is required for auth type env")
   } else if at == "secret" && blank(a["secret_id"]) {

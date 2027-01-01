@@ -85,6 +85,7 @@ fn doctor_checks(flag_config) {
   } else {
     push(out, check("info", "sqlcmd: not found (not needed by this config)"))
   }
+  for c in wh_doctor_checks(cfg) { push(out, c) }
 
   if need_aws && which("aws") != null {
     seen = []

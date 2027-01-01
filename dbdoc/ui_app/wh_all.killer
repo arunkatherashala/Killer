@@ -1,0 +1,62 @@
+# Warehouse helpers in the query view: for BigQuery targets, a free dry run while typing shows
+# "BigQuery dry run: this query will scan X" in the status line (debounced), and the Tools menu has
+# "Estimate scan" for the same on demand. Other warehouse types need nothing extra here.
+
+wh_ui = {"timer": null, "seq": 0, "last": ""}
+
+fn wh_ui_is_bq() {
+    t = q_st["target"]
+    return t != null && t["type"] == "bigquery"
+}
+
+async fn wh_ui_estimate(show_errors) {
+    if !wh_ui_is_bq() { return null }
+    sql = trim(q_current_sql())
+    if sql == "" { return null }
+    wh_ui["seq"] = wh_ui["seq"] + 1
+    my = wh_ui["seq"]
+    r = null
+    err = null
+    try {
+        r = await app_api("POST", "/api/wh/estimate", {"target": q_st["target"]["name"], "sql": sql})
+    } catch (e) {
+        err = str(e)
+    }
+    if my != wh_ui["seq"] { return null }
+    wh_ui["last"] = sql
+    if err != null {
+        if show_errors { app_status("err", err) } else { app_status("warn", "BigQuery dry run: " + err) }
+        return null
+    }
+    kind = "ok"
+    if r["over_cap"] { kind = "warn" }
+    app_status(kind, r["text"])
+    return r
+}
+
+fn wh_ui_on_input(e) {
+    if e.target == null || e.target.id != "sql" { return null }
+    if !wh_ui_is_bq() { return null }
+    if wh_ui["timer"] != null { clear_timer(wh_ui["timer"]) }
+    wh_ui["timer"] = set_timeout(fn() {
+        wh_ui["timer"] = null
+        if trim(q_current_sql()) != wh_ui["last"] { wh_ui_estimate(false) }
+    }, 1200)
+}
+
+fn wh_init() {
+    app_tool("wh_estimate", "Estimate scan (BigQuery dry run)", "Ask BigQuery how much data the current query would scan, without running it", fn() {
+        if !wh_ui_is_bq() {
+            app_status("warn", "Estimate scan works for BigQuery targets (it uses BigQuery's free dry run)")
+            return null
+        }
+        app_show_view("query")
+        wh_ui["last"] = ""
+        wh_ui_estimate(true)
+    })
+    document.addEventListener("input", fn(e) { wh_ui_on_input(e) })
+    app_on("target", fn(t) {
+        wh_ui["last"] = ""
+        if t != null && t["type"] == "bigquery" { set_timeout(fn() { wh_ui_estimate(false) }, 300) }
+    })
+}

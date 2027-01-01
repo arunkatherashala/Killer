@@ -1,0 +1,165 @@
+# Builds the dbdoc release archives.
+#
+#   killer run tools/release.killer [--out dist] [--killer PATH] [--platforms windows-x64,linux-x64,...]
+#   killer run tools/release.killer ui       only prebuild ui_app/page.html (+ page.hash) in this checkout
+#
+# For every platform it stages dist/dbdoc-<version>-<platform>/ (dbdoc.killer, lib, ui_app with the
+# prebuilt page, README, LICENSE, examples, launchers, install scripts and the Killer runtime), then
+# packs dist/dbdoc-<version>-windows-*.zip or dist/dbdoc-<version>-<linux|macos>-*.tar.gz and writes
+# dist/SHA256SUMS and dist/latest.json (a GitHub-releases-format feed for an offline mirror).
+# The version comes from DBDOC_VERSION in lib/util.killer - the same value `dbdoc version` prints.
+#
+# Runtimes: the Windows build uses --killer, $KILLER or killer.exe on PATH. Other platforms take the
+# binary from tools/runtimes/<platform>/killer when it is there; otherwise the archive gets a
+# KILLER-RUNTIME.txt placeholder that says where to drop it.
+
+import "../lib/platform.killer"
+
+REL_PLATFORMS = ["windows-x64", "linux-x64", "macos-x64", "macos-arm64"]
+
+fn rel_root() {
+  r = env_get("DBDOC_ROOT")
+  if !blank(r) && fileExists(pathJoin(r, "dbdoc.killer")) { return r }
+  if fileExists("dbdoc.killer") { return "." }
+  if fileExists(pathJoin("..", "dbdoc.killer")) { return ".." }
+  throw "run this from the dbdoc folder (or set DBDOC_ROOT)"
+}
+
+fn rel_copy(src, dst) {
+  d = pf_dirname(dst)
+  if !fileExists(d) { mkdir(d) }
+  fileCopy(src, dst)
+}
+
+# Copies the files of one folder that end with one of `exts` (not recursive; dbdoc folders are flat).
+fn rel_copy_dir(src, dst, exts) {
+  mkdir(dst)
+  n = 0
+  for f in sorted(listDir(src)) {
+    p = pathJoin(src, f)
+    ok = !pf_is_dir(p)
+    if ok && len(exts) > 0 {
+      ok = false
+      for e in exts { if ends_with(lower(f), e) { ok = true } }
+    }
+    if ok {
+      fileCopy(p, pathJoin(dst, f))
+      n = n + 1
+    }
+  }
+  return n
+}
+
+fn rel_runtime(plat, root, flag) {
+  rdir = pathJoin(pathJoin(pathJoin(root, "tools"), "runtimes"), plat)
+  if starts_with(plat, "windows") {
+    cands = [flag, env_get("KILLER"), pathJoin(rdir, "killer.exe")]
+    w = null
+    try { w = which("killer") } catch e { w = null }
+    push(cands, w)
+    for c in cands { if !blank(c) && fileExists(c) && ends_with(lower(c), ".exe") { return c } }
+    return null
+  }
+  c = pathJoin(rdir, "killer")
+  return fileExists(c) ? c : null
+}
+
+fn rel_placeholder(plat) {
+  exe = starts_with(plat, "windows") ? "killer.exe" : "killer"
+  lines = [
+    f"This archive was built without the Killer runtime for {plat}.",
+    "",
+    f"Drop the Killer binary for {plat} next to dbdoc.killer as {exe} (chmod +x it on Linux/macOS),",
+    "or put killer on PATH, or set KILLER to its path. The launchers try, in order:",
+    f"$KILLER, ./{exe} next to the launcher, then killer on PATH.",
+    "",
+    f"Release builders: put the binary at tools/runtimes/{plat}/{exe} before running",
+    "killer run tools/release.killer and it is packed automatically.",
+    ""
+  ]
+  return join(lines, "\n")
+}
+
+fn rel_stage(root, out, version, plat, killer_flag) {
+  name = f"dbdoc-{version}-{plat}"
+  dir = pathJoin(out, name)
+  if fileExists(dir) { deleteFile(dir) }
+  mkdir(dir)
+  win = starts_with(plat, "windows")
+  files = ["dbdoc.killer", "README.md", "LICENSE"]
+  for f in (win ? ["dbdoc.cmd", "install.ps1"] : ["dbdoc", "install.sh"]) { push(files, f) }
+  for f in files {
+    if fileExists(pathJoin(root, f)) { rel_copy(pathJoin(root, f), pathJoin(dir, f)) }
+  }
+  rel_copy_dir(pathJoin(root, "lib"), pathJoin(dir, "lib"), [".killer"])
+  rel_copy_dir(pathJoin(root, "ui_app"), pathJoin(dir, "ui_app"), [".killer"])
+  if fileExists(pathJoin(root, "examples")) { rel_copy_dir(pathJoin(root, "examples"), pathJoin(dir, "examples"), []) }
+  page = pf_ui_prebuild(pathJoin(pathJoin(dir, "ui_app"), "main.killer"))
+  rt = rel_runtime(plat, root, killer_flag)
+  exe = win ? "killer.exe" : "killer"
+  if rt != null { rel_copy(rt, pathJoin(dir, exe)) } else { writeFile(pathJoin(dir, "KILLER-RUNTIME.txt"), rel_placeholder(plat)) }
+  return {"name": name, "dir": dir, "runtime": rt, "page_ms": page["ms"]}
+}
+
+fn rel_pack(out, st, plat) {
+  ext = pf_archive_ext(plat)
+  file = st["name"] + "." + ext
+  path = pathJoin(out, file)
+  if fileExists(path) { deleteFile(path) }
+  cmd = ext == "zip" ? ["tar", "-a", "-cf", path, "-C", out, st["name"]] : ["tar", "-czf", path, "-C", out, st["name"]]
+  r = proc_run(cmd, {"timeout_ms": 600000})
+  if !r["ok"] { throw "tar failed for " + file + ": " + trim(r["stderr"]) }
+  return file
+}
+
+fn rel_main(argv) {
+  o = {"out": null, "killer": null, "platforms": REL_PLATFORMS, "ui_only": false}
+  i = 0
+  while i < len(argv) {
+    a = argv[i]
+    if a == "--out" || a == "--killer" || a == "--platforms" {
+      if i + 1 >= len(argv) { throw a + " needs a value" }
+      v = argv[i + 1]
+      if a == "--platforms" { o["platforms"] = map(split(v, ","), fn(x) { return trim(x) }) } else { o[slice(a, 2, len(a))] = v }
+      i = i + 2
+    } else if a == "ui" {
+      o["ui_only"] = true
+      i = i + 1
+    } else {
+      throw "unknown argument " + a + " (usage: release.killer [ui] [--out DIR] [--killer PATH] [--platforms a,b])"
+    }
+  }
+  root = rel_root()
+  if o["ui_only"] {
+    r = pf_ui_prebuild(pathJoin(pathJoin(root, "ui_app"), "main.killer"))
+    println(f"wrote {r['path']} ({r['bytes']} bytes, compiled in {r['ms']} ms), hash {slice(r['hash'], 0, 12)}")
+    return 0
+  }
+  version = DBDOC_VERSION
+  pf_version_parts(version)
+  out = o["out"] == null ? pathJoin(root, "dist") : o["out"]
+  mkdir(out)
+  sums = []
+  assets = []
+  for plat in o["platforms"] {
+    st = rel_stage(root, out, version, plat, o["killer"])
+    file = rel_pack(out, st, plat)
+    h = pf_sha256_file(pathJoin(out, file))
+    push(sums, h + "  " + file)
+    push(assets, {"name": file, "browser_download_url": file})
+    rt = st["runtime"] == null ? "no runtime (KILLER-RUNTIME.txt placeholder)" : "runtime " + st["runtime"]
+    println(f"  {file}  {fileSize(pathJoin(out, file))} bytes  sha256 {slice(h, 0, 16)}...  {rt}")
+  }
+  writeFile(pathJoin(out, "SHA256SUMS"), join(sums, "\n") + "\n")
+  push(assets, {"name": "SHA256SUMS", "browser_download_url": "SHA256SUMS"})
+  writeFile(pathJoin(out, "latest.json"), json_pretty({"tag_name": "v" + version, "name": "dbdoc " + version, "draft": false, "prerelease": false, "body": "dbdoc " + version, "assets": assets}))
+  println(f"dbdoc {version}: {len(o['platforms'])} archive(s), SHA256SUMS and latest.json in {out}")
+  return 0
+}
+
+code = 2
+try { code = rel_main(args()) } catch e {
+  eprintln("release: " + str(e))
+  code = 2
+}
+exit(code)

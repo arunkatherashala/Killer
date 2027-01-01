@@ -1,0 +1,284 @@
+# Snowflake over the SQL API v2: POST /api/v2/statements runs a statement. The answer is the first
+# result partition (200), or 202 with a statementHandle while it still runs; GET
+# /api/v2/statements/<handle> polls it, ?partition=N fetches the other partitions, and
+# POST .../<handle>/cancel stops it (used on timeout).
+#
+# Sign-in: a programmatic access token (auth.token_type "programmatic", the default) or an OAuth
+# access token ("oauth"), from an environment variable or AWS Secrets Manager. Key-pair JWT sign-in
+# needs RSA signing, which this Killer build does not have; it is future work.
+#
+# Target keys: account (the account identifier, e.g. xy12345.us-east-1) or endpoint, warehouse, role,
+# database, schema. Every statement carries the query tag "dbdoc".
+
+SF_QUERY_TAG = "dbdoc"
+
+fn sf_base(target) {
+  if !blank(target["endpoint"]) {
+    e = str(target["endpoint"])
+    while ends_with(e, "/") { e = slice(e, 0, len(e) - 1) }
+    return e
+  }
+  return "https://" + lower(str(target["account"])) + ".snowflakecomputing.com"
+}
+
+fn sf_token_type(target) {
+  a = target["auth"]
+  tt = null
+  if type(a) == "dict" { tt = a["token_type"] }
+  if tt == "oauth" { return "OAUTH" }
+  if tt == "keypair" || tt == "key_pair" || tt == "jwt" { throw "Snowflake key-pair JWT sign-in is not supported yet; use a programmatic access token or an OAuth token" }
+  return "PROGRAMMATIC_ACCESS_TOKEN"
+}
+
+fn sf_headers(cfg, target) {
+  c = wh_creds(cfg, target)
+  if blank(c["token"]) { throw "no Snowflake token: set auth type env (a variable holding the token) or secret" }
+  return {
+    "Authorization": "Bearer " + c["token"],
+    "X-Snowflake-Authorization-Token-Type": sf_token_type(target),
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "User-Agent": "dbdoc/" + DBDOC_VERSION
+  }
+}
+
+fn sf_body(target, sql, timeout_s) {
+  b = {"statement": sql, "timeout": int(timeout_s), "parameters": {"query_tag": SF_QUERY_TAG, "multi_statement_count": "1"}}
+  for k in ["warehouse", "role", "database", "schema"] {
+    if !blank(target[k]) { b[k] = target[k] }
+  }
+  return b
+}
+
+fn sf_error(r) {
+  j = r["json"]
+  st = r["status"]
+  if type(j) == "dict" && !blank(j["message"]) {
+    code = ""
+    if !blank(j["code"]) { code = " (" + str(j["code"]) + ")" }
+    msg = "Snowflake: " + wh_short(j["message"]) + code
+    if st == 401 { msg = msg + " - check the token and auth.token_type" }
+    return msg
+  }
+  if st == 401 { return "Snowflake refused the token (401); check the token and auth.token_type" }
+  if st == 403 { return "Snowflake refused access (403); check the role and network policy" }
+  if st == 429 { return "Snowflake is rate limiting requests (429); try again shortly" }
+  return f"Snowflake answered {st}: " + wh_short(r["body"])
+}
+
+# rowType entry -> (display type, cast kind).
+fn sf_type_text(c) {
+  t = lower(str(c["type"]))
+  if t == "fixed" {
+    if c["scale"] != null && c["scale"] > 0 { return "NUMBER(" + str(c["precision"]) + "," + str(c["scale"]) + ")" }
+    return "NUMBER(" + str(c["precision"] == null ? 38 : c["precision"]) + ",0)"
+  }
+  if t == "text" && c["length"] != null { return "VARCHAR(" + str(c["length"]) + ")" }
+  return upper(t)
+}
+
+fn sf_cast_kind(c) {
+  t = lower(str(c["type"]))
+  if t == "fixed" {
+    if c["scale"] != null && c["scale"] > 0 { return "decimal" }
+    return "int"
+  }
+  if t == "real" || t == "float" || t == "double" { return "float" }
+  if t == "boolean" { return "bool" }
+  if t == "date" { return "date_days" }
+  if t == "timestamp_ntz" || t == "timestamp_ltz" { return "epoch_s" }
+  if t == "timestamp_tz" { return "epoch_tz" }
+  if t in ["variant", "object", "array"] { return "json" }
+  return null
+}
+
+fn sf_cancel(cfg, target, headers, handle) {
+  if blank(handle) { return null }
+  try { wh_http(target, "POST", sf_base(target) + "/api/v2/statements/" + wh_urlenc(handle) + "/cancel", headers, {}, 15, 0) } catch e { }
+  return null
+}
+
+# Runs one statement: waits (polling with backoff) until it finishes, then reads partitions until
+# max_rows + 1 rows are in. -> {columns, rows, total, note, types, handle}.
+fn sf_execute(cfg, name, target, sql, max_rows, timeout_s) {
+  h = sf_headers(cfg, target)
+  base = sf_base(target)
+  deadline = time_ms() + timeout_s * 1000
+  s = trim(str(sql))
+  while ends_with(s, ";") { s = trim(slice(s, 0, len(s) - 1)) }
+  r = wh_http(target, "POST", base + "/api/v2/statements?async=true", h, sf_body(target, s, timeout_s), wh_call_timeout(deadline, 60), 0)
+  if r["status"] != 200 && r["status"] != 202 { throw sf_error(r) }
+  handle = null
+  if type(r["json"]) == "dict" { handle = r["json"]["statementHandle"] }
+  wait = 100
+  while r["status"] == 202 {
+    if time_ms() > deadline {
+      sf_cancel(cfg, target, h, handle)
+      throw f"Snowflake statement {handle} did not finish within {timeout_s}s and was cancelled"
+    }
+    sleep_ms(wait)
+    if wait < 2000 { wait = wait * 2 }
+    if blank(handle) { throw "Snowflake answered 202 without a statement handle" }
+    r = wh_http(target, "GET", base + "/api/v2/statements/" + wh_urlenc(handle), h, null, wh_call_timeout(deadline, 60), 2)
+    if r["status"] != 200 && r["status"] != 202 { throw sf_error(r) }
+  }
+  j = r["json"]
+  if type(j) != "dict" { throw "Snowflake sent an answer dbdoc cannot read: " + wh_short(r["body"]) }
+  if blank(handle) { handle = j["statementHandle"] }
+  meta = j["resultSetMetaData"]
+  if type(meta) != "dict" { meta = {} }
+  row_type = meta["rowType"]
+  if type(row_type) != "array" { row_type = [] }
+  data = []
+  if type(j["data"]) == "array" { for row in j["data"] { push(data, row) } }
+  parts_info = meta["partitionInfo"]
+  np = 1
+  if type(parts_info) == "array" && len(parts_info) > 1 { np = len(parts_info) }
+  p = 1
+  while p < np && len(data) <= max_rows {
+    if time_ms() > deadline { throw f"Snowflake results for {handle} did not arrive within {timeout_s}s" }
+    pr = wh_http(target, "GET", base + "/api/v2/statements/" + wh_urlenc(handle) + "?partition=" + str(p), h, null, wh_call_timeout(deadline, 60), 2)
+    if pr["status"] != 200 { throw sf_error(pr) }
+    if type(pr["json"]) == "dict" && type(pr["json"]["data"]) == "array" {
+      for row in pr["json"]["data"] { push(data, row) }
+    }
+    p = p + 1
+  }
+  names = []
+  types = []
+  casts = []
+  for c in row_type {
+    push(names, c["name"])
+    push(types, sf_type_text(c))
+    push(casts, sf_cast_kind(c))
+  }
+  total = meta["numRows"]
+  if total == null { total = len(data) }
+  out = wh_rows_result(names, types, casts, data, max_rows, int(total))
+  out["handle"] = handle
+  notes = []
+  if np > 1 { push(notes, str(np) + " result partitions" + (p < np ? f" (read {p})" : "")) }
+  if handle != null { push(notes, "statement " + str(handle)) }
+  if len(notes) > 0 { out["note"] = join(notes, ", ") }
+  return out
+}
+
+fn sf_run(cfg, name, target, text, max_rows, timeout_s) {
+  return sf_execute(cfg, name, target, text, max_rows, timeout_s)
+}
+
+fn sf_ping(cfg, name, target) {
+  r = sf_execute(cfg, name, target, "select current_user() as login, current_role() as role, current_warehouse() as warehouse, current_version() as version", 1, 60)
+  row = {}
+  if len(r["rows"]) > 0 {
+    row0 = r["rows"][0]
+    for k in keys(row0) { row[lower(k)] = row0[k] }
+  }
+  return f"login OK as {row['login']} (role {row['role']}, warehouse {row['warehouse']}, Snowflake {row['version']})"
+}
+
+fn sf_need_db(target) {
+  if blank(target["database"]) { throw "set \"database\" on the Snowflake target to browse its tables" }
+  return target["database"]
+}
+
+fn sf_tables_sql(target) {
+  db = wh_quote(target, sf_need_db(target))
+  return "select table_schema as \"schema\", table_name as \"name\", lower(table_type) || coalesce(', ' || row_count || ' rows', '') as \"kind\" from " + db + ".information_schema.tables where table_schema <> 'INFORMATION_SCHEMA' order by 1, 2"
+}
+
+fn sf_tables(cfg, name, target) {
+  return wh_with_queries(target, wh_meta(cfg, name, target, sf_tables_sql(target)))
+}
+
+fn sf_columns_sql(target, schema, table) {
+  db = wh_quote(target, sf_need_db(target))
+  return "select column_name as \"name\", data_type || case when character_maximum_length is not null then '(' || character_maximum_length || ')' when numeric_precision is not null and data_type = 'NUMBER' then '(' || numeric_precision || ',' || numeric_scale || ')' else '' end as \"type\", is_nullable as \"nullable\" from " + db + ".information_schema.columns where table_schema = " + sql_literal(schema) + " and table_name = " + sql_literal(table) + " order by ordinal_position"
+}
+
+fn sf_columns(cfg, name, target, schema, table) {
+  return wh_meta(cfg, name, target, sf_columns_sql(target, schema, table), 5000)
+}
+
+# ---- explain -------------------------------------------------------------------------------------
+
+# EXPLAIN USING JSON -> a PostgreSQL-shaped tree. Snowflake operations list their parent by id;
+# there are no row estimates, so "Plan Rows" stays empty and the cost is the bytes assigned.
+fn sf_plan_tree(j) {
+  if type(j) != "dict" || type(j["Operations"]) != "array" { return null }
+  ops = []
+  for group in j["Operations"] {
+    if type(group) == "array" { for o in group { push(ops, o) } }
+  }
+  if len(ops) == 0 { return null }
+  nodes = {}
+  order = []
+  for o in ops {
+    n = {"Node Type": str(o["operation"])}
+    if type(o["objects"]) == "array" && len(o["objects"]) > 0 { n["Relation Name"] = join(o["objects"], ", ") }
+    if type(o["expressions"]) == "array" && len(o["expressions"]) > 0 { n["Filter"] = join(o["expressions"], "; ") }
+    if o["partitionsAssigned"] != null { n["Partitions"] = str(o["partitionsAssigned"]) + " of " + str(o["partitionsTotal"]) }
+    n["Bytes Assigned"] = o["bytesAssigned"]
+    n["Total Cost"] = o["bytesAssigned"] == null ? 0 : o["bytesAssigned"]
+    n["_id"] = str(o["id"])
+    n["_parent"] = o["parent"] == null ? null : str(o["parent"])
+    nodes[n["_id"]] = n
+    push(order, n)
+  }
+  roots = []
+  for n in order {
+    p = n["_parent"]
+    if p != null && nodes[p] != null {
+      par = nodes[p]
+      if par["Plans"] == null { par["Plans"] = [] }
+      push(par["Plans"], n)
+    } else {
+      push(roots, n)
+    }
+  }
+  for n in order {
+    n["_id"] = null
+    n["_parent"] = null
+  }
+  sf_sum_cost(roots)
+  g = j["GlobalStats"]
+  root = null
+  if len(roots) == 1 { root = roots[0] } else { root = {"Node Type": "Plan", "Plans": roots, "Total Cost": 0} }
+  if type(g) == "dict" {
+    root["Partitions"] = str(g["partitionsAssigned"]) + " of " + str(g["partitionsTotal"]) + " partitions, " + wh_fmt_bytes(g["bytesAssigned"])
+  }
+  return root
+}
+
+fn sf_sum_cost(list) {
+  s = 0
+  for n in list {
+    if n["Plans"] != null { n["Total Cost"] = n["Total Cost"] + sf_sum_cost(n["Plans"]) }
+    s = s + n["Total Cost"]
+  }
+  return s
+}
+
+fn sf_explain(cfg, name, target, sql, analyze) {
+  tree = null
+  txt = null
+  try {
+    r = sf_execute(cfg, name, target, "EXPLAIN USING JSON " + sql, 100, 120)
+    if len(r["rows"]) > 0 {
+      row = r["rows"][0]
+      txt = row[r["columns"][0]]
+      j = txt
+      if type(j) == "string" { j = json_parse(j) }
+      tree = sf_plan_tree(j)
+    }
+  } catch e { tree = null }
+  if tree != null {
+    out = {"kind": "postgres", "analyzed": false, "plan": tree, "engine": "Snowflake"}
+    if analyze { out["note"] = "Snowflake has no EXPLAIN ANALYZE; the query profile in Snowsight shows real row counts and times" }
+    return out
+  }
+  r2 = sf_execute(cfg, name, target, "EXPLAIN USING TEXT " + sql, 100, 120)
+  lines = []
+  for row in r2["rows"] { for c in r2["columns"] { if row[c] != null { push(lines, str(row[c])) } } }
+  return {"kind": "text", "analyzed": false, "text": join(lines, "\n")}
+}

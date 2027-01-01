@@ -11,6 +11,8 @@ import "lib/blast.killer"
 import "lib/perflab.killer"
 import "lib/pii.killer"
 import "lib/replay.killer"
+import "lib/platform.killer"
+import "lib/hostmetrics.killer"
 
 USAGE = "dbdoc " + DBDOC_VERSION + """ - database connections without the runbook
 
@@ -32,6 +34,7 @@ Commands:
                                 or, for redis, a read command (GET, HGETALL, SCAN, INFO, ...)
         [--file F] [--json|--csv] [--max-rows N] [--timeout SECONDS]
         [--out FILE.kore|.csv|.json|.xlsx|.parquet|.sql]  save the result to a file
+  estimate <target> <sql>       BigQuery dry run: how much the query would scan (free; runs nothing)
   exec <target> <text>          change data on a target with "access": "write" (INSERT/UPDATE/DELETE/DDL,
        [--file F] [--commit]      redis SET/DEL, mongo updateMany, ...). Without --commit it only previews:
        [--confirm TARGET]        SQL runs in a transaction and rolls back; others run nothing. Dangerous
@@ -60,7 +63,17 @@ Commands:
                                 (only masked values are shown)
   replay <target>               replay the read queries from the activity log on a target and compare
         [--from T] [--days N]      timings (p50/p95, regressions); --from picks queries recorded on T
+  top <target> [--interval N]   live host + database dashboard: CPU, memory, disks, IO, network (this
+        [--once --json] [--no-db]  computer, CloudWatch, kubectl top); q + Enter quits
   version                       print the version
+  version --check [--url URL]   compare with the latest release (config "update": {"url": ...})
+  update [--yes] [--rollback]   download the latest release, verify its SHA256 and switch to it (asks
+                                first; installed copies only); --rollback goes back one version
+  saved [list]                  team (dbdoc.queries.kore next to the config) and personal saved queries
+  saved run <name> [target]     run one read-only, filling {{name}} parameters: [--param NAME=VALUE]...
+  saved add <name> <text>       save a query: [--file F] [--target T] [--type T] [--folder F]
+                                [--tags a,b] [--description D] [--mine: dbdoc.queries.local.kore]
+  saved rm <name> [--mine]      delete a saved query (the old file is kept as .bak)
 
 Config lookup: --config, $DBDOC_CONFIG, ./dbdoc.json, ~/.dbdoc/config.json
 (a sibling *.local.json is merged on top for personal settings)."""
@@ -596,7 +609,27 @@ fn cmd_replay(opts, pos) {
   eprintln(f"  {s['replayed']} queries replayed x{s['repeats']}: {s['regressions']} slower, {s['faster']} faster, {s['same']} same, {s['new']} new, {s['errors']} errors (threshold {s['threshold_pct']}%)")
   return 0
 }
+
+# BigQuery dry run: what a query would scan (and whether it is over the target's maximum_bytes_billed).
+fn cmd_estimate(opts, pos) {
+  cfg = load_valid(opts)
+  name = need(pos, 1, "target name")
+  sql = null
+  if opts["file"] != null {
+    sql = readFile(opts["file"])
+  } else {
+    sql = join(slice(pos, 2, len(pos)), " ")
+  }
+  t = get_target(cfg, name)
+  e = wh_estimate(cfg, name, t, sql)
+  println(f"{name}: " + e["text"])
+  if e["over_cap"] == true { return 1 }
+  return 0
+}
 fn main(argv) {
+  pf = pf_cli(argv)
+  if pf != null { return pf }
+  if hm_is_top(argv) { return hm_cmd_top(argv) }
   parsed = parse_args(argv)
   opts = parsed["opts"]
   pos = parsed["pos"]
@@ -619,6 +652,7 @@ fn main(argv) {
   if cmd == "tunnel" || cmd == "tunnels" { return cmd_tunnel(opts, pos) }
   if cmd == "connect" || cmd == "query" || cmd == "exec" || cmd == "snapshot" || cmd == "diff" || cmd == "ask" || cmd == "fed" || cmd == "blast" || cmd == "indexlab" || cmd == "diagnose" || cmd == "pii" || cmd == "replay" { return cmd_logged(cmd, opts, pos) }
   if cmd == "snapshots" { return cmd_snapshots(opts, pos) }
+  if cmd == "estimate" { return cmd_estimate(opts, pos) }
   if cmd == "ui" { return run_ui(opts["config"], opts["port"], opts["open"], opts["max_rows"], opts["timeout"]) }
   throw "unknown command '" + cmd + "' (see `dbdoc help`)"
 }

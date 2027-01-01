@@ -1,0 +1,960 @@
+# Apache Cassandra, ScyllaDB and Amazon Keyspaces through the CQL native protocol, version 4.
+#
+# Config: {"type": "cassandra", "host": "cass.example.test", "port": 9042, "keyspace": "shop",
+#          "user": "reader", "auth": {"type": "env", "var": "CASS_PW"}, "consistency": "LOCAL_ONE",
+#          "page_size": 1000}
+#
+# The connection is plain TCP opened through Killer's FFI (see ffisock.killer): Killer's own sockets
+# only carry UTF-8 text, and CQL frames are binary. Consequences, stated plainly:
+# - tls.mode require (and so Amazon Keyspaces, which only takes TLS on 9142) is refused until Killer
+#   has binary-safe sockets (tcp_connect_tls + byte send/receive); prefer / disable use plain TCP.
+# - Login is PasswordAuthenticator (user + password; Keyspaces service-specific credentials use the
+#   same exchange). The Keyspaces SigV4 plugin is not implemented.
+# - Only reads run: SELECT and DESCRIBE, one statement at a time (cql_problem). Results are paged
+#   with the protocol's paging state.
+
+import "query.killer"
+import "ffisock.killer"
+
+CQL_OP = {"error": 0, "startup": 1, "ready": 2, "authenticate": 3, "options": 5, "supported": 6, "query": 7, "result": 8,
+  "register": 11, "event": 12, "auth_challenge": 14, "auth_response": 15, "auth_success": 16}
+CQL_CONSISTENCY = {"ANY": 0, "ONE": 1, "TWO": 2, "THREE": 3, "QUORUM": 4, "ALL": 5, "LOCAL_QUORUM": 6, "EACH_QUORUM": 7,
+  "SERIAL": 8, "LOCAL_SERIAL": 9, "LOCAL_ONE": 10}
+CQL_TYPES = {0: "custom", 1: "ascii", 2: "bigint", 3: "blob", 4: "boolean", 5: "counter", 6: "decimal", 7: "double",
+  8: "float", 9: "int", 11: "timestamp", 12: "uuid", 13: "text", 14: "varint", 15: "timeuuid", 16: "inet", 17: "date",
+  18: "time", 19: "smallint", 20: "tinyint", 21: "duration", 32: "list", 33: "map", 34: "set", 48: "udt", 49: "tuple"}
+CQL_ERRORS = {0: "server error", 10: "protocol error", 256: "authentication error", 4096: "unavailable", 4097: "overloaded",
+  4098: "bootstrapping", 4099: "truncate error", 4352: "write timeout", 4608: "read timeout", 4864: "read failure",
+  5120: "function failure", 5376: "write failure", 8192: "syntax error", 8448: "unauthorized", 8704: "invalid query",
+  8960: "config error", 9216: "already exists", 9472: "unprepared"}
+CQL_SEQ = {"stream": 0}
+CQL_HEX = "0123456789abcdef"
+# Keyspaces dbdoc hides when listing tables (Cassandra, ScyllaDB and Amazon Keyspaces internals).
+CQL_SYSTEM_PREFIXES = ["system", "dse_", "solr_admin"]
+
+# ---- bytes ---------------------------------------------------------------------------------------
+
+fn cql_utf8(s) {
+  b = bytes_from_str(str(s))
+  out = []
+  n = bytes_len(b)
+  i = 0
+  while i < n {
+    # bytes_get returns Killer's "integer" type, which cannot be compared with numbers; + 0 converts.
+    push(out, bytes_get(b, i) + 0)
+    i = i + 1
+  }
+  return out
+}
+
+# UTF-8 bytes (a list of 0..255) from index a to b -> text. Bad sequences become U+FFFD.
+fn cql_text(bs, a, b) {
+  parts = []
+  i = a
+  while i < b {
+    c = bs[i]
+    if c < 128 {
+      push(parts, chr(c))
+      i = i + 1
+    } else {
+      extra = 0
+      cp = 0
+      if c >= 240 && c < 248 {
+        extra = 3
+        cp = c & 7
+      } else if c >= 224 {
+        extra = 2
+        cp = c & 15
+      } else if c >= 192 {
+        extra = 1
+        cp = c & 31
+      }
+      ok = extra > 0 && i + extra < b + 1
+      j = 1
+      while ok && j <= extra {
+        if (bs[i + j] & 192) != 128 { ok = false } else { cp = cp * 64 + (bs[i + j] & 63) }
+        j = j + 1
+      }
+      if ok {
+        push(parts, chr(cp))
+        i = i + extra + 1
+      } else {
+        push(parts, chr(65533))
+        i = i + 1
+      }
+    }
+  }
+  return join(parts, "")
+}
+
+fn cql_hex(bs) {
+  out = []
+  for b in bs { push(out, CQL_HEX[int(b / 16)] + CQL_HEX[b % 16]) }
+  return join(out, "")
+}
+
+fn cql_w_short(out, v) {
+  if v < 0 { v = v + 65536 }
+  push(out, int(v / 256) % 256)
+  push(out, v % 256)
+}
+
+fn cql_w_int(out, v) {
+  if v < 0 { v = v + 4294967296 }
+  push(out, int(v / 16777216) % 256)
+  push(out, int(v / 65536) % 256)
+  push(out, int(v / 256) % 256)
+  push(out, v % 256)
+}
+
+fn cql_w_string(out, s) {
+  b = cql_utf8(s)
+  cql_w_short(out, len(b))
+  for x in b { push(out, x) }
+}
+
+fn cql_w_long_string(out, s) {
+  b = cql_utf8(s)
+  cql_w_int(out, len(b))
+  for x in b { push(out, x) }
+}
+
+fn cql_w_bytes(out, bs) {
+  if bs == null {
+    cql_w_int(out, -1)
+    return null
+  }
+  cql_w_int(out, len(bs))
+  for x in bs { push(out, x) }
+}
+
+fn cql_w_string_map(out, m) {
+  ks = sorted(keys(m))
+  cql_w_short(out, len(ks))
+  for k in ks {
+    cql_w_string(out, k)
+    cql_w_string(out, m[k])
+  }
+}
+
+# A request frame: version 4, no flags, a stream id, the opcode and the body length.
+fn cql_frame(stream, opcode, body) {
+  out = [4, 0]
+  cql_w_short(out, stream)
+  push(out, opcode)
+  cql_w_int(out, len(body))
+  for x in body { push(out, x) }
+  return out
+}
+
+# ---- reading -------------------------------------------------------------------------------------
+
+fn cql_reader(bs) {
+  return {"b": bs, "p": 0}
+}
+
+fn cql_need(r, n) {
+  if r["p"] + n > len(r["b"]) { throw "malformed CQL frame (it ends too early)" }
+}
+
+fn cql_r_byte(r) {
+  cql_need(r, 1)
+  v = r["b"][r["p"]]
+  r["p"] = r["p"] + 1
+  return v
+}
+
+fn cql_u16(bs, i) {
+  return bs[i] * 256 + bs[i + 1]
+}
+
+fn cql_i32(bs, i) {
+  v = bs[i] * 16777216 + bs[i + 1] * 65536 + bs[i + 2] * 256 + bs[i + 3]
+  if v >= 2147483648 { v = v - 4294967296 }
+  return v
+}
+
+fn cql_r_short(r) {
+  cql_need(r, 2)
+  v = cql_u16(r["b"], r["p"])
+  r["p"] = r["p"] + 2
+  return v
+}
+
+fn cql_r_int(r) {
+  cql_need(r, 4)
+  v = cql_i32(r["b"], r["p"])
+  r["p"] = r["p"] + 4
+  return v
+}
+
+fn cql_r_take(r, n) {
+  cql_need(r, n)
+  v = slice(r["b"], r["p"], r["p"] + n)
+  r["p"] = r["p"] + n
+  return v
+}
+
+fn cql_r_string(r) {
+  n = cql_r_short(r)
+  cql_need(r, n)
+  s = cql_text(r["b"], r["p"], r["p"] + n)
+  r["p"] = r["p"] + n
+  return s
+}
+
+fn cql_r_long_string(r) {
+  n = cql_r_int(r)
+  cql_need(r, n)
+  s = cql_text(r["b"], r["p"], r["p"] + n)
+  r["p"] = r["p"] + n
+  return s
+}
+
+fn cql_r_bytes(r) {
+  n = cql_r_int(r)
+  if n < 0 { return null }
+  return cql_r_take(r, n)
+}
+
+fn cql_r_string_list(r) {
+  n = cql_r_short(r)
+  out = []
+  for i in range(0, n) { push(out, cql_r_string(r)) }
+  return out
+}
+
+fn cql_r_string_multimap(r) {
+  n = cql_r_short(r)
+  out = {}
+  for i in range(0, n) {
+    k = cql_r_string(r)
+    out[k] = cql_r_string_list(r)
+  }
+  return out
+}
+
+# A column type: {id, name, args}. Collections carry their element types in args.
+fn cql_r_option(r) {
+  id = cql_r_short(r)
+  t = {"id": id, "name": CQL_TYPES[id], "args": []}
+  if t["name"] == null { t["name"] = f"type 0x{cql_hex([int(id / 256), id % 256])}" }
+  if id == 0 {
+    t["class"] = cql_r_string(r)
+  } else if id == 32 || id == 34 {
+    push(t["args"], cql_r_option(r))
+  } else if id == 33 {
+    push(t["args"], cql_r_option(r))
+    push(t["args"], cql_r_option(r))
+  } else if id == 48 {
+    t["keyspace"] = cql_r_string(r)
+    t["udt"] = cql_r_string(r)
+    n = cql_r_short(r)
+    t["fields"] = []
+    for i in range(0, n) {
+      push(t["fields"], cql_r_string(r))
+      push(t["args"], cql_r_option(r))
+    }
+  } else if id == 49 {
+    n = cql_r_short(r)
+    for i in range(0, n) { push(t["args"], cql_r_option(r)) }
+  }
+  return t
+}
+
+fn cql_type_text(t) {
+  if t["id"] == 0 { return "'" + str(t["class"]) + "'" }
+  if t["id"] == 48 { return t["udt"] }
+  if len(t["args"]) == 0 { return t["name"] }
+  inner = []
+  for a in t["args"] { push(inner, cql_type_text(a)) }
+  if t["id"] == 49 { return "tuple<" + join(inner, ", ") + ">" }
+  return t["name"] + "<" + join(inner, ", ") + ">"
+}
+
+# ---- values --------------------------------------------------------------------------------------
+
+fn cql_two(n) {
+  if n < 10 { return "0" + str(n) }
+  return str(n)
+}
+
+fn cql_pad(n, w) {
+  s = str(n)
+  while len(s) < w { s = "0" + s }
+  return s
+}
+
+# Days since 1970-01-01 -> "YYYY-MM-DD" (the proleptic Gregorian calendar, like Cassandra).
+fn cql_civil(days) {
+  z = days + 719468
+  era = floor(z / 146097)
+  doe = z - era * 146097
+  yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365)
+  y = yoe + era * 400
+  doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100))
+  mp = floor((5 * doy + 2) / 153)
+  d = doy - floor((153 * mp + 2) / 5) + 1
+  m = mp + 3
+  if mp >= 10 { m = mp - 9 }
+  if m <= 2 { y = y + 1 }
+  ys = cql_pad(int(y), 4)
+  if y < 0 { ys = "-" + cql_pad(int(-y), 4) }
+  return ys + "-" + cql_two(int(m)) + "-" + cql_two(int(d))
+}
+
+# Milliseconds since the epoch -> "YYYY-MM-DDTHH:MM:SS.mmmZ".
+fn cql_timestamp_text(ms) {
+  days = floor(ms / 86400000)
+  rest = ms - days * 86400000
+  h = floor(rest / 3600000)
+  mi = floor((rest % 3600000) / 60000)
+  s = floor((rest % 60000) / 1000)
+  f = rest % 1000
+  return cql_civil(days) + "T" + cql_two(int(h)) + ":" + cql_two(int(mi)) + ":" + cql_two(int(s)) + "." + cql_pad(int(f), 3) + "Z"
+}
+
+# A signed big-endian integer of any width. Exact as a number up to 2^53, else a decimal string.
+fn cql_signed(bs) {
+  n = len(bs)
+  if n == 0 { return 0 }
+  if n <= 6 {
+    v = 0
+    for b in bs { v = v * 256 + b }
+    if bs[0] >= 128 { v = v - 2 ** (8 * n) }
+    return v
+  }
+  v = big(0)
+  for b in bs { v = v * big(256) + big(b) }
+  if bs[0] >= 128 { v = v - big(2) ** (8 * n) }
+  if v < big(9007199254740992) && v > big(-9007199254740992) { return int(str(v)) }
+  return str(v)
+}
+
+fn cql_double(bs) {
+  sign = 1
+  if bs[0] >= 128 { sign = -1 }
+  e = (bs[0] & 127) * 16 + int(bs[1] / 16)
+  m = (bs[1] & 15)
+  for i in range(2, 8) { m = m * 256 + bs[i] }
+  if e == 2047 {
+    if m == 0 { return sign > 0 ? "Infinity" : "-Infinity" }
+    return "NaN"
+  }
+  if e == 0 { return sign * m * 2 ** -1074 }
+  return sign * (m + 4503599627370496) * 2 ** (e - 1075)
+}
+
+fn cql_float(bs) {
+  sign = 1
+  if bs[0] >= 128 { sign = -1 }
+  e = (bs[0] & 127) * 2 + int(bs[1] / 128)
+  m = (bs[1] & 127) * 65536 + bs[2] * 256 + bs[3]
+  if e == 255 {
+    if m == 0 { return sign > 0 ? "Infinity" : "-Infinity" }
+    return "NaN"
+  }
+  if e == 0 { return sign * m * 2 ** -149 }
+  return sign * (m + 8388608) * 2 ** (e - 150)
+}
+
+fn cql_uuid(bs) {
+  h = cql_hex(bs)
+  return slice(h, 0, 8) + "-" + slice(h, 8, 12) + "-" + slice(h, 12, 16) + "-" + slice(h, 16, 20) + "-" + slice(h, 20, 32)
+}
+
+fn cql_decimal(bs) {
+  scale = cql_i32(bs, 0)
+  u = str(cql_signed(slice(bs, 4, len(bs))))
+  neg = starts_with(u, "-")
+  if neg { u = slice(u, 1, len(u)) }
+  if scale > 0 {
+    while len(u) <= scale { u = "0" + u }
+    u = slice(u, 0, len(u) - scale) + "." + slice(u, len(u) - scale, len(u))
+  } else if scale < 0 {
+    u = u + "0" * (-scale)
+  }
+  if neg { u = "-" + u }
+  return u
+}
+
+# Cassandra's unsigned vint: the leading 1 bits of the first byte count the extra bytes.
+fn cql_vint(r) {
+  b = cql_r_byte(r)
+  extra = 0
+  mask = 128
+  while extra < 8 && (b & mask) != 0 {
+    extra = extra + 1
+    mask = int(mask / 2)
+  }
+  v = b & (255 >> extra)
+  for i in range(0, extra) { v = v * 256 + cql_r_byte(r) }
+  if v % 2 == 0 { return v / 2 }
+  return -(v + 1) / 2
+}
+
+fn cql_inet(bs) {
+  if len(bs) == 4 { return join(map(bs, str), ".") }
+  groups = []
+  i = 0
+  while i + 1 < len(bs) {
+    push(groups, cql_hex([bs[i], bs[i + 1]]))
+    i = i + 2
+  }
+  return join(groups, ":")
+}
+
+fn cql_elements(bs, count_of_each) {
+  r = cql_reader(bs)
+  n = cql_r_int(r)
+  out = []
+  for i in range(0, n * count_of_each) { push(out, cql_r_bytes(r)) }
+  return out
+}
+
+# A cell's bytes -> a JSON-friendly value (numbers, text, lists, dicts; blobs as 0x...).
+fn cql_decode(t, bs) {
+  if bs == null { return null }
+  id = t["id"]
+  if id == 1 || id == 13 { return cql_text(bs, 0, len(bs)) }
+  if id == 9 || id == 2 || id == 5 || id == 19 || id == 20 || id == 14 { return cql_signed(bs) }
+  if id == 4 { return len(bs) > 0 && bs[0] != 0 }
+  if id == 7 { return cql_double(bs) }
+  if id == 8 { return cql_float(bs) }
+  if id == 11 { return cql_timestamp_text(cql_signed(bs)) }
+  if id == 12 || id == 15 { return cql_uuid(bs) }
+  if id == 6 { return cql_decimal(bs) }
+  if id == 3 || id == 0 { return "0x" + cql_hex(bs) }
+  if id == 16 { return cql_inet(bs) }
+  if id == 17 {
+    v = bs[0] * 16777216 + bs[1] * 65536 + bs[2] * 256 + bs[3]
+    return cql_civil(v - 2147483648)
+  }
+  if id == 18 {
+    ns = cql_signed(bs)
+    secs = floor(ns / 1000000000)
+    return cql_two(int(secs / 3600)) + ":" + cql_two(int(secs / 60) % 60) + ":" + cql_two(secs % 60) + "." + cql_pad(ns % 1000000000, 9)
+  }
+  if id == 21 {
+    r = cql_reader(bs)
+    return f"{cql_vint(r)}mo{cql_vint(r)}d{cql_vint(r)}ns"
+  }
+  if id == 32 || id == 34 {
+    out = []
+    for e in cql_elements(bs, 1) { push(out, cql_decode(t["args"][0], e)) }
+    return out
+  }
+  if id == 33 {
+    es = cql_elements(bs, 2)
+    out = {}
+    i = 0
+    while i + 1 < len(es) {
+      k = cql_decode(t["args"][0], es[i])
+      if type(k) != "string" { k = json_stringify(k) }
+      out[k] = cql_decode(t["args"][1], es[i + 1])
+      i = i + 2
+    }
+    return out
+  }
+  if id == 48 || id == 49 {
+    r = cql_reader(bs)
+    vals = []
+    for a in t["args"] {
+      if r["p"] >= len(bs) {
+        push(vals, null)
+      } else {
+        push(vals, cql_decode(a, cql_r_bytes(r)))
+      }
+    }
+    if id == 49 { return vals }
+    out = {}
+    i = 0
+    for f in t["fields"] {
+      out[f] = vals[i]
+      i = i + 1
+    }
+    return out
+  }
+  return "0x" + cql_hex(bs)
+}
+
+# ---- frames and results --------------------------------------------------------------------------
+
+fn cql_error_text(body) {
+  r = cql_reader(body)
+  code = cql_r_int(r)
+  msg = cql_r_string(r)
+  kind = CQL_ERRORS[code]
+  if kind == null { kind = "error " + str(code) }
+  return f"{kind}: {msg}"
+}
+
+fn cql_startup_body() {
+  out = []
+  cql_w_string_map(out, {"CQL_VERSION": "3.0.0"})
+  return out
+}
+
+# PasswordAuthenticator's SASL PLAIN token: a zero byte, the user, a zero byte, the password.
+fn cql_auth_body(user, password) {
+  tok = [0] + cql_utf8(user) + [0] + cql_utf8(password)
+  out = []
+  cql_w_bytes(out, tok)
+  return out
+}
+
+fn cql_query_body(text, consistency, page_size, paging_state) {
+  out = []
+  cql_w_long_string(out, text)
+  cql_w_short(out, consistency)
+  flags = 4
+  if paging_state != null { flags = flags + 8 }
+  push(out, flags)
+  cql_w_int(out, page_size)
+  if paging_state != null { cql_w_bytes(out, paging_state) }
+  return out
+}
+
+# A RESULT body -> {kind, columns: [{keyspace, table, name, type}], rows: [[bytes]], paging_state, keyspace}.
+fn cql_parse_result(body) {
+  r = cql_reader(body)
+  kind = cql_r_int(r)
+  res = {"kind": kind, "columns": [], "rows": [], "paging_state": null, "keyspace": null}
+  if kind == 3 {
+    res["keyspace"] = cql_r_string(r)
+    return res
+  }
+  if kind != 2 { return res }
+  flags = cql_r_int(r)
+  ncols = cql_r_int(r)
+  if (flags & 2) != 0 { res["paging_state"] = cql_r_bytes(r) }
+  gks = null
+  gtb = null
+  if (flags & 4) == 0 {
+    if (flags & 1) != 0 {
+      gks = cql_r_string(r)
+      gtb = cql_r_string(r)
+    }
+    for i in range(0, ncols) {
+      ks = gks
+      tb = gtb
+      if (flags & 1) == 0 {
+        ks = cql_r_string(r)
+        tb = cql_r_string(r)
+      }
+      nm = cql_r_string(r)
+      push(res["columns"], {"keyspace": ks, "table": tb, "name": nm, "type": cql_r_option(r)})
+    }
+  }
+  nrows = cql_r_int(r)
+  for i in range(0, nrows) {
+    row = []
+    for j in range(0, ncols) { push(row, cql_r_bytes(r)) }
+    push(res["rows"], row)
+  }
+  return res
+}
+
+# Rows of raw cells -> dicts in column order. A repeated column name gets a _2, _3 ... suffix.
+fn cql_rows(res) {
+  names = []
+  for c in res["columns"] {
+    nm = c["name"]
+    k = 2
+    while nm in names {
+      nm = c["name"] + "_" + str(k)
+      k = k + 1
+    }
+    push(names, nm)
+  }
+  out = []
+  for raw in res["rows"] {
+    d = {}
+    i = 0
+    for c in res["columns"] {
+      d[names[i]] = cql_decode(c["type"], raw[i])
+      i = i + 1
+    }
+    push(out, d)
+  }
+  return {"names": names, "rows": out}
+}
+
+# ---- the read-only guard -------------------------------------------------------------------------
+
+# Comments, 'strings', "identifiers" and $$bodies$$ are blanked before looking at keywords.
+fn cql_strip(text) {
+  out = []
+  s = str(text)
+  i = 0
+  n = len(s)
+  while i < n {
+    c = s[i]
+    nx = ""
+    if i + 1 < n { nx = s[i + 1] }
+    if (c == "-" && nx == "-") || (c == "/" && nx == "/") {
+      while i < n && s[i] != "\n" { i = i + 1 }
+      push(out, " ")
+    } else if c == "/" && nx == "*" {
+      i = i + 2
+      while i < n && !(s[i] == "*" && i + 1 < n && s[i + 1] == "/") { i = i + 1 }
+      i = i + 2
+      push(out, " ")
+    } else if c == "$" && nx == "$" {
+      i = i + 2
+      while i < n && !(s[i] == "$" && i + 1 < n && s[i + 1] == "$") { i = i + 1 }
+      i = i + 2
+      push(out, " q ")
+    } else if c == "'" || c == "\"" {
+      i = i + 1
+      done = false
+      while i < n && !done {
+        if s[i] == c && i + 1 < n && s[i + 1] == c {
+          i = i + 2
+        } else if s[i] == c {
+          done = true
+          i = i + 1
+        } else {
+          i = i + 1
+        }
+      }
+      push(out, " q ")
+    } else {
+      push(out, c)
+      i = i + 1
+    }
+  }
+  return join(out, "")
+}
+
+CQL_FIRST = ["select", "describe", "desc"]
+CQL_WRITE_WORDS = ["insert", "update", "delete", "batch", "truncate", "create", "alter", "drop", "grant", "revoke", "use", "into"]
+
+fn cql_problem(text) {
+  body = trim(cql_strip(text))
+  while ends_with(body, ";") { body = trim(slice(body, 0, len(body) - 1)) }
+  if body == "" { return "the query is empty" }
+  if index_of(body, ";") >= 0 { return "only one statement is allowed per query" }
+  words = sql_words(body)
+  if len(words) == 0 { return "the query has no CQL keywords" }
+  if !(words[0] in CQL_FIRST) { return f"'{words[0]}' statements are not allowed; dbdoc only runs read-only CQL (SELECT, DESCRIBE)" }
+  for w in words {
+    if w in CQL_WRITE_WORDS { return f"the query uses '{w}', which can change data or schema; dbdoc only runs read-only CQL" }
+  }
+  return null
+}
+
+# ---- connections ---------------------------------------------------------------------------------
+
+fn cql_next_stream() {
+  CQL_SEQ["stream"] = CQL_SEQ["stream"] % 32000 + 1
+  return CQL_SEQ["stream"]
+}
+
+fn cql_send(c, opcode, body) {
+  st = cql_next_stream()
+  fsk_send(c["io"], cql_frame(st, opcode, body))
+  return st
+}
+
+# The next response frame -> {opcode, stream, body, warnings}. Server events (stream -1) are skipped.
+fn cql_read(c) {
+  while true {
+    h = fsk_recv(c["io"], 9)
+    if h[0] != 132 {
+      if (h[0] & 127) != 4 { throw f"the server answered with CQL protocol version {h[0] & 127}; dbdoc speaks version 4" }
+    }
+    flags = h[1]
+    stream = cql_u16(h, 2)
+    if stream >= 32768 { stream = stream - 65536 }
+    opcode = h[4]
+    n = cql_i32(h, 5)
+    body = []
+    if n > 0 { body = fsk_recv(c["io"], n) }
+    if (flags & 1) != 0 { throw "the server sent a compressed frame, which dbdoc did not ask for" }
+    warnings = []
+    if (flags & 14) != 0 {
+      r = cql_reader(body)
+      if (flags & 2) != 0 { cql_r_take(r, 16) }
+      if (flags & 8) != 0 { warnings = cql_r_string_list(r) }
+      if (flags & 4) != 0 {
+        m = cql_r_short(r)
+        for i in range(0, m) {
+          cql_r_string(r)
+          cql_r_bytes(r)
+        }
+      }
+      body = slice(body, r["p"], len(body))
+    }
+    if stream >= 0 { return {"opcode": opcode, "stream": stream, "body": body, "warnings": warnings} }
+  }
+}
+
+fn cql_expect_ok(f) {
+  if f["opcode"] == CQL_OP["error"] { throw cql_error_text(f["body"]) }
+  return f
+}
+
+fn cql_consistency(target) {
+  c = target["consistency"]
+  if blank(c) { return CQL_CONSISTENCY["LOCAL_ONE"] }
+  v = CQL_CONSISTENCY[upper(str(c))]
+  if v == null { throw f"unknown consistency {c} (use ONE, LOCAL_ONE, QUORUM, LOCAL_QUORUM, ...)" }
+  return v
+}
+
+fn cql_keyspace(target) {
+  if !blank(target["keyspace"]) { return target["keyspace"] }
+  return target["database"]
+}
+
+fn cql_quote(s) {
+  return "\"" + replace(str(s), "\"", "\"\"") + "\""
+}
+
+fn cql_literal(s) {
+  return "'" + replace(str(s), "'", "''") + "'"
+}
+
+# STARTUP, then the PasswordAuthenticator exchange when the server asks for a login.
+fn cql_handshake(c, user, password) {
+  cql_send(c, CQL_OP["startup"], cql_startup_body())
+  f = cql_expect_ok(cql_read(c))
+  if f["opcode"] == CQL_OP["ready"] { return "none" }
+  if f["opcode"] != CQL_OP["authenticate"] { throw f"unexpected answer to STARTUP (opcode {f['opcode']})" }
+  authn = cql_r_string(cql_reader(f["body"]))
+  if blank(user) { throw f"the server requires a login ({authn}); set user and auth for this target" }
+  cql_send(c, CQL_OP["auth_response"], cql_auth_body(user, password == null ? "" : password))
+  tries = 0
+  while true {
+    f = cql_read(c)
+    if f["opcode"] == CQL_OP["auth_success"] { return authn }
+    if f["opcode"] == CQL_OP["error"] { throw "login failed: " + cql_error_text(f["body"]) }
+    if f["opcode"] != CQL_OP["auth_challenge"] || tries > 3 { throw f"unexpected answer during login (opcode {f['opcode']})" }
+    # PasswordAuthenticator never challenges; answer with the same token for SASL servers that do.
+    cql_send(c, CQL_OP["auth_response"], cql_auth_body(user, password == null ? "" : password))
+    tries = tries + 1
+  }
+}
+
+fn cql_connect(host, port, user, password, timeout_ms) {
+  c = {"io": fsk_connect(host, port, timeout_ms), "authenticator": null}
+  try { c["authenticator"] = cql_handshake(c, user, password) } catch e {
+    fsk_close(c["io"])
+    throw e
+  }
+  return c
+}
+
+fn cql_open(cfg, name, target, timeout_s=60) {
+  if tls_mode(target) == "require" {
+    throw "CQL over TLS (tls.mode require, needed for Amazon Keyspaces) is not available yet: Killer sockets only carry text, and the binary FFI socket has no TLS. Use tls.mode prefer or disable for Cassandra/ScyllaDB without client encryption"
+  }
+  ep = ensure_reachable(cfg, name, target)
+  creds = resolve_credentials(cfg, target)
+  c = cql_connect(ep["host"], ep["port"], creds["user"], creds["password"], int(timeout_s) * 1000)
+  c["user"] = creds["user"]
+  ks = cql_keyspace(target)
+  if !blank(ks) {
+    try { cql_page(c, "USE " + cql_quote(ks), CQL_CONSISTENCY["ONE"], 100, null) } catch e {
+      cql_close(c)
+      throw f"keyspace {ks}: {e}"
+    }
+  }
+  return c
+}
+
+fn cql_close(c) {
+  if c != null { fsk_close(c["io"]) }
+}
+
+# One QUERY round trip -> the parsed RESULT (plus any server warnings).
+fn cql_page(c, text, consistency, page_size, paging_state) {
+  cql_send(c, CQL_OP["query"], cql_query_body(text, consistency, page_size, paging_state))
+  f = cql_expect_ok(cql_read(c))
+  if f["opcode"] != CQL_OP["result"] { throw f"unexpected answer to QUERY (opcode {f['opcode']})" }
+  res = cql_parse_result(f["body"])
+  res["warnings"] = f["warnings"]
+  return res
+}
+
+# Pages until max_rows + 1 rows are in (so the caller knows there are more) or the result ends.
+fn cql_fetch(c, text, consistency, page_size, max_rows) {
+  cols = null
+  names = []
+  rows = []
+  warnings = []
+  state = null
+  pages = 0
+  while true {
+    res = cql_page(c, text, consistency, page_size, state)
+    pages = pages + 1
+    for w in res["warnings"] { push(warnings, w) }
+    if cols == null || len(res["columns"]) > 0 { cols = res["columns"] }
+    res["columns"] = cols
+    shaped = cql_rows(res)
+    names = shaped["names"]
+    for r in shaped["rows"] { push(rows, r) }
+    state = res["paging_state"]
+    if state == null || len(rows) > max_rows { break }
+  }
+  return {"columns": names, "rows": rows, "pages": pages, "more": state != null, "warnings": warnings}
+}
+
+fn cql_page_size(target, max_rows) {
+  p = target["page_size"]
+  if p == null { p = 1000 }
+  return int(max(1, min(int(p), int(max_rows) + 1)))
+}
+
+fn cql_exec(cfg, name, target, text, max_rows, timeout_s) {
+  c = cql_open(cfg, name, target, timeout_s)
+  out = null
+  err = null
+  try { out = cql_fetch(c, text, cql_consistency(target), cql_page_size(target, max_rows), max_rows) } catch e { err = e }
+  cql_close(c)
+  if err != null { throw err }
+  return out
+}
+
+# ---- the driver interface ------------------------------------------------------------------------
+
+fn cql_run(cfg, name, target, text, max_rows, timeout_s) {
+  r = cql_exec(cfg, name, target, text, max_rows, timeout_s)
+  rows = r["rows"]
+  total = len(rows)
+  if total > max_rows { rows = slice(rows, 0, max_rows) }
+  out = {"columns": r["columns"], "rows": rows, "total": total}
+  if len(r["warnings"]) > 0 { out["warnings"] = r["warnings"] }
+  return out
+}
+
+fn cql_ping(cfg, name, target) {
+  r = cql_exec(cfg, name, target, "SELECT release_version, cluster_name, data_center, cql_version FROM system.local", 1, 60)
+  row = {}
+  if len(r["rows"]) > 0 { row = r["rows"][0] }
+  who = target["user"]
+  if blank(who) { who = "anonymous" }
+  return f"login OK as {who} (Cassandra-compatible {row['release_version']}, cluster {row['cluster_name']}, dc {row['data_center']}, CQL {row['cql_version']}, plain TCP)"
+}
+
+fn cql_is_system(ks) {
+  for p in CQL_SYSTEM_PREFIXES { if starts_with(str(ks), p) { return true } }
+  return false
+}
+
+fn cql_open_query(ks, table) {
+  return "SELECT * FROM " + cql_quote(ks) + "." + cql_quote(table) + " LIMIT 100"
+}
+
+fn cql_tables(cfg, name, target) {
+  only = cql_keyspace(target)
+  out = []
+  src = [["SELECT keyspace_name, table_name FROM system_schema.tables", "table_name", "table"],
+    ["SELECT keyspace_name, view_name FROM system_schema.views", "view_name", "materialized view"]]
+  for s in src {
+    rows = []
+    try { rows = cql_exec(cfg, name, target, s[0], 100000, 120)["rows"] } catch e {
+      if s[2] == "table" { throw e }
+    }
+    for r in rows {
+      ks = r["keyspace_name"]
+      if (!blank(only) && ks != only) || (blank(only) && cql_is_system(ks)) { continue }
+      push(out, {"schema": ks, "name": r[s[1]], "kind": s[2], "query": cql_open_query(ks, r[s[1]])})
+    }
+  }
+  return sorted(out, fn(t) { return t["schema"] + "." + t["name"] })
+}
+
+CQL_KIND_ORDER = {"partition_key": 0, "clustering": 1, "static": 2, "regular": 3}
+
+fn cql_column_rows(cfg, name, target, schema, table) {
+  ks = schema
+  if blank(ks) { ks = cql_keyspace(target) }
+  sql = "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name = " + cql_literal(ks) + " AND table_name = " + cql_literal(table)
+  rows = cql_exec(cfg, name, target, sql, 100000, 120)["rows"]
+  return sorted(rows, fn(r) {
+    k = CQL_KIND_ORDER[r["kind"]]
+    if k == null { k = 3 }
+    p = r["position"]
+    if p == null || p < 0 { p = 0 }
+    return cql_pad(k, 1) + cql_pad(p, 4) + str(r["column_name"])
+  })
+}
+
+fn cql_columns(cfg, name, target, schema, table) {
+  out = []
+  for r in cql_column_rows(cfg, name, target, schema, table) {
+    nullable = "YES"
+    if r["kind"] == "partition_key" || r["kind"] == "clustering" { nullable = "NO" }
+    push(out, {"name": r["column_name"], "type": r["type"], "nullable": nullable, "key": r["kind"]})
+  }
+  return out
+}
+
+# CREATE TABLE from system_schema rows (columns in key order; options are left out).
+fn cql_ddl(ks, table, cols) {
+  pk = []
+  ck = []
+  lines = []
+  order = []
+  for c in cols {
+    st = ""
+    if c["kind"] == "static" { st = " static" }
+    push(lines, "  " + cql_quote(c["column_name"]) + " " + c["type"] + st)
+    if c["kind"] == "partition_key" { push(pk, cql_quote(c["column_name"])) }
+    if c["kind"] == "clustering" {
+      push(ck, cql_quote(c["column_name"]))
+      push(order, cql_quote(c["column_name"]) + " " + upper(str(c["clustering_order"])))
+    }
+  }
+  key = "(" + join(pk, ", ") + ")"
+  if len(pk) == 1 { key = pk[0] }
+  if len(ck) > 0 { key = key + ", " + join(ck, ", ") }
+  push(lines, "  PRIMARY KEY (" + key + ")")
+  ddl = "CREATE TABLE " + cql_quote(ks) + "." + cql_quote(table) + " (\n" + join(lines, ",\n") + "\n)"
+  if len(order) > 0 { ddl = ddl + " WITH CLUSTERING ORDER BY (" + join(order, ", ") + ")" }
+  return ddl + ";"
+}
+
+fn cql_table_info(cfg, name, target, schema, table) {
+  ks = schema
+  if blank(ks) { ks = cql_keyspace(target) }
+  notes = []
+  info = {"schema": ks, "table": table, "type": target["type"], "columns": [], "indexes": [], "foreign_keys": [], "referenced_by": [], "stats": {}, "ddl": null, "notes": notes}
+  cols = cql_column_rows(cfg, name, target, ks, table)
+  pk = []
+  ck = []
+  for c in cols {
+    key = c["kind"] == "partition_key" || c["kind"] == "clustering"
+    push(info["columns"], {"name": c["column_name"], "type": c["type"], "nullable": key ? "NO" : "YES", "default": null, "pk": key, "description": c["kind"]})
+    if c["kind"] == "partition_key" { push(pk, c["column_name"]) }
+    if c["kind"] == "clustering" { push(ck, c["column_name"] + " " + str(c["clustering_order"])) }
+  }
+  if len(cols) > 0 { info["ddl"] = cql_ddl(ks, table, cols) }
+  push(notes, "partition key: " + join(pk, ", ") + (len(ck) > 0 ? "; clustering: " + join(ck, ", ") : ""))
+  try {
+    ix = cql_exec(cfg, name, target, "SELECT index_name, kind, options FROM system_schema.indexes WHERE keyspace_name = " + cql_literal(ks) + " AND table_name = " + cql_literal(table), 1000, 60)["rows"]
+    for i in ix {
+      o = i["options"]
+      tgt = ""
+      if type(o) == "dict" && o["target"] != null { tgt = o["target"] }
+      push(info["indexes"], {"name": i["index_name"], "is_unique": false, "is_primary": false, "definition": f"{i['kind']} index on {tgt}"})
+    }
+  } catch e { push(notes, "indexes: " + first_line(str(e))) }
+  try {
+    se = cql_exec(cfg, name, target, "SELECT partitions_count, mean_partition_size FROM system.size_estimates WHERE keyspace_name = " + cql_literal(ks) + " AND table_name = " + cql_literal(table), 100000, 60)["rows"]
+    parts = 0
+    bytes = 0
+    for r in se {
+      if r["partitions_count"] != null { parts = parts + r["partitions_count"] }
+      if r["partitions_count"] != null && r["mean_partition_size"] != null { bytes = bytes + r["partitions_count"] * r["mean_partition_size"] }
+    }
+    if len(se) > 0 {
+      info["stats"]["estimated_partitions"] = parts
+      info["stats"]["estimated_bytes"] = bytes
+    }
+  } catch e2 { }
+  push(notes, "estimates come from system.size_estimates on the node dbdoc reached")
+  return info
+}

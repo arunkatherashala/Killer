@@ -1,0 +1,228 @@
+# Databricks SQL over the Statement Execution API 2.0: POST /api/2.0/sql/statements runs a statement on
+# a SQL warehouse and waits up to wait_timeout (10s); if it is still PENDING/RUNNING, GET
+# /api/2.0/sql/statements/<id> polls it. Results come inline (JSON_ARRAY chunks, followed through
+# next_chunk_internal_link) or, with disposition EXTERNAL_LINKS, as presigned URLs that are fetched
+# WITHOUT the Databricks token. POST .../<id>/cancel stops a statement on timeout.
+#
+# Sign-in: a personal access token (or OAuth token) from an environment variable or AWS Secrets
+# Manager. Target keys: host (workspace host) or endpoint, warehouse_id, catalog, schema, disposition.
+
+fn dbx_base(target) {
+  if !blank(target["endpoint"]) {
+    e = str(target["endpoint"])
+    while ends_with(e, "/") { e = slice(e, 0, len(e) - 1) }
+    return e
+  }
+  h = str(target["host"])
+  if starts_with(h, "https://") { h = slice(h, 8, len(h)) }
+  while ends_with(h, "/") { h = slice(h, 0, len(h) - 1) }
+  return "https://" + h
+}
+
+fn dbx_headers(cfg, target) {
+  c = wh_creds(cfg, target)
+  if blank(c["token"]) { throw "no Databricks token: set auth type env (a variable holding the token) or secret" }
+  return {"Authorization": "Bearer " + c["token"], "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "dbdoc/" + DBDOC_VERSION}
+}
+
+fn dbx_error(r) {
+  j = r["json"]
+  st = r["status"]
+  if type(j) == "dict" && !blank(j["message"]) {
+    code = ""
+    if !blank(j["error_code"]) { code = str(j["error_code"]) + ": " }
+    return "Databricks: " + code + wh_short(j["message"])
+  }
+  if st == 401 || st == 403 { return f"Databricks refused the token ({st}); check the personal access token" }
+  return f"Databricks answered {st}: " + wh_short(r["body"])
+}
+
+fn dbx_state_error(j) {
+  st = j["status"]
+  if type(st) != "dict" { return null }
+  s = st["state"]
+  if s == "FAILED" {
+    e = st["error"]
+    if type(e) == "dict" {
+      code = ""
+      if !blank(e["error_code"]) { code = str(e["error_code"]) + ": " }
+      return "Databricks: " + code + wh_short(e["message"])
+    }
+    return "Databricks: the statement failed"
+  }
+  if s == "CANCELED" { return "Databricks: the statement was cancelled" }
+  if s == "CLOSED" { return "Databricks: the statement's results are no longer available (CLOSED)" }
+  return null
+}
+
+fn dbx_cast_kind(c) {
+  t = upper(str(c["type_name"]))
+  if t in ["INT", "LONG", "SHORT", "BYTE", "BIGINT", "SMALLINT", "TINYINT", "INTEGER"] { return "int" }
+  if t in ["FLOAT", "DOUBLE", "REAL"] { return "float" }
+  if t == "DECIMAL" { return "decimal" }
+  if t == "BOOLEAN" { return "bool" }
+  if t in ["ARRAY", "MAP", "STRUCT", "VARIANT"] { return "json" }
+  return null
+}
+
+fn dbx_cancel(target, h, id) {
+  if blank(id) { return null }
+  try { wh_http(target, "POST", dbx_base(target) + "/api/2.0/sql/statements/" + wh_urlenc(id) + "/cancel", h, {}, 15, 0) } catch e { }
+  return null
+}
+
+fn dbx_disposition(target) {
+  d = target["disposition"]
+  if blank(d) { return "INLINE" }
+  return upper(d)
+}
+
+# Rows of one result chunk: inline data_array, or the external links (fetched without auth).
+fn dbx_chunk_rows(target, res, deadline) {
+  if type(res) != "dict" { return [] }
+  if type(res["data_array"]) == "array" { return res["data_array"] }
+  out = []
+  if type(res["external_links"]) == "array" {
+    for l in res["external_links"] {
+      r = wh_http(target, "GET", l["external_link"], {"Accept": "application/json"}, null, wh_call_timeout(deadline, 120), 2)
+      if r["status"] != 200 { throw f"Databricks result download answered {r['status']}: " + wh_short(r["body"]) }
+      if type(r["json"]) == "array" { for x in r["json"] { push(out, x) } }
+    }
+  }
+  return out
+}
+
+fn dbx_next_link(res) {
+  if type(res) != "dict" { return null }
+  if !blank(res["next_chunk_internal_link"]) { return res["next_chunk_internal_link"] }
+  if type(res["external_links"]) == "array" && len(res["external_links"]) > 0 {
+    last = res["external_links"][len(res["external_links"]) - 1]
+    if !blank(last["next_chunk_internal_link"]) { return last["next_chunk_internal_link"] }
+  }
+  return null
+}
+
+# Runs one statement -> {columns, rows, total, note, types, statement_id}.
+fn dbx_execute(cfg, name, target, sql, max_rows, timeout_s) {
+  if blank(target["warehouse_id"]) { throw "set \"warehouse_id\" on the Databricks target (SQL warehouse > Connection details)" }
+  h = dbx_headers(cfg, target)
+  base = dbx_base(target)
+  deadline = time_ms() + timeout_s * 1000
+  s = trim(str(sql))
+  while ends_with(s, ";") { s = trim(slice(s, 0, len(s) - 1)) }
+  body = {"statement": s, "warehouse_id": target["warehouse_id"], "wait_timeout": "10s", "on_wait_timeout": "CONTINUE", "disposition": dbx_disposition(target), "format": "JSON_ARRAY", "row_limit": max_rows + 1}
+  if !blank(target["catalog"]) { body["catalog"] = target["catalog"] }
+  if !blank(target["schema"]) { body["schema"] = target["schema"] }
+  r = wh_http(target, "POST", base + "/api/2.0/sql/statements", h, body, wh_call_timeout(deadline, 60), 0)
+  if r["status"] != 200 { throw dbx_error(r) }
+  j = r["json"]
+  id = j["statement_id"]
+  wait = 200
+  while type(j["status"]) == "dict" && j["status"]["state"] in ["PENDING", "RUNNING"] {
+    if time_ms() > deadline {
+      dbx_cancel(target, h, id)
+      throw f"Databricks statement {id} did not finish within {timeout_s}s and was cancelled"
+    }
+    sleep_ms(wait)
+    if wait < 2000 { wait = wait * 2 }
+    r = wh_http(target, "GET", base + "/api/2.0/sql/statements/" + wh_urlenc(id), h, null, wh_call_timeout(deadline, 60), 2)
+    if r["status"] != 200 { throw dbx_error(r) }
+    j = r["json"]
+  }
+  e = dbx_state_error(j)
+  if e != null { throw e }
+  man = j["manifest"]
+  if type(man) != "dict" { man = {} }
+  cols = []
+  if type(man["schema"]) == "dict" && type(man["schema"]["columns"]) == "array" { cols = man["schema"]["columns"] }
+  data = []
+  res = j["result"]
+  for x in dbx_chunk_rows(target, res, deadline) { push(data, x) }
+  chunks = 1
+  nxt = dbx_next_link(res)
+  while !blank(nxt) && len(data) <= max_rows {
+    if time_ms() > deadline { throw f"Databricks results for {id} did not arrive within {timeout_s}s" }
+    r = wh_http(target, "GET", base + nxt, h, null, wh_call_timeout(deadline, 60), 2)
+    if r["status"] != 200 { throw dbx_error(r) }
+    for x in dbx_chunk_rows(target, r["json"], deadline) { push(data, x) }
+    chunks = chunks + 1
+    nxt = dbx_next_link(r["json"])
+  }
+  names = []
+  types = []
+  casts = []
+  for c in cols {
+    push(names, c["name"])
+    tt = c["type_text"]
+    if blank(tt) { tt = c["type_name"] }
+    push(types, tt)
+    push(casts, dbx_cast_kind(c))
+  }
+  total = wh_int_or_null(man["total_row_count"])
+  out = wh_rows_result(names, types, casts, data, max_rows, total)
+  out["statement_id"] = id
+  notes = []
+  if man["truncated"] == true { push(notes, "stopped after " + str(max_rows) + " rows") }
+  if chunks > 1 { push(notes, str(chunks) + " result chunks") }
+  if id != null { push(notes, "statement " + str(id)) }
+  if len(notes) > 0 { out["note"] = join(notes, ", ") }
+  return out
+}
+
+fn dbx_run(cfg, name, target, text, max_rows, timeout_s) {
+  return dbx_execute(cfg, name, target, text, max_rows, timeout_s)
+}
+
+fn dbx_ping(cfg, name, target) {
+  r = dbx_execute(cfg, name, target, "select current_user() as login, current_catalog() as catalog, current_schema() as schema, current_version().dbsql_version as version", 1, 60)
+  row = {}
+  if len(r["rows"]) > 0 { row = r["rows"][0] }
+  v = ""
+  if !blank(row["version"]) { v = ", Databricks SQL " + str(row["version"]) }
+  return f"login OK as {row['login']} (warehouse {target['warehouse_id']}, {row['catalog']}.{row['schema']}{v})"
+}
+
+# With a catalog: its information_schema. Without: system.information_schema over all catalogs,
+# and the schema column reads catalog.schema.
+fn dbx_tables_sql(target) {
+  cat = target["catalog"]
+  if !blank(cat) {
+    return "select table_schema as `schema`, table_name as name, lower(table_type) as kind from " + wh_quote(target, cat) + ".information_schema.tables where table_schema <> 'information_schema' order by 1, 2"
+  }
+  return "select table_catalog || '.' || table_schema as `schema`, table_name as name, lower(table_type) as kind from system.information_schema.tables where table_schema <> 'information_schema' and table_catalog <> 'system' order by 1, 2"
+}
+
+fn dbx_tables(cfg, name, target) {
+  return wh_with_queries(target, wh_meta(cfg, name, target, dbx_tables_sql(target)))
+}
+
+fn dbx_columns_sql(target, schema, table) {
+  s = str(schema)
+  i = index_of(s, ".")
+  cat = target["catalog"]
+  if blank(cat) && i > 0 {
+    cat = slice(s, 0, i)
+    s = slice(s, i + 1, len(s))
+  }
+  src = "system.information_schema.columns"
+  cond = ""
+  if !blank(cat) { cond = "table_catalog = " + sql_literal(cat) + " and " }
+  return "select column_name as name, full_data_type as type, is_nullable as nullable from " + src + " where " + cond + "table_schema = " + sql_literal(s) + " and table_name = " + sql_literal(table) + " order by ordinal_position"
+}
+
+fn dbx_columns(cfg, name, target, schema, table) {
+  return wh_meta(cfg, name, target, dbx_columns_sql(target, schema, table), 5000)
+}
+
+# Plain: EXPLAIN FORMATTED. Analyze: EXPLAIN COST (the optimizer's size and row estimates);
+# Databricks SQL has no EXPLAIN ANALYZE - the query profile in the workspace shows real numbers.
+fn dbx_explain(cfg, name, target, sql, analyze) {
+  mode = "FORMATTED"
+  if analyze { mode = "COST" }
+  r = dbx_execute(cfg, name, target, "EXPLAIN " + mode + " " + sql, 1000, 120)
+  lines = []
+  for row in r["rows"] { for c in r["columns"] { if row[c] != null { push(lines, str(row[c])) } } }
+  out = {"kind": "text", "analyzed": false, "text": join(lines, "\n")}
+  if analyze { out["note"] = "Databricks SQL has no EXPLAIN ANALYZE; this is EXPLAIN COST (estimates). The query profile in the workspace shows real row counts." }
+  return out
+}

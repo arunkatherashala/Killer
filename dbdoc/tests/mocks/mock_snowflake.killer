@@ -1,0 +1,136 @@
+# A canned Snowflake SQL API v2: POST /api/v2/statements answers 200 with the first partition, 202
+# with a statementHandle while "running" (GET /api/v2/statements/<h> polls), ?partition=N for the
+# other partitions, POST .../cancel, and 422 / 401 errors shaped like the real service's.
+# Every value is a string, as in the real jsonv2 result format.
+
+MK_SF = {"n": 0, "stmts": {}, "cancels": [], "bodies": [], "last_headers": null}
+
+fn mk_sf_col(name, ty, extra=null) {
+  c = {"name": name, "database": "ANALYTICS", "schema": "SALES", "table": "ORDERS", "type": ty, "nullable": true, "length": null, "precision": null, "scale": null, "byteLength": null, "collation": null}
+  if extra != null { for k in keys(extra) { c[k] = extra[k] } }
+  return c
+}
+
+fn mk_sf_text_cols(names) {
+  out = []
+  for n in names { push(out, mk_sf_col(n, "text", {"length": 16777216, "byteLength": 16777216})) }
+  return out
+}
+
+fn mk_sf_orders(n) {
+  rows = []
+  for i in range(n) {
+    id = i + 1
+    # FIXED(38,0), FIXED(10,2), REAL, TEXT, BOOLEAN, DATE (days), TIMESTAMP_NTZ (seconds), TIMESTAMP_TZ ("secs offset"), VARIANT
+    push(rows, [str(id), str(id * 2) + ".50", "0.25", "region " + str(id % 3), id % 2 == 0 ? "true" : "false", str(19783 + id), "1709287200.123000000", "1709287200.000000000 1500", "{\n  \"k\": " + str(id) + "\n}"])
+  }
+  return rows
+}
+
+fn mk_sf_orders_cols() {
+  return [mk_sf_col("ID", "fixed", {"precision": 38, "scale": 0}), mk_sf_col("AMOUNT", "fixed", {"precision": 10, "scale": 2}), mk_sf_col("RATE", "real"),
+    mk_sf_col("REGION", "text", {"length": 64}), mk_sf_col("SHIPPED", "boolean"), mk_sf_col("ORDER_DATE", "date"), mk_sf_col("CREATED", "timestamp_ntz", {"scale": 9}),
+    mk_sf_col("CREATED_TZ", "timestamp_tz", {"scale": 9}), mk_sf_col("ATTRS", "variant")]
+}
+
+MK_SF_PLAN = {"GlobalStats": {"partitionsTotal": 48, "partitionsAssigned": 12, "bytesAssigned": 1048576},
+  "Operations": [[{"id": 0, "operation": "Result", "expressions": ["ORDERS.REGION", "SUM(ORDERS.AMOUNT)"]},
+    {"id": 1, "parent": 0, "operation": "Aggregate", "expressions": ["aggExprs: [SUM(ORDERS.AMOUNT)]", "groupKeys: [ORDERS.REGION]"]},
+    {"id": 2, "parent": 1, "operation": "TableScan", "objects": ["ANALYTICS.SALES.ORDERS"], "expressions": ["REGION", "AMOUNT"], "partitionsAssigned": 12, "partitionsTotal": 48, "bytesAssigned": 1048576}]]}
+
+# -> {cols, parts (list of row lists), error, async, slow}
+fn mk_sf_answer(sql) {
+  s = lower(sql)
+  if mk_has(s, "slow_table") { return {"slow": true} }
+  if mk_has(s, "no_such_table") {
+    return {"error": {"code": "002003", "sqlState": "42S02", "message": "SQL compilation error:\nObject 'ANALYTICS.SALES.NO_SUCH_TABLE' does not exist or not authorized."}}
+  }
+  if mk_has(s, "explain using json") { return {"cols": mk_sf_text_cols(["content"]), "parts": [[[json_stringify(MK_SF_PLAN)]]]} }
+  if mk_has(s, "explain") { return {"cols": mk_sf_text_cols(["step", "operation"]), "parts": [[["1", "Result"], ["1.1", "TableScan ANALYTICS.SALES.ORDERS"]]]} }
+  if mk_has(s, "information_schema.columns") {
+    return {"cols": mk_sf_text_cols(["name", "type", "nullable"]), "parts": [[["ID", "NUMBER(38,0)", "NO"], ["AMOUNT", "NUMBER(10,2)", "YES"], ["REGION", "TEXT(64)", "YES"], ["CREATED", "TIMESTAMP_NTZ", "YES"]]]}
+  }
+  if mk_has(s, "information_schema.tables") {
+    return {"cols": mk_sf_text_cols(["schema", "name", "kind"]), "parts": [[["SALES", "CUSTOMERS", "base table, 120 rows"], ["SALES", "ORDERS", "base table, 2500 rows"], ["SALES", "REVENUE_V", "view"]]]}
+  }
+  if mk_has(s, "current_user()") {
+    return {"cols": mk_sf_text_cols(["LOGIN", "ROLE", "WAREHOUSE", "VERSION"]), "parts": [[["ANALYST", "ANALYST_RO", "ANALYTICS_WH", "8.9.1"]]]}
+  }
+  if mk_has(s, "from orders") || mk_has(s, "\"orders\"") {
+    all = mk_sf_orders(7)
+    # three partitions: 3 + 2 + 2 rows, and the statement runs "asynchronously" first.
+    return {"cols": mk_sf_orders_cols(), "parts": [slice(all, 0, 3), slice(all, 3, 5), slice(all, 5, 7)], "async": 2}
+  }
+  return {"cols": [mk_sf_col("1", "fixed", {"precision": 1, "scale": 0})], "parts": [[["1"]]]}
+}
+
+fn mk_sf_result(base, h, a) {
+  total = 0
+  info = []
+  for p in a["parts"] {
+    total = total + len(p)
+    push(info, {"rowCount": len(p), "uncompressedSize": 100 * len(p)})
+  }
+  return {"resultSetMetaData": {"numRows": total, "format": "jsonv2", "partitionInfo": info, "rowType": a["cols"]}, "data": a["parts"][0],
+    "code": "090001", "statementStatusUrl": "/api/v2/statements/" + h + "?requestId=mock", "requestId": "mock", "sqlState": "00000",
+    "statementHandle": h, "message": "Statement executed successfully.", "createdOn": 1709287200000}
+}
+
+fn mk_sf_running(h) {
+  return {"code": "333334", "message": "Asynchronous execution in progress. Use provided query id to perform query monitoring and management.", "statementHandle": h, "statementStatusUrl": "/api/v2/statements/" + h}
+}
+
+fn mk_sf_handle(req) {
+  p = req["path"]
+  m = req["method"]
+  h0 = req["headers"]
+  if starts_with(p, "/api/v2/statements") {
+    MK_SF["last_headers"] = h0
+    tok = mk_bearer(req)
+    if tok == "" || tok == "bad-token" {
+      return mk_json(401, {"code": "390303", "message": "Invalid OAuth access token. [mock]"})
+    }
+    tt = h0["x-snowflake-authorization-token-type"]
+    if tt != "PROGRAMMATIC_ACCESS_TOKEN" && tt != "OAUTH" { return mk_json(401, {"code": "390101", "message": "Authorization header type is not supported."}) }
+  }
+  if m == "POST" && p == "/api/v2/statements" {
+    b = mk_body_json(req)
+    push(MK_SF["bodies"], b)
+    MK_SF["n"] = MK_SF["n"] + 1
+    h = "01b2c3d4-0000-4a5b-0000-00000000" + str(1000 + MK_SF["n"])
+    a = mk_sf_answer(str(b["statement"]))
+    MK_SF["stmts"][h] = a
+    if a["error"] != null {
+      e = a["error"]
+      return mk_json(422, {"code": e["code"], "sqlState": e["sqlState"], "message": e["message"], "statementHandle": h, "statementStatusUrl": "/api/v2/statements/" + h})
+    }
+    if a["slow"] == true || a["async"] != null { return mk_json(202, mk_sf_running(h)) }
+    return mk_json(200, mk_sf_result(mk_base(req), h, a))
+  }
+  if starts_with(p, "/api/v2/statements/") {
+    rest = mk_tail(p, "/api/v2/statements/")
+    parts = split(rest, "/")
+    h = parts[0]
+    a = MK_SF["stmts"][h]
+    if a == null { return mk_json(404, {"code": "333333", "message": "Statement not found. [mock]"}) }
+    if m == "POST" && len(parts) > 1 && parts[1] == "cancel" {
+      push(MK_SF["cancels"], h)
+      a["cancelled"] = true
+      return mk_json(200, {"code": "000604", "message": "Statement execution cancelled.", "statementHandle": h})
+    }
+    if a["cancelled"] == true { return mk_json(422, {"code": "000604", "sqlState": "57014", "message": "SQL execution canceled", "statementHandle": h}) }
+    if a["slow"] == true { return mk_json(202, mk_sf_running(h)) }
+    if a["async"] != null && a["async"] > 0 {
+      a["async"] = a["async"] - 1
+      return mk_json(202, mk_sf_running(h))
+    }
+    part = req["query"]["partition"]
+    if part != null && int(part) > 0 {
+      n = int(part)
+      if n >= len(a["parts"]) { return mk_json(422, {"code": "000709", "message": "partition out of range"}) }
+      return mk_json(200, {"data": a["parts"][n]})
+    }
+    return mk_json(200, mk_sf_result(mk_base(req), h, a))
+  }
+  return mk_text(404, "not found")
+}

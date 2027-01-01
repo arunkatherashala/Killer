@@ -1,0 +1,82 @@
+# Builds a small Apache Iceberg table (format v2, two snapshots) with DuckDB alone, for tests:
+#   <root>/orders/data/*.parquet, metadata/*.avro, metadata/v1|v2.metadata.json, version-hint.text
+# Snapshot 1001 has 5 rows (region eu); snapshot 1002 appends 3 rows (region us).
+# Needs the DuckDB avro extension (and iceberg to read it back).
+
+ICEF_SCHEMA = {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "required": false, "type": "int"}, {"id": 2, "name": "name", "required": false, "type": "string"}, {"id": 3, "name": "amount", "required": false, "type": "double"}, {"id": 4, "name": "region", "required": false, "type": "string"}]}
+ICEF_SPEC = [{"source-id": 4, "field-id": 1000, "name": "region", "transform": "identity"}]
+
+fn icef_data(c, path, lo, hi, region) {
+  conn_exec(c, f"COPY (SELECT i::INTEGER AS id, 'item' || i AS name, (i * 1.5)::DOUBLE AS amount, '{region}' AS region FROM range({lo}, {hi}) t(i)) TO '{path}' (FORMAT parquet, FIELD_IDS {{id: 1, name: 2, amount: 3, region: 4}})")
+}
+
+fn icef_manifest(c, path, snap, seq, df, region, n) {
+  md = f"METADATA {{schema: '{json_stringify(ICEF_SCHEMA)}', 'partition-spec': '{json_stringify(ICEF_SPEC)}', 'partition-spec-id': '0', 'format-version': '2', content: 'data'}}"
+  ids = "FIELD_IDS {status: 0, snapshot_id: 1, sequence_number: 3, file_sequence_number: 4, data_file: {__duckdb_field_id: 2, content: 134, file_path: 100, file_format: 101, partition: {__duckdb_field_id: 102, region: 1000}, record_count: 103, file_size_in_bytes: 104}}"
+  conn_exec(c, f"COPY (SELECT 1::INTEGER AS status, {snap}::BIGINT AS snapshot_id, {seq}::BIGINT AS sequence_number, {seq}::BIGINT AS file_sequence_number, {{'content': 0::INTEGER, 'file_path': '{df}', 'file_format': 'PARQUET', 'partition': {{'region': '{region}'}}, 'record_count': {n}::BIGINT, 'file_size_in_bytes': 100::BIGINT}} AS data_file) TO '{path}' (FORMAT avro, {ids}, {md})")
+}
+
+fn icef_list_row(m, snap, seq, n) {
+  return f"SELECT '{m}' AS manifest_path, 1000::BIGINT AS manifest_length, 0::INTEGER AS partition_spec_id, 0::INTEGER AS content, {seq}::BIGINT AS sequence_number, {seq}::BIGINT AS min_sequence_number, {snap}::BIGINT AS added_snapshot_id, 1::INTEGER AS added_files_count, 0::INTEGER AS existing_files_count, 0::INTEGER AS deleted_files_count, {n}::BIGINT AS added_rows_count, 0::BIGINT AS existing_rows_count, 0::BIGINT AS deleted_rows_count"
+}
+
+fn icef_manifest_list(c, path, rows) {
+  ids = "FIELD_IDS {manifest_path: 500, manifest_length: 501, partition_spec_id: 502, content: 517, sequence_number: 515, min_sequence_number: 516, added_snapshot_id: 503, added_files_count: 504, existing_files_count: 505, deleted_files_count: 506, added_rows_count: 512, existing_rows_count: 513, deleted_rows_count: 514}"
+  conn_exec(c, f"COPY ({join(rows, ' UNION ALL ')}) TO '{path}' (FORMAT avro, {ids})")
+}
+
+fn icef_meta(root, snaps, current, seq) {
+  log = []
+  for s in snaps { push(log, {"snapshot-id": s["snapshot-id"], "timestamp-ms": s["timestamp-ms"]}) }
+  return {"format-version": 2, "table-uuid": "11111111-2222-3333-4444-555555555555", "location": root, "last-sequence-number": seq,
+    "last-updated-ms": 1700000000000 + seq * 1000, "last-column-id": 4, "current-schema-id": 0, "schemas": [ICEF_SCHEMA],
+    "default-spec-id": 0, "partition-specs": [{"spec-id": 0, "fields": ICEF_SPEC}], "last-partition-id": 1000,
+    "default-sort-order-id": 0, "sort-orders": [{"order-id": 0, "fields": []}], "properties": {},
+    "current-snapshot-id": current, "refs": {"main": {"snapshot-id": current, "type": "branch"}},
+    "snapshots": snaps, "snapshot-log": log, "metadata-log": []}
+}
+
+# Writes the table under warehouse/orders (forward slashes) and returns the table folder.
+fn icef_build(warehouse) {
+  root = replace(warehouse, "\\", "/") + "/orders"
+  for d in [warehouse, root, root + "/data", root + "/metadata"] {
+    if !fileExists(d) { mkdir(d) }
+  }
+  c = conn_open("duckdb:")
+  conn_exec(c, "LOAD avro")
+  d1 = root + "/data/00000-eu.parquet"
+  d2 = root + "/data/00001-us.parquet"
+  icef_data(c, d1, 1, 6, "eu")
+  icef_data(c, d2, 6, 9, "us")
+  m1 = root + "/metadata/m1.avro"
+  m2 = root + "/metadata/m2.avro"
+  icef_manifest(c, m1, 1001, 1, d1, "eu", 5)
+  icef_manifest(c, m2, 1002, 2, d2, "us", 3)
+  l1 = root + "/metadata/snap-1001.avro"
+  l2 = root + "/metadata/snap-1002.avro"
+  icef_manifest_list(c, l1, [icef_list_row(m1, 1001, 1, 5)])
+  icef_manifest_list(c, l2, [icef_list_row(m1, 1001, 1, 5), icef_list_row(m2, 1002, 2, 3)])
+  conn_close(c)
+  s1 = {"snapshot-id": 1001, "sequence-number": 1, "timestamp-ms": 1700000000000, "summary": {"operation": "append"}, "manifest-list": l1, "schema-id": 0}
+  s2 = {"snapshot-id": 1002, "parent-snapshot-id": 1001, "sequence-number": 2, "timestamp-ms": 1700000100000, "summary": {"operation": "append"}, "manifest-list": l2, "schema-id": 0}
+  writeFile(root + "/metadata/v1.metadata.json", json_stringify(icef_meta(root, [s1], 1001, 1)))
+  writeFile(root + "/metadata/v2.metadata.json", json_stringify(icef_meta(root, [s1, s2], 1002, 2)))
+  writeFile(root + "/metadata/version-hint.text", "2")
+  return root
+}
+
+# True when this DuckDB can load (or install) avro and iceberg.
+fn icef_supported() {
+  c = conn_open("duckdb:")
+  ok = true
+  for ext in ["avro", "iceberg"] {
+    try { conn_exec(c, "LOAD " + ext) } catch e {
+      try {
+        conn_exec(c, "INSTALL " + ext)
+        conn_exec(c, "LOAD " + ext)
+      } catch e2 { ok = false }
+    }
+  }
+  conn_close(c)
+  return ok
+}

@@ -1,0 +1,16 @@
+﻿import "../lib/drivers.killer"
+import "../lib/lakehouse.killer"
+d = "C:/Users/skathera/AppData/Local/Temp/dbdoc_w2_drivers/lake"
+for x in [d, d + "/sales", d + "/sales/region=eu", d + "/sales/region=us"] { if !fileExists(x) { mkdir(x) } }
+c = conn_open("duckdb:")
+conn_exec(c, f"COPY (select 1 id, 10.0 amt) TO '{d}/sales/region=eu/p0.parquet' (FORMAT parquet)")
+conn_exec(c, f"COPY (select 2 id, 20.0 amt) TO '{d}/sales/region=us/p0.parquet' (FORMAT parquet)")
+conn_exec(c, f"COPY (select 7 id, 'x' name) TO '{d}/customers.parquet' (FORMAT parquet)")
+conn_close(c)
+t = {"type": "s3", "path": d, "format": "parquet"}
+println(lake_tables({}, "x", t))
+println(lake_run({}, "x", t, "select * from sales order by id", 10))
+println(lake_columns({}, "x", t, "main", "sales"))
+println(lake_ping({}, "x", t))
+println(lake_table_info({}, "x", t, "main", "customers")["notes"])
+try { lake_tables({}, "x", {"type": "s3", "url": "s3://example-lake/none/", "install_extensions": false, "anonymous": true}) } catch e { println("E", e) }

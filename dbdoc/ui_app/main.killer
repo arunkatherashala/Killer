@@ -12,6 +12,7 @@ import "shell.killer"
 import "query_all.killer"
 import "ops_all.killer"
 import "wow_all.killer"
+import "wh_all.killer"
 
 fn main_start() {
     style_base()
@@ -19,6 +20,7 @@ fn main_start() {
     qa_init()
     ops_init()
     wow_init()
+    wh_init()
     app_mount_views()
     shell_render_tools()
     first = localStorage.getItem("dbdoc.view")

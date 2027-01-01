@@ -1,0 +1,160 @@
+# A canned Databricks SQL Statement Execution API 2.0: POST /api/2.0/sql/statements answers
+# PENDING/RUNNING first for "orders" (then GET .../<id> polls to SUCCEEDED), inline JSON_ARRAY chunks
+# linked by next_chunk_internal_link, EXTERNAL_LINKS pointing at /files/... on this server (which
+# must be fetched WITHOUT the token), POST .../cancel, and FAILED / 403 errors.
+
+MK_DBX = {"n": 0, "stmts": {}, "cancels": [], "bodies": [], "file_auth": [], "last_headers": null}
+
+fn mk_dbx_col(name, type_name, type_text, pos) {
+  return {"name": name, "type_name": type_name, "type_text": type_text, "position": pos}
+}
+
+fn mk_dbx_orders(n) {
+  rows = []
+  for i in range(n) {
+    id = i + 1
+    push(rows, [str(id), str(id * 5) + ".75", "0.5", "region " + str(id % 2), id % 2 == 0 ? "true" : "false", "2024-03-01T10:15:00.000Z", "[\"a\",\"b\"]", "{\"city\":\"Springfield\"}"])
+  }
+  return rows
+}
+
+fn mk_dbx_orders_cols() {
+  return [mk_dbx_col("order_id", "LONG", "bigint", 0), mk_dbx_col("amount", "DECIMAL", "decimal(10,2)", 1), mk_dbx_col("rate", "DOUBLE", "double", 2),
+    mk_dbx_col("region", "STRING", "string", 3), mk_dbx_col("shipped", "BOOLEAN", "boolean", 4), mk_dbx_col("created_at", "TIMESTAMP", "timestamp", 5),
+    mk_dbx_col("tags", "ARRAY", "array<string>", 6), mk_dbx_col("address", "STRUCT", "struct<city:string>", 7)]
+}
+
+fn mk_dbx_str_cols(names) {
+  out = []
+  i = 0
+  for n in names {
+    push(out, mk_dbx_col(n, "STRING", "string", i))
+    i = i + 1
+  }
+  return out
+}
+
+# -> {cols, chunks (list of row lists), error, slow, polls}
+fn mk_dbx_answer(sql) {
+  s = lower(sql)
+  if mk_has(s, "slow_table") { return {"slow": true} }
+  if mk_has(s, "no_such_table") {
+    return {"error": {"error_code": "BAD_REQUEST", "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `main`.`sales`.`no_such_table` cannot be found. SQLSTATE: 42P01; line 1 pos 14"}}
+  }
+  if mk_has(s, "explain") {
+    return {"cols": mk_dbx_str_cols(["plan"]), "chunks": [[["== Physical Plan ==\nAdaptiveSparkPlan (4)\n+- HashAggregate (3)\n   +- Exchange (2)\n      +- Scan parquet main.sales.orders (1)"]]]}
+  }
+  if mk_has(s, "information_schema.columns") {
+    return {"cols": mk_dbx_str_cols(["name", "type", "nullable"]), "chunks": [[["order_id", "bigint", "NO"], ["amount", "decimal(10,2)", "YES"], ["tags", "array<string>", "YES"]]]}
+  }
+  if mk_has(s, "information_schema.tables") {
+    return {"cols": mk_dbx_str_cols(["schema", "name", "kind"]), "chunks": [[["sales", "customers", "managed"], ["sales", "orders", "managed"], ["sales", "revenue_v", "view"]]]}
+  }
+  if mk_has(s, "current_user()") {
+    return {"cols": mk_dbx_str_cols(["login", "catalog", "schema", "version"]), "chunks": [[["analyst@example.test", "main", "sales", "2024.40"]]]}
+  }
+  if mk_has(s, "orders") {
+    all = mk_dbx_orders(9)
+    return {"cols": mk_dbx_orders_cols(), "chunks": [slice(all, 0, 4), slice(all, 4, 8), slice(all, 8, 9)], "polls": 2}
+  }
+  return {"cols": [mk_dbx_col("1", "INT", "int", 0)], "chunks": [[["1"]]]}
+}
+
+fn mk_dbx_total(a) {
+  n = 0
+  for c in a["chunks"] { n = n + len(c) }
+  return n
+}
+
+fn mk_dbx_chunk(base, id, a, k) {
+  rows = a["chunks"][k]
+  off = 0
+  for i in range(k) { off = off + len(a["chunks"][i]) }
+  c = {"chunk_index": k, "row_offset": off, "row_count": len(rows)}
+  nxt = null
+  if k + 1 < len(a["chunks"]) {
+    c["next_chunk_index"] = k + 1
+    nxt = "/api/2.0/sql/statements/" + id + "/result/chunks/" + str(k + 1)
+  }
+  if a["disposition"] == "EXTERNAL_LINKS" {
+    l = {"chunk_index": k, "row_offset": off, "row_count": len(rows), "byte_count": 100, "external_link": base + "/files/" + id + "/" + str(k), "expiration": "2099-01-01T00:00:00.000Z"}
+    if nxt != null {
+      l["next_chunk_index"] = k + 1
+      l["next_chunk_internal_link"] = nxt
+    }
+    return {"external_links": [l]}
+  }
+  c["data_array"] = rows
+  if nxt != null { c["next_chunk_internal_link"] = nxt }
+  return c
+}
+
+fn mk_dbx_done(base, id, a) {
+  return {"statement_id": id, "status": {"state": "SUCCEEDED"},
+    "manifest": {"format": "JSON_ARRAY", "schema": {"column_count": len(a["cols"]), "columns": a["cols"]}, "total_chunk_count": len(a["chunks"]), "total_row_count": mk_dbx_total(a), "truncated": false},
+    "result": mk_dbx_chunk(base, id, a, 0)}
+}
+
+fn mk_dbx_state(id, a) {
+  if a["cancelled"] == true { return {"statement_id": id, "status": {"state": "CANCELED"}} }
+  if a["error"] != null { return {"statement_id": id, "status": {"state": "FAILED", "error": a["error"]}} }
+  return null
+}
+
+fn mk_dbx_handle(req) {
+  p = req["path"]
+  m = req["method"]
+  base = mk_base(req)
+  if starts_with(p, "/files/") {
+    push(MK_DBX["file_auth"], req["headers"]["authorization"])
+    parts = split(mk_tail(p, "/files/"), "/")
+    a = MK_DBX["stmts"][parts[0]]
+    if a == null { return mk_text(404, "expired") }
+    return mk_json(200, a["chunks"][int(parts[1])])
+  }
+  if !starts_with(p, "/api/2.0/sql/statements") { return mk_text(404, "not found") }
+  MK_DBX["last_headers"] = req["headers"]
+  tok = mk_bearer(req)
+  if tok == "" || tok == "bad-token" { return mk_json(403, {"error_code": "PERMISSION_DENIED", "message": "Invalid access token. [mock]"}) }
+  if m == "POST" && p == "/api/2.0/sql/statements" {
+    b = mk_body_json(req)
+    push(MK_DBX["bodies"], b)
+    if b["warehouse_id"] != "abcdef1234567890" {
+      return mk_json(404, {"error_code": "RESOURCE_DOES_NOT_EXIST", "message": "SQL warehouse " + str(b["warehouse_id"]) + " does not exist."})
+    }
+    MK_DBX["n"] = MK_DBX["n"] + 1
+    id = "01ef0000-aaaa-1111-bbbb-" + str(100000000000 + MK_DBX["n"])
+    a = mk_dbx_answer(str(b["statement"]))
+    a["disposition"] = b["disposition"]
+    MK_DBX["stmts"][id] = a
+    st = mk_dbx_state(id, a)
+    if st != null { return mk_json(200, st) }
+    if a["slow"] == true { return mk_json(200, {"statement_id": id, "status": {"state": "PENDING"}}) }
+    if a["polls"] != null && a["polls"] > 0 { return mk_json(200, {"statement_id": id, "status": {"state": "RUNNING"}}) }
+    return mk_json(200, mk_dbx_done(base, id, a))
+  }
+  parts = split(mk_tail(p, "/api/2.0/sql/statements/"), "/")
+  id = parts[0]
+  a = MK_DBX["stmts"][id]
+  if a == null { return mk_json(404, {"error_code": "RESOURCE_DOES_NOT_EXIST", "message": "Statement " + id + " not found"}) }
+  if m == "POST" && len(parts) == 2 && parts[1] == "cancel" {
+    push(MK_DBX["cancels"], id)
+    a["cancelled"] = true
+    return mk_json(200, {})
+  }
+  if m == "GET" && len(parts) == 4 && parts[1] == "result" && parts[2] == "chunks" {
+    return mk_json(200, mk_dbx_chunk(base, id, a, int(parts[3])))
+  }
+  if m == "GET" && len(parts) == 1 {
+    st = mk_dbx_state(id, a)
+    if st != null { return mk_json(200, st) }
+    if a["slow"] == true { return mk_json(200, {"statement_id": id, "status": {"state": "RUNNING"}}) }
+    if a["polls"] != null && a["polls"] > 1 {
+      a["polls"] = a["polls"] - 1
+      return mk_json(200, {"statement_id": id, "status": {"state": "RUNNING"}})
+    }
+    a["polls"] = 0
+    return mk_json(200, mk_dbx_done(base, id, a))
+  }
+  return mk_json(404, {"error_code": "NOT_FOUND", "message": "mock: no route for " + m + " " + p})
+}

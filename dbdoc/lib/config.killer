@@ -5,6 +5,7 @@
 # one file while each person keeps their own profiles, ports and paths out of version control.
 
 import "util.killer"
+import "warehouse.killer"
 
 # Every database type dbdoc knows. kind: "network" (host or via tunnel), "file" (a local file),
 # "aws" (an AWS service API). lang: what `dbdoc query` takes ("sql", "redis", "mongo", "partiql", "search"; null: not queryable yet).
@@ -22,7 +23,11 @@ DRIVERS = {
   "duckdb": {"label": "DuckDB", "kind": "file", "port": null, "lang": "sql", "needs_user": false},
   "kore": {"label": "KORE", "kind": "file", "port": null, "lang": "sql", "needs_user": false},
   "athena": {"label": "Amazon Athena", "kind": "aws", "port": null, "lang": "sql", "needs_user": false},
-  "dynamodb": {"label": "Amazon DynamoDB", "kind": "aws", "port": null, "lang": "partiql", "needs_user": false}
+  "dynamodb": {"label": "Amazon DynamoDB", "kind": "aws", "port": null, "lang": "partiql", "needs_user": false},
+  "trino": {"label": "Trino / Presto", "kind": "network", "port": 8080, "lang": "sql", "needs_user": true},
+  "snowflake": {"label": "Snowflake", "kind": "cloud", "port": null, "lang": "sql", "needs_user": false},
+  "bigquery": {"label": "BigQuery", "kind": "cloud", "port": null, "lang": "sql", "needs_user": false},
+  "databricks": {"label": "Databricks SQL", "kind": "cloud", "port": null, "lang": "sql", "needs_user": false}
 }
 TARGET_TYPES = sorted(keys(DRIVERS))
 
@@ -223,6 +228,10 @@ fn validate_config(cfg) {
         push(problems, f"{where}.endpoint must be an http:// or https:// URL (for example DynamoDB Local)")
       }
       continue
+    }
+    if wh_is(ty) {
+      for p in wh_config_problems(where, t) { push(problems, p) }
+      if DRIVERS[ty]["kind"] != "network" { continue }
     }
     if DRIVERS[ty]["kind"] == "file" {
       if blank(t["path"]) && !(ty == "duckdb" && type(t["views"]) == "dict") && !(ty == "kore" && type(t["tables"]) == "dict") {

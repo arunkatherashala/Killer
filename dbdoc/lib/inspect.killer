@@ -402,6 +402,7 @@ fn explain_query(cfg, name, target, sql, analyze) {
   if sql_words(sql_strip(sql))[0] == "explain" { throw "write the query without EXPLAIN; the Explain button adds it" }
   if ty == "clickhouse" { return ch_explain(cfg, name, target, sql, analyze) }
   if ty == "sqlserver" { return ms_explain(cfg, name, target, sql, analyze) }
+  if wh_is(ty) { return wh_explain(cfg, name, target, sql, analyze) }
   if ty == "postgres" {
     opts = "format json"
     if analyze { opts = "analyze, buffers, format json" }

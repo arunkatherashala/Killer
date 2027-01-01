@@ -1,0 +1,345 @@
+# The HTTP warehouse drivers behind one interface (drivers.killer calls these for the types in WH_TYPES):
+#
+#   wh_problem(target, text)                           the read-only guard
+#   wh_run(cfg, name, target, text, max_rows, timeout_s) -> {columns, rows, total, note, types}
+#   wh_ping / wh_tables / wh_columns / wh_explain       connect, browse, plans
+#   wh_estimate(cfg, name, target, sql)                 what a query would scan (BigQuery dry run)
+#   wh_doctor_checks(cfg)                               tool and credential checks for `dbdoc doctor`
+#
+# Every driver talks to its REST API with the in-process http_request builtin: no client library,
+# and tokens and SQL never reach a command line. Each statement runs with a deadline; when it passes,
+# the statement is cancelled on the server and the query fails with "... was cancelled".
+
+import "warehouse.killer"
+import "trino.killer"
+import "snowflake.killer"
+import "bigquery.killer"
+import "databricks.killer"
+
+# ---- HTTP plumbing -------------------------------------------------------------------------------
+
+fn wh_url_host(url) {
+  s = str(url)
+  i = index_of(s, "://")
+  if i >= 0 { s = slice(s, i + 3, len(s)) }
+  j = index_of(s, "/")
+  if j >= 0 { s = slice(s, 0, j) }
+  if starts_with(s, "[") {
+    k = index_of(s, "]")
+    if k >= 0 { return slice(s, 1, k) }
+  }
+  c = index_of(s, ":")
+  if c >= 0 { s = slice(s, 0, c) }
+  return lower(s)
+}
+
+fn wh_is_local(url) {
+  h = wh_url_host(url)
+  return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+# http_request options for one URL of a target: TLS CA file, plain HTTP only to this machine
+# (or with tls.mode disable), and never a token over plain HTTP to another host.
+fn wh_opts(target, url, secret_sent) {
+  o = {"allow_private": true}
+  if starts_with(url, "http://") {
+    if !wh_is_local(url) && tls_mode(target) != "disable" {
+      throw f"refusing to use plain HTTP to {wh_url_host(url)}; use an https:// endpoint, or tls.mode disable if that is really what you want"
+    }
+    if secret_sent && !wh_is_local(url) && tls_mode(target) != "disable" { throw "refusing to send a token over plain HTTP" }
+    o["allow_http"] = true
+  }
+  t = target["tls"]
+  if type(t) == "dict" && !blank(t["ca_file"]) { o["ca_file"] = expand_home(t["ca_file"]) }
+  return o
+}
+
+# One request; never throws on an HTTP error status. Returns {status, headers, body, json}.
+# retries: how often connection errors and 5xx are retried (0 for requests that start work).
+fn wh_http(target, method, url, headers, body, timeout_s, retries=0) {
+  secret = false
+  if type(headers) == "dict" {
+    for k in keys(headers) { if lower(k) == "authorization" { secret = true } }
+  }
+  o = wh_opts(target, url, secret)
+  o["method"] = method
+  o["url"] = url
+  o["headers"] = headers
+  if body != null { o["body"] = body }
+  o["timeout"] = timeout_s
+  o["retries"] = retries
+  resp = http_request(o)
+  j = null
+  text = str(resp["body"])
+  if trim(text) != "" {
+    try { j = json_parse(text) } catch e { j = null }
+  }
+  return {"status": int(resp["status"]), "headers": resp["headers"], "body": text, "json": j}
+}
+
+# Seconds left before a deadline (time_ms), at least `floor`.
+fn wh_left(deadline, floor=1) {
+  s = int((deadline - time_ms()) / 1000)
+  if s < floor { return floor }
+  return s
+}
+
+# Timeout for one HTTP call: the time left plus some slack, capped.
+fn wh_call_timeout(deadline, cap=90) {
+  s = wh_left(deadline, 5) + 10
+  if s > cap { return cap }
+  return s
+}
+
+fn wh_short(text) {
+  s = first_line(str(text))
+  if len(s) > 500 { s = slice(s, 0, 500) + "..." }
+  return s
+}
+
+# The token (or password) for a target. BigQuery can also take one from `gcloud auth print-access-token`.
+WH_TOKEN_CACHE = {}
+WH_GCLOUD_TTL_MS = 2700000
+
+fn wh_gcloud_cmd() {
+  p = which("gcloud")
+  if p == null { throw "gcloud is not on PATH: install the Google Cloud CLI and run `gcloud auth login`, or use auth type env with an access token" }
+  lp = lower(p)
+  if ends_with(lp, ".cmd") || ends_with(lp, ".bat") { return ["cmd.exe", "/d", "/c", p] }
+  return [p]
+}
+
+fn wh_gcloud_token(target) {
+  a = target["auth"]
+  key = "gcloud|"
+  args = ["auth", "print-access-token"]
+  if type(a) == "dict" && !blank(a["account"]) {
+    push(args, a["account"])
+    key = key + a["account"]
+  }
+  if type(a) == "dict" && !blank(a["impersonate"]) {
+    push(args, "--impersonate-service-account=" + a["impersonate"])
+    key = key + "|" + a["impersonate"]
+  }
+  hit = WH_TOKEN_CACHE[key]
+  if hit != null && time_ms() - hit["at"] < WH_GCLOUD_TTL_MS { return hit["token"] }
+  r = proc_run(wh_gcloud_cmd() + args, {"timeout_ms": 60000})
+  if r["timed_out"] { throw "gcloud auth print-access-token timed out" }
+  tok = trim(r["stdout"])
+  if !r["ok"] || blank(tok) || index_of(tok, " ") >= 0 {
+    throw "gcloud auth print-access-token failed: " + wh_short(r["stderr"]) + " (run `gcloud auth login`)"
+  }
+  WH_TOKEN_CACHE[key] = {"at": time_ms(), "token": tok}
+  return tok
+}
+
+fn wh_forget_tokens() {
+  for k in keys(WH_TOKEN_CACHE) { WH_TOKEN_CACHE[k] = null }
+}
+
+# {user, token}: token is the password / access token (null for auth none).
+fn wh_creds(cfg, target) {
+  at = wh_auth_type(target)
+  if at == "gcloud" { return {"user": target["user"], "token": wh_gcloud_token(target)} }
+  c = resolve_credentials(cfg, target)
+  return {"user": c["user"], "token": c["password"]}
+}
+
+# ---- the read-only guard -------------------------------------------------------------------------
+
+# Functions that reach outside the warehouse or pass raw text to another system, per type.
+WH_REFUSED_FUNCS = {
+  "trino": ["query", "raw_query", "exclude_columns_raw"],
+  "snowflake": [],
+  "bigquery": ["external_query"],
+  "databricks": ["read_files", "read_kafka", "read_kinesis", "read_pubsub", "read_pulsar", "read_state_metadata", "read_statestore", "http_request", "ai_query", "cloud_files", "remote_query"]
+}
+# Snowflake SYSTEM$ functions that only read (the others can cancel queries, change settings, ...).
+WH_SF_SYSTEM_OK = ["typeof", "explain_plan_json", "explain_json_to_text", "clustering_information", "clustering_depth", "get_tag", "allowlist", "whitelist", "get_predecessor_return_value"]
+WH_PATH_PREFIXES = ["`s3:", "`s3a:", "`s3n:", "`abfss:", "`abfs:", "`wasbs:", "`wasb:", "`gs:", "`dbfs:", "`file:", "`/"]
+
+fn wh_problem(target, text) {
+  ty = target["type"]
+  p = read_only_problem(text)
+  if p != null { return p }
+  body = sql_strip(str(text))
+  words = sql_words(body)
+  if ty == "databricks" && words[0] == "table" { return null }
+  for f in ch_called(body) {
+    if f in WH_REFUSED_FUNCS[ty] { return f"the function {f}() reaches outside the warehouse; dbdoc does not run it" }
+  }
+  if ty == "snowflake" {
+    low = lower(body)
+    i = index_of(low, "system$")
+    while i >= 0 {
+      j = i + 7
+      nm = ""
+      while j < len(low) && index_of(WORD_CHARS + "$", low[j]) >= 0 {
+        nm = nm + low[j]
+        j = j + 1
+      }
+      if !(nm in WH_SF_SYSTEM_OK) { return f"SYSTEM${upper(nm)} is not allowed; dbdoc only runs read-only queries" }
+      rest = slice(low, j, len(low))
+      k = index_of(rest, "system$")
+      if k < 0 { i = -1 } else { i = j + k }
+    }
+  }
+  if ty == "databricks" {
+    # sql_strip blanks backtick-quoted text, so look at the raw text (a path inside a string literal
+    # is refused too; rare, and on the safe side).
+    low = lower(str(text))
+    for pre in WH_PATH_PREFIXES {
+      if index_of(low, pre) >= 0 { return "queries on storage paths (`s3://...`, `/Volumes/...`) are not allowed; query tables by name" }
+    }
+  }
+  return null
+}
+
+# ---- dispatch ------------------------------------------------------------------------------------
+
+fn wh_run(cfg, name, target, text, max_rows, timeout_s) {
+  ty = target["type"]
+  if timeout_s == null || timeout_s <= 0 { timeout_s = 300 }
+  if target["timeout_s"] != null && target["timeout_s"] < timeout_s { timeout_s = target["timeout_s"] }
+  if ty == "trino" { return tr_run(cfg, name, target, text, max_rows, timeout_s) }
+  if ty == "snowflake" { return sf_run(cfg, name, target, text, max_rows, timeout_s) }
+  if ty == "bigquery" { return bq_run(cfg, name, target, text, max_rows, timeout_s) }
+  if ty == "databricks" { return dbx_run(cfg, name, target, text, max_rows, timeout_s) }
+  throw f"unknown warehouse type {ty}"
+}
+
+fn wh_ping(cfg, name, target) {
+  ty = target["type"]
+  if ty == "trino" { return tr_ping(cfg, name, target) }
+  if ty == "snowflake" { return sf_ping(cfg, name, target) }
+  if ty == "bigquery" { return bq_ping(cfg, name, target) }
+  return dbx_ping(cfg, name, target)
+}
+
+fn wh_tables(cfg, name, target) {
+  ty = target["type"]
+  if ty == "trino" { return tr_tables(cfg, name, target) }
+  if ty == "snowflake" { return sf_tables(cfg, name, target) }
+  if ty == "bigquery" { return bq_tables(cfg, name, target) }
+  return dbx_tables(cfg, name, target)
+}
+
+fn wh_columns(cfg, name, target, schema, table) {
+  ty = target["type"]
+  if ty == "trino" { return tr_columns(cfg, name, target, schema, table) }
+  if ty == "snowflake" { return sf_columns(cfg, name, target, schema, table) }
+  if ty == "bigquery" { return bq_columns(cfg, name, target, schema, table) }
+  return dbx_columns(cfg, name, target, schema, table)
+}
+
+fn wh_explain(cfg, name, target, sql, analyze) {
+  words = sql_words(sql_strip(sql))
+  if !(words[0] in ["select", "with", "values", "table"]) { throw "Explain works for SELECT queries" }
+  ty = target["type"]
+  if ty == "trino" { return tr_explain(cfg, name, target, sql, analyze) }
+  if ty == "snowflake" { return sf_explain(cfg, name, target, sql, analyze) }
+  if ty == "bigquery" { return bq_explain(cfg, name, target, sql, analyze) }
+  return dbx_explain(cfg, name, target, sql, analyze)
+}
+
+# {bytes, text}: what running the query would scan, without running it. Only BigQuery has a free dry run.
+fn wh_estimate(cfg, name, target, sql) {
+  if target["type"] != "bigquery" {
+    throw f"a free dry run is only available for BigQuery targets; use Explain for {WH_LABELS[target['type']]}"
+  }
+  if blank(sql) || blank(trim(sql)) { throw "type a query first" }
+  problem = wh_problem(target, sql)
+  if problem != null { throw "refused: " + problem }
+  return bq_estimate(cfg, name, target, sql)
+}
+
+# Rows from one of dbdoc's own metadata queries (they skip the guard: dbdoc wrote them).
+fn wh_meta(cfg, name, target, sql, max_rows=20000) {
+  return wh_run(cfg, name, target, sql, max_rows, 120)["rows"]
+}
+
+# ---- browsing helpers ----------------------------------------------------------------------------
+
+fn wh_quote(target, s) {
+  if target["type"] in ["bigquery", "databricks"] { return "`" + replace(str(s), "`", "``") + "`" }
+  return "\"" + replace(str(s), "\"", "\"\"") + "\""
+}
+
+# "a.b" schema labels (catalog.schema) are quoted part by part.
+fn wh_qualified(target, schema, table) {
+  parts = []
+  if !blank(schema) {
+    for p in split(str(schema), ".") { push(parts, wh_quote(target, p)) }
+  }
+  push(parts, wh_quote(target, table))
+  return join(parts, ".")
+}
+
+fn wh_open_query(target, schema, table) {
+  return "select * from " + wh_qualified(target, schema, table) + " limit 100"
+}
+
+fn wh_with_queries(target, rows) {
+  for r in rows {
+    if r["schema"] == null { r["schema"] = "" }
+    r["query"] = wh_open_query(target, r["schema"], r["name"])
+  }
+  return rows
+}
+
+# ---- doctor --------------------------------------------------------------------------------------
+
+fn wh_doctor_checks(cfg) {
+  out = []
+  gcloud_needed = []
+  for n in target_names(cfg) {
+    t = cfg["targets"][n]
+    if type(t) != "dict" || !wh_is(t["type"]) { continue }
+    at = wh_auth_type(t)
+    a = t["auth"]
+    if at == "env" && type(a) == "dict" && !blank(a["var"]) {
+      if blank(env_get(a["var"])) {
+        push(out, wh_check("fail", f"{n}: environment variable {a['var']} is not set", f"set {a['var']} to the {wh_token_word(t)} (it is never printed or saved)"))
+      } else {
+        push(out, wh_check("ok", f"{n}: {wh_token_word(t)} found in {a['var']}"))
+      }
+    }
+    if at == "gcloud" { push(gcloud_needed, n) }
+    if t["type"] == "trino" && at == "none" && tls_mode(t) == "require" {
+      push(out, wh_check("info", f"{n}: Trino over HTTPS without a password; most HTTPS clusters need auth (env or secret)"))
+    }
+    if t["type"] == "bigquery" && t["maximum_bytes_billed"] == null {
+      push(out, wh_check("info", f"{n}: no maximum_bytes_billed; every query is dry-run first, but nothing caps what it may scan", "add \"maximum_bytes_billed\": 10000000000 (10 GB) to the target"))
+    }
+  }
+  if len(gcloud_needed) > 0 {
+    g = which("gcloud")
+    if g == null {
+      push(out, wh_check("fail", "gcloud: not found on PATH (needed for BigQuery targets " + join(gcloud_needed, ", ") + ")", "install the Google Cloud CLI and run `gcloud auth login`, or set auth type env with an access token"))
+    } else {
+      ok = null
+      err = null
+      try { ok = wh_gcloud_token(cfg["targets"][gcloud_needed[0]]) } catch e { err = str(e) }
+      if err == null {
+        push(out, wh_check("ok", f"gcloud: {g} (access token OK)"))
+      } else {
+        push(out, wh_check("fail", "gcloud: " + err, "gcloud auth login"))
+      }
+    }
+  }
+  return out
+}
+
+fn wh_check(kind, text, hint=null) {
+  return {"kind": kind, "text": text, "hint": hint, "details": null}
+}
+
+fn wh_token_word(t) {
+  ty = t["type"]
+  if ty == "snowflake" { return "Snowflake token" }
+  if ty == "bigquery" { return "Google access token" }
+  if ty == "databricks" { return "Databricks personal access token" }
+  a = t["auth"]
+  if type(a) == "dict" && a["scheme"] == "jwt" { return "Trino JWT" }
+  return "Trino password"
+}

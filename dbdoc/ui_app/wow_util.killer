@@ -313,7 +313,8 @@ fn wow_prefs_set(k, v) {
 fn wow_type_color(ty) {
     m = {"postgres": "#336791", "mysql": "#00758f", "sqlite": "#0f80cc", "duckdb": "#c99a00", "mongodb": "#3f9b36",
          "redis": "#d82c20", "clickhouse": "#d6a700", "sqlserver": "#a91d22", "dynamodb": "#4053d6",
-         "elasticsearch": "#00a39a", "opensearch": "#005eb8", "athena": "#8c4fff", "kore": "#7c3aed"}
+         "elasticsearch": "#00a39a", "opensearch": "#005eb8", "athena": "#8c4fff", "kore": "#7c3aed",
+         "trino": "#dd00a1", "snowflake": "#29b5e8", "bigquery": "#4285f4", "databricks": "#ff3621"}
     c = m[ty]
     if c == null { return "#64748b" }
     return c
@@ -321,7 +322,8 @@ fn wow_type_color(ty) {
 
 fn wow_type_abbr(ty) {
     m = {"postgres": "PG", "mysql": "My", "sqlite": "SQ", "duckdb": "DK", "mongodb": "MG", "redis": "RD",
-         "clickhouse": "CH", "sqlserver": "MS", "dynamodb": "DY", "elasticsearch": "ES", "opensearch": "OS", "athena": "AT", "kore": "KO"}
+         "clickhouse": "CH", "sqlserver": "MS", "dynamodb": "DY", "elasticsearch": "ES", "opensearch": "OS", "athena": "AT", "kore": "KO",
+         "trino": "TR", "snowflake": "SF", "bigquery": "BQ", "databricks": "DB"}
     a = m[ty]
     if a == null { return upper(slice(str(ty), 0, 2)) }
     return a

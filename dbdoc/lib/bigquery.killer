@@ -1,0 +1,334 @@
+# BigQuery over the REST API: jobs.query (POST /bigquery/v2/projects/<p>/queries) starts a query and
+# waits up to timeoutMs; if the job is not complete yet, jobs.getQueryResults polls it, and pageToken
+# pages through the rows. jobs.cancel stops it on timeout.
+#
+# Every query is dry-run first (free; nothing is read): the status line shows how much it will scan,
+# and a query that would scan more than the target's maximum_bytes_billed is refused before it runs.
+# maximumBytesBilled is also sent with the real query, so BigQuery itself enforces the cap too.
+#
+# Sign-in: auth type gcloud (default; runs `gcloud auth print-access-token`), env or secret (an
+# OAuth access token). Target keys: project, dataset (default dataset), location, maximum_bytes_billed.
+
+fn bq_base(target) {
+  if !blank(target["endpoint"]) {
+    e = str(target["endpoint"])
+    while ends_with(e, "/") { e = slice(e, 0, len(e) - 1) }
+    return e
+  }
+  return "https://bigquery.googleapis.com"
+}
+
+fn bq_project_url(target) {
+  return bq_base(target) + "/bigquery/v2/projects/" + wh_urlenc(target["project"])
+}
+
+fn bq_headers(cfg, target) {
+  c = wh_creds(cfg, target)
+  if blank(c["token"]) { throw "no Google access token for BigQuery (auth type gcloud, env or secret)" }
+  return {"Authorization": "Bearer " + c["token"], "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "dbdoc/" + DBDOC_VERSION}
+}
+
+fn bq_error(r) {
+  j = r["json"]
+  st = r["status"]
+  if type(j) == "dict" && type(j["error"]) == "dict" {
+    e = j["error"]
+    msg = "BigQuery: " + wh_short(e["message"])
+    if st == 401 { msg = msg + " (the access token was refused or expired; run `gcloud auth login`)" }
+    return msg
+  }
+  if st == 401 { return "BigQuery refused the access token (401); run `gcloud auth login` or refresh the token" }
+  if st == 403 { return "BigQuery refused access (403): " + wh_short(r["body"]) }
+  return f"BigQuery answered {st}: " + wh_short(r["body"])
+}
+
+# Errors reported inside a 200 answer (a failed job).
+fn bq_job_error(j) {
+  if type(j) != "dict" { return null }
+  if type(j["errors"]) == "array" && len(j["errors"]) > 0 && type(j["errors"][0]) == "dict" { return "BigQuery: " + wh_short(j["errors"][0]["message"]) }
+  st = j["status"]
+  if type(st) == "dict" && type(st["errorResult"]) == "dict" { return "BigQuery: " + wh_short(st["errorResult"]["message"]) }
+  return null
+}
+
+fn bq_query_body(target, sql, dry, max_results) {
+  b = {"query": sql, "useLegacySql": false, "timeoutMs": 10000, "labels": {"client": "dbdoc"}, "formatOptions": {"useInt64Timestamp": true}, "requestId": "dbdoc-" + str(time_ms()) + "-" + str(int(random() * 1000000))}
+  if dry { b["dryRun"] = true } else { b["maxResults"] = max_results }
+  if !blank(target["location"]) { b["location"] = target["location"] }
+  if !blank(target["dataset"]) { b["defaultDataset"] = {"projectId": target["project"], "datasetId": target["dataset"]} }
+  if !dry && target["maximum_bytes_billed"] != null { b["maximumBytesBilled"] = str(int(target["maximum_bytes_billed"])) }
+  return b
+}
+
+fn bq_strip(sql) {
+  s = trim(str(sql))
+  while ends_with(s, ";") { s = trim(slice(s, 0, len(s) - 1)) }
+  return s
+}
+
+# Dry run -> {bytes, text, types}. Free: BigQuery plans the query and reports what it would read.
+fn bq_dry_run(cfg, target, sql) {
+  h = bq_headers(cfg, target)
+  r = wh_http(target, "POST", bq_project_url(target) + "/queries", h, bq_query_body(target, bq_strip(sql), true, 0), 60, 1)
+  if r["status"] != 200 { throw bq_error(r) }
+  e = bq_job_error(r["json"])
+  if e != null { throw e }
+  n = wh_int_or_null(r["json"]["totalBytesProcessed"])
+  if n == null { n = 0 }
+  return {"bytes": n, "text": "this query will scan " + wh_fmt_bytes(n)}
+}
+
+fn bq_estimate(cfg, name, target, sql) {
+  d = bq_dry_run(cfg, target, sql)
+  out = {"bytes": d["bytes"], "text": "BigQuery dry run: " + d["text"]}
+  cap = target["maximum_bytes_billed"]
+  if cap != null {
+    out["cap"] = cap
+    if d["bytes"] > cap {
+      out["over_cap"] = true
+      out["text"] = out["text"] + " - over this target's limit of " + wh_fmt_bytes(cap) + ", so dbdoc will not run it"
+    }
+  }
+  return out
+}
+
+# Field schema -> display type and cast kind. RECORD and REPEATED become dicts and lists.
+fn bq_type_text(f) {
+  t = upper(str(f["type"]))
+  if t == "RECORD" || t == "STRUCT" {
+    parts = []
+    if type(f["fields"]) == "array" { for s in f["fields"] { push(parts, str(s["name"]) + " " + bq_type_text(s)) } }
+    t = "STRUCT<" + join(parts, ", ") + ">"
+  }
+  if f["mode"] == "REPEATED" { return "ARRAY<" + t + ">" }
+  return t
+}
+
+fn bq_scalar(t, v) {
+  if v == null { return null }
+  if t == "INTEGER" || t == "INT64" { return wh_cast("int", v) }
+  if t == "FLOAT" || t == "FLOAT64" { return wh_cast("float", v) }
+  if t == "NUMERIC" || t == "BIGNUMERIC" || t == "BIGDECIMAL" || t == "DECIMAL" { return wh_cast("decimal", v) }
+  if t == "BOOLEAN" || t == "BOOL" { return wh_cast("bool", v) }
+  if t == "TIMESTAMP" { return wh_cast("epoch_us", v) }
+  if t == "JSON" { return wh_cast("json", v) }
+  return v
+}
+
+# One cell of the f/v row format -> a plain value.
+fn bq_value(f, cell) {
+  v = cell
+  if type(cell) == "dict" && len(keys(cell)) == 1 && keys(cell)[0] == "v" { v = cell["v"] }
+  if v == null { return null }
+  t = upper(str(f["type"]))
+  if f["mode"] == "REPEATED" {
+    out = []
+    one = {}
+    for k in keys(f) { if k != "mode" { one[k] = f[k] } }
+    if type(v) == "array" { for x in v { push(out, bq_value(one, x)) } }
+    return out
+  }
+  if t == "RECORD" || t == "STRUCT" {
+    rec = {}
+    vals = []
+    if type(v) == "dict" && type(v["f"]) == "array" { vals = v["f"] }
+    i = 0
+    for s in f["fields"] {
+      cv = null
+      if i < len(vals) { cv = vals[i] }
+      rec[s["name"]] = bq_value(s, cv)
+      i = i + 1
+    }
+    return rec
+  }
+  return bq_scalar(t, v)
+}
+
+fn bq_rows(fields, raw) {
+  out = []
+  for r in raw {
+    cells = []
+    if type(r) == "dict" && type(r["f"]) == "array" { cells = r["f"] }
+    vals = []
+    i = 0
+    for f in fields {
+      c = null
+      if i < len(cells) { c = cells[i] }
+      push(vals, bq_value(f, c))
+      i = i + 1
+    }
+    push(out, vals)
+  }
+  return out
+}
+
+fn bq_cancel(target, h, job) {
+  if type(job) != "dict" || blank(job["jobId"]) { return null }
+  url = bq_project_url(target) + "/jobs/" + wh_urlenc(job["jobId"]) + "/cancel"
+  if !blank(job["location"]) { url = url + "?location=" + wh_urlenc(job["location"]) }
+  try { wh_http(target, "POST", url, h, {}, 15, 0) } catch e { }
+  return null
+}
+
+fn bq_results_url(target, job, max_results, page_token) {
+  url = bq_project_url(target) + "/queries/" + wh_urlenc(job["jobId"]) + "?timeoutMs=10000&maxResults=" + str(max_results)
+  if !blank(job["location"]) { url = url + "&location=" + wh_urlenc(job["location"]) }
+  if !blank(page_token) { url = url + "&pageToken=" + wh_urlenc(page_token) }
+  return url
+}
+
+# Runs one query (after the dry run) -> {columns, rows, total, note, types, job}.
+fn bq_execute(cfg, name, target, sql, max_rows, timeout_s, dry_first=true) {
+  s = bq_strip(sql)
+  dry = null
+  if dry_first {
+    dry = bq_dry_run(cfg, target, s)
+    cap = target["maximum_bytes_billed"]
+    if cap != null && dry["bytes"] > cap {
+      throw "BigQuery dry run: this query would scan " + wh_fmt_bytes(dry["bytes"]) + ", more than this target's maximum_bytes_billed (" + wh_fmt_bytes(cap) + "); nothing was run"
+    }
+  }
+  h = bq_headers(cfg, target)
+  deadline = time_ms() + timeout_s * 1000
+  page = max_rows + 1
+  if page > 10000 { page = 10000 }
+  r = wh_http(target, "POST", bq_project_url(target) + "/queries", h, bq_query_body(target, s, false, page), wh_call_timeout(deadline, 60), 0)
+  if r["status"] != 200 { throw bq_error(r) }
+  j = r["json"]
+  e = bq_job_error(j)
+  if e != null { throw e }
+  job = j["jobReference"]
+  wait = 200
+  while j["jobComplete"] != true {
+    if time_ms() > deadline {
+      bq_cancel(target, h, job)
+      throw "BigQuery job " + str(job["jobId"]) + f" did not finish within {timeout_s}s and was cancelled"
+    }
+    r = wh_http(target, "GET", bq_results_url(target, job, page, null), h, null, wh_call_timeout(deadline, 60), 2)
+    if r["status"] != 200 { throw bq_error(r) }
+    j = r["json"]
+    e = bq_job_error(j)
+    if e != null { throw e }
+    if j["jobComplete"] != true {
+      sleep_ms(wait)
+      if wait < 2000 { wait = wait * 2 }
+    }
+  }
+  fields = []
+  if type(j["schema"]) == "dict" && type(j["schema"]["fields"]) == "array" { fields = j["schema"]["fields"] }
+  data = []
+  if type(j["rows"]) == "array" { for x in j["rows"] { push(data, x) } }
+  tok = j["pageToken"]
+  while !blank(tok) && len(data) <= max_rows {
+    if time_ms() > deadline { throw f"BigQuery results did not arrive within {timeout_s}s" }
+    r = wh_http(target, "GET", bq_results_url(target, job, page, tok), h, null, wh_call_timeout(deadline, 60), 2)
+    if r["status"] != 200 { throw bq_error(r) }
+    if type(r["json"]["rows"]) == "array" { for x in r["json"]["rows"] { push(data, x) } }
+    tok = r["json"]["pageToken"]
+  }
+  names = []
+  types = []
+  casts = []
+  for f in fields {
+    push(names, f["name"])
+    push(types, bq_type_text(f))
+    push(casts, null)
+  }
+  total = wh_int_or_null(j["totalRows"])
+  out = wh_rows_result(names, types, casts, bq_rows(fields, data), max_rows, total)
+  out["job"] = job
+  notes = []
+  if dry != null { push(notes, "dry run: " + dry["text"]) }
+  if j["cacheHit"] == true {
+    push(notes, "cache hit (nothing billed)")
+  } else if j["totalBytesProcessed"] != null {
+    push(notes, "processed " + wh_fmt_bytes(wh_int_or_null(j["totalBytesProcessed"])))
+  }
+  if type(job) == "dict" && job["jobId"] != null { push(notes, "job " + str(job["jobId"])) }
+  out["note"] = join(notes, ", ")
+  return out
+}
+
+fn bq_run(cfg, name, target, text, max_rows, timeout_s) {
+  return bq_execute(cfg, name, target, text, max_rows, timeout_s, true)
+}
+
+fn bq_ping(cfg, name, target) {
+  r = bq_execute(cfg, name, target, "select session_user() as login, current_timestamp() as now", 1, 60, false)
+  row = {}
+  if len(r["rows"]) > 0 { row = r["rows"][0] }
+  where = "project " + str(target["project"])
+  if !blank(target["dataset"]) { where = where + ", dataset " + target["dataset"] }
+  if !blank(target["location"]) { where = where + ", " + target["location"] }
+  return f"login OK as {row['login']} ({where})"
+}
+
+fn bq_schema_prefix(target) {
+  if !blank(target["dataset"]) { return wh_quote(target, target["project"] + "." + target["dataset"]) }
+  loc = target["location"]
+  if blank(loc) { loc = "US" }
+  return wh_quote(target, target["project"]) + "." + wh_quote(target, "region-" + lower(loc))
+}
+
+fn bq_tables_sql(target) {
+  return "select table_schema as `schema`, table_name as name, lower(table_type) as kind from " + bq_schema_prefix(target) + ".INFORMATION_SCHEMA.TABLES order by 1, 2"
+}
+
+fn bq_tables(cfg, name, target) {
+  rows = wh_run_meta_bq(cfg, name, target, bq_tables_sql(target))
+  return wh_with_queries(target, rows)
+}
+
+# dbdoc's own metadata queries: INFORMATION_SCHEMA reads are tiny, so no dry run first.
+fn wh_run_meta_bq(cfg, name, target, sql, max_rows=20000) {
+  return bq_execute(cfg, name, target, sql, max_rows, 120, false)["rows"]
+}
+
+fn bq_columns_sql(target, schema, table) {
+  return "select column_name as name, data_type as type, is_nullable as nullable from " + wh_quote(target, target["project"] + "." + schema) + ".INFORMATION_SCHEMA.COLUMNS where table_name = " + sql_literal(table) + " order by ordinal_position"
+}
+
+fn bq_columns(cfg, name, target, schema, table) {
+  return wh_run_meta_bq(cfg, name, target, bq_columns_sql(target, schema, table), 5000)
+}
+
+# ---- explain -------------------------------------------------------------------------------------
+
+fn bq_plan_text(stages) {
+  lines = []
+  for s in stages {
+    head = str(s["name"]) + "  status " + str(s["status"])
+    if s["recordsRead"] != null { head = head + ", read " + str(s["recordsRead"]) + " rows" }
+    if s["recordsWritten"] != null { head = head + ", wrote " + str(s["recordsWritten"]) }
+    if s["computeMsAvg"] != null { head = head + ", compute avg " + str(s["computeMsAvg"]) + " ms" }
+    push(lines, head)
+    if type(s["steps"]) == "array" {
+      for st in s["steps"] {
+        push(lines, "  " + str(st["kind"]))
+        if type(st["substeps"]) == "array" { for x in st["substeps"] { push(lines, "    " + str(x)) } }
+      }
+    }
+  }
+  return join(lines, "\n")
+}
+
+# Plain: the dry run (bytes only; BigQuery has no estimated plan). Analyze: runs the query and reads
+# the job's query plan (stages with real row counts).
+fn bq_explain(cfg, name, target, sql, analyze) {
+  if !analyze {
+    d = bq_dry_run(cfg, target, sql)
+    return {"kind": "text", "analyzed": false, "text": "BigQuery dry run: " + d["text"] + ".\nBigQuery shows a query plan only after the query ran; use Explain analyze to run it and see the stages."}
+  }
+  r = bq_execute(cfg, name, target, sql, 0, 300, true)
+  job = r["job"]
+  h = bq_headers(cfg, target)
+  url = bq_project_url(target) + "/jobs/" + wh_urlenc(job["jobId"])
+  if !blank(job["location"]) { url = url + "?location=" + wh_urlenc(job["location"]) }
+  jr = wh_http(target, "GET", url, h, null, 60, 2)
+  if jr["status"] != 200 { throw bq_error(jr) }
+  st = jr["json"]["statistics"]
+  stages = []
+  if type(st) == "dict" && type(st["query"]) == "dict" && type(st["query"]["queryPlan"]) == "array" { stages = st["query"]["queryPlan"] }
+  text = r["note"] + "\n\n" + bq_plan_text(stages)
+  return {"kind": "text", "analyzed": true, "text": text}
+}

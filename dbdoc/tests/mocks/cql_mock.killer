@@ -1,0 +1,296 @@
+# A tiny CQL native protocol v4 server for tests: STARTUP (optionally PasswordAuthenticator),
+# QUERY with canned answers (system tables, a paged table, every decoded type, errors) and USE.
+# It runs on 127.0.0.1 in an async_spawn thread; cqlm_stop(mock) ends it.
+#
+#   mock = cqlm_start({"user": "reader", "password": "pw"})    # {} for no login
+#   ... point a cassandra target at 127.0.0.1:mock["port"] ...
+#   queries = cqlm_stop(mock)                                   # every query text it received
+
+import "../../lib/ffisock.killer"
+import "../../lib/cassandra.killer"
+
+CQLM_ORDERS = [
+  [1, "alpha", 10.5], [2, "beta", 20.25], [3, "gamma", 30.0], [4, "delta", -4.5], [5, "epsilon", 0.0]
+]
+
+fn cqlm_frame(stream, opcode, body) {
+  out = [132, 0]
+  cql_w_short(out, stream)
+  push(out, opcode)
+  cql_w_int(out, len(body))
+  for x in body { push(out, x) }
+  return out
+}
+
+fn cqlm_error(code, msg) {
+  out = []
+  cql_w_int(out, code)
+  cql_w_string(out, msg)
+  return out
+}
+
+# A signed big-endian integer of n bytes (plain numbers; big values are written as literal bytes).
+fn cqlm_be(v, n) {
+  out = []
+  for i in range(0, n) { push(out, 0) }
+  x = v
+  neg = x < 0
+  if neg { x = -x - 1 }
+  k = n - 1
+  while k >= 0 {
+    out[k] = x % 256
+    if neg { out[k] = 255 - out[k] }
+    x = floor(x / 256)
+    k = k - 1
+  }
+  return out
+}
+
+# IEEE 754 double bytes for the simple values the tests use.
+fn cqlm_double(v) {
+  if v == 0 { return [0, 0, 0, 0, 0, 0, 0, 0] }
+  sign = 0
+  a = v
+  if a < 0 {
+    sign = 1
+    a = -a
+  }
+  e = 0
+  while a >= 2 {
+    a = a / 2
+    e = e + 1
+  }
+  while a < 1 {
+    a = a * 2
+    e = e - 1
+  }
+  frac = a - 1
+  bits = [sign]
+  ex = e + 1023
+  eb = []
+  for i in range(0, 11) {
+    push(eb, ex % 2)
+    ex = floor(ex / 2)
+  }
+  k = 10
+  while k >= 0 {
+    push(bits, eb[k])
+    k = k - 1
+  }
+  for i in range(0, 52) {
+    frac = frac * 2
+    if frac >= 1 {
+      push(bits, 1)
+      frac = frac - 1
+    } else {
+      push(bits, 0)
+    }
+  }
+  out = []
+  for i in range(0, 8) {
+    b = 0
+    for j in range(0, 8) { b = b * 2 + bits[i * 8 + j] }
+    push(out, b)
+  }
+  return out
+}
+
+# cols are [name, type_option_bytes]; rows are lists of cell bytes (or null).
+fn cqlm_rows(ks, table, cols, rows, paging_state) {
+  out = []
+  cql_w_int(out, 2)
+  flags = 1
+  if paging_state != null { flags = flags + 2 }
+  cql_w_int(out, flags)
+  cql_w_int(out, len(cols))
+  if paging_state != null { cql_w_bytes(out, paging_state) }
+  cql_w_string(out, ks)
+  cql_w_string(out, table)
+  for c in cols {
+    cql_w_string(out, c[0])
+    for x in c[1] { push(out, x) }
+  }
+  cql_w_int(out, len(rows))
+  for r in rows {
+    for cell in r { cql_w_bytes(out, cell) }
+  }
+  return out
+}
+
+fn cqlm_t(id) {
+  out = []
+  cql_w_short(out, id)
+  return out
+}
+
+fn cqlm_text_table(ks, table, names, rows) {
+  cols = []
+  for n in names { push(cols, [n, cqlm_t(13)]) }
+  cells = []
+  for r in rows {
+    row = []
+    for v in r { push(row, cql_utf8(v)) }
+    push(cells, row)
+  }
+  return cqlm_rows(ks, table, cols, cells, null)
+}
+
+fn cqlm_collection(items) {
+  out = []
+  cql_w_int(out, len(items))
+  for it in items { cql_w_bytes(out, it) }
+  return out
+}
+
+fn cqlm_map(pairs) {
+  out = []
+  cql_w_int(out, len(pairs))
+  for p in pairs {
+    cql_w_bytes(out, p[0])
+    cql_w_bytes(out, p[1])
+  }
+  return out
+}
+
+# One row with a value of every type the driver decodes.
+fn cqlm_types() {
+  cols = [["t", cqlm_t(13)], ["i", cqlm_t(9)], ["bi", cqlm_t(2)], ["u", cqlm_t(12)], ["ts", cqlm_t(11)],
+    ["b", cqlm_t(4)], ["d", cqlm_t(7)], ["dec", cqlm_t(6)], ["l", cqlm_t(32) + cqlm_t(9)], ["s", cqlm_t(34) + cqlm_t(13)],
+    ["m", cqlm_t(33) + cqlm_t(13) + cqlm_t(2)], ["bl", cqlm_t(3)], ["dt", cqlm_t(17)], ["vi", cqlm_t(14)],
+    ["ip", cqlm_t(16)], ["n", cqlm_t(9)], ["f", cqlm_t(8)], ["si", cqlm_t(19)]]
+  uuid = [18, 62, 69, 103, 232, 155, 18, 211, 164, 86, 66, 102, 20, 23, 64, 0]
+  row = [cql_utf8("caf" + chr(233) + " " + chr(8364)), cqlm_be(-42, 4), [0, 32, 0, 0, 0, 0, 0, 1], uuid,
+    cqlm_be(1700000000123, 8), [1], cqlm_double(-2.5), cqlm_be(2, 4) + cqlm_be(-12345, 2),
+    cqlm_collection([cqlm_be(1, 4), cqlm_be(2, 4), cqlm_be(3, 4)]),
+    cqlm_collection([cql_utf8("x"), cql_utf8("y")]),
+    cqlm_map([[cql_utf8("k1"), cqlm_be(7, 8)], [cql_utf8("k2"), cqlm_be(-8, 8)]]),
+    [222, 173, 190, 239], cqlm_be(2147483648 + 19723, 4), [249, 78, 177, 96, 126, 208, 201, 147, 203], [10, 0, 0, 7], null,
+    [63, 192, 0, 0], cqlm_be(-300, 2)]
+  return cqlm_rows("shop", "all_types", cols, [row], null)
+}
+
+# shop.orders, paged: the paging state is the next row offset as a 4-byte int.
+fn cqlm_orders(page_size, paging_state) {
+  start = 0
+  if paging_state != null { start = cql_i32(paging_state, 0) }
+  end = min(start + page_size, len(CQLM_ORDERS))
+  rows = []
+  for i in range(start, end) {
+    o = CQLM_ORDERS[i]
+    push(rows, [cqlm_be(o[0], 4), cql_utf8(o[1]), cqlm_double(o[2])])
+  }
+  next = null
+  if end < len(CQLM_ORDERS) { next = cqlm_be(end, 4) }
+  cols = [["id", cqlm_t(9)], ["name", cqlm_t(13)], ["amount", cqlm_t(7)]]
+  return cqlm_rows("shop", "orders", cols, rows, next)
+}
+
+fn cqlm_answer(q, page_size, paging_state) {
+  ql = lower(q)
+  if starts_with(ql, "use ") {
+    out = []
+    cql_w_int(out, 3)
+    cql_w_string(out, "shop")
+    return [8, out]
+  }
+  if index_of(ql, "system.local") >= 0 {
+    return [8, cqlm_text_table("system", "local", ["release_version", "cluster_name", "data_center", "cql_version"], [["4.1.3", "Test Cluster", "dc1", "3.4.6"]])]
+  }
+  if index_of(ql, "system_schema.tables") >= 0 {
+    return [8, cqlm_text_table("system_schema", "tables", ["keyspace_name", "table_name"], [["system", "peers"], ["shop", "orders"], ["shop", "all_types"], ["other", "logs"]])]
+  }
+  if index_of(ql, "system_schema.views") >= 0 { return [0, cqlm_error(8704, "unconfigured table views")] }
+  if index_of(ql, "system_schema.columns") >= 0 {
+    cols = [["column_name", cqlm_t(13)], ["type", cqlm_t(13)], ["kind", cqlm_t(13)], ["position", cqlm_t(9)], ["clustering_order", cqlm_t(13)]]
+    rows = [["amount", "double", "regular", -1, "none"], ["id", "int", "partition_key", 0, "none"], ["name", "text", "clustering", 0, "asc"]]
+    cells = []
+    for r in rows { push(cells, [cql_utf8(r[0]), cql_utf8(r[1]), cql_utf8(r[2]), cqlm_be(r[3], 4), cql_utf8(r[4])]) }
+    return [8, cqlm_rows("system_schema", "columns", cols, cells, null)]
+  }
+  if index_of(ql, "system_schema.indexes") >= 0 {
+    cols = [["index_name", cqlm_t(13)], ["kind", cqlm_t(13)], ["options", cqlm_t(33) + cqlm_t(13) + cqlm_t(13)]]
+    return [8, cqlm_rows("system_schema", "indexes", cols, [[cql_utf8("orders_name_idx"), cql_utf8("COMPOSITES"), cqlm_map([[cql_utf8("target"), cql_utf8("name")]])]], null)]
+  }
+  if index_of(ql, "system.size_estimates") >= 0 {
+    cols = [["partitions_count", cqlm_t(2)], ["mean_partition_size", cqlm_t(2)]]
+    return [8, cqlm_rows("system", "size_estimates", cols, [[cqlm_be(3, 8), cqlm_be(100, 8)], [cqlm_be(2, 8), cqlm_be(100, 8)]], null)]
+  }
+  if index_of(ql, "all_types") >= 0 { return [8, cqlm_types()] }
+  if index_of(ql, "orders") >= 0 { return [8, cqlm_orders(page_size, paging_state)] }
+  return [0, cqlm_error(8192, "line 1:0 no viable alternative at input '" + q + "'")]
+}
+
+fn cqlm_serve_conn(h, opts, queries) {
+  while true {
+    hd = fsk_recv(h, 9)
+    stream = cql_u16(hd, 2)
+    opcode = hd[4]
+    n = cql_i32(hd, 5)
+    body = []
+    if n > 0 { body = fsk_recv(h, n) }
+    if opcode == 1 {
+      if blank(opts["user"]) {
+        fsk_send(h, cqlm_frame(stream, 2, []))
+      } else {
+        b = []
+        cql_w_string(b, "org.apache.cassandra.auth.PasswordAuthenticator")
+        fsk_send(h, cqlm_frame(stream, 3, b))
+      }
+    } else if opcode == 15 {
+      tok = cql_r_bytes(cql_reader(body))
+      want = [0] + cql_utf8(opts["user"]) + [0] + cql_utf8(opts["password"])
+      if tok == want {
+        fsk_send(h, cqlm_frame(stream, 16, [255, 255, 255, 255]))
+      } else {
+        fsk_send(h, cqlm_frame(stream, 0, cqlm_error(256, "Provided username and/or password are incorrect")))
+      }
+    } else if opcode == 7 {
+      r = cql_reader(body)
+      q = cql_r_long_string(r)
+      cql_r_short(r)
+      flags = cql_r_byte(r)
+      page_size = 5000
+      ps = null
+      if (flags & 4) != 0 { page_size = cql_r_int(r) }
+      if (flags & 8) != 0 { ps = cql_r_bytes(r) }
+      if q == "SHUTDOWN MOCK" {
+        fsk_send(h, cqlm_frame(stream, 8, cqlm_be(1, 4)))
+        return "stop"
+      }
+      push(queries, q)
+      a = cqlm_answer(q, page_size, ps)
+      fsk_send(h, cqlm_frame(stream, a[0], a[1]))
+    } else {
+      fsk_send(h, cqlm_frame(stream, 0, cqlm_error(10, "unsupported opcode " + str(opcode))))
+    }
+  }
+}
+
+fn cqlm_serve(l, opts) {
+  queries = []
+  while true {
+    h = fsk_accept(l, 20000)
+    res = null
+    try { res = cqlm_serve_conn(h, opts, queries) } catch e { res = null }
+    fsk_close(h)
+    if res == "stop" {
+      fsk_close_raw(l["sock"])
+      return queries
+    }
+  }
+}
+
+fn cqlm_start(opts) {
+  l = fsk_listen("127.0.0.1", 0)
+  task = async_spawn(cqlm_serve, l, opts)
+  return {"port": l["port"], "task": task, "opts": opts}
+}
+
+fn cqlm_stop(mock) {
+  o = mock["opts"]
+  c = cql_connect("127.0.0.1", mock["port"], o["user"], o["password"], 5000)
+  try { cql_send(c, 7, cql_query_body("SHUTDOWN MOCK", 1, 10, null)) } catch e { }
+  try { cql_read(c) } catch e2 { }
+  cql_close(c)
+  return async_await(mock["task"])
+}

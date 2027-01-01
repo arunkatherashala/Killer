@@ -1,0 +1,48 @@
+# Serves one warehouse mock on 127.0.0.1 for trying dbdoc by hand (the tests start their own):
+#
+#   killer run tests/mocks/serve_mock.killer <trino|snowflake|bigquery|databricks|all> <port>
+#
+# "all" serves every mock on one port (they use different paths). GET /stop ends the server.
+# Tokens the mocks accept: anything except "bad-token". Trino refuses the password "wrong-password".
+
+import "mock_common.killer"
+import "mock_trino.killer"
+import "mock_snowflake.killer"
+import "mock_bigquery.killer"
+import "mock_databricks.killer"
+
+MK_KINDS = ["trino", "snowflake", "bigquery", "databricks", "all"]
+
+fn mk_dispatch(kind, req) {
+  p = req["path"]
+  if p == "/stop" {
+    server_stop()
+    return mk_text(200, "bye")
+  }
+  if p == "/state" {
+    return mk_json(200, {"trino": {"cancels": MK_TR["cancels"], "headers": MK_TR["last_headers"], "statements": MK_TR["statements"]},
+      "snowflake": {"cancels": MK_SF["cancels"], "headers": MK_SF["last_headers"], "bodies": MK_SF["bodies"]},
+      "bigquery": {"cancels": MK_BQ["cancels"], "bodies": MK_BQ["bodies"]},
+      "databricks": {"cancels": MK_DBX["cancels"], "bodies": MK_DBX["bodies"], "file_auth": MK_DBX["file_auth"]}})
+  }
+  if kind == "all" {
+    if starts_with(p, "/v1/statement") { return mk_tr_handle(req) }
+    if starts_with(p, "/api/v2/statements") { return mk_sf_handle(req) }
+    if starts_with(p, "/bigquery/") { return mk_bq_handle(req) }
+    return mk_dbx_handle(req)
+  }
+  if kind == "trino" { return mk_tr_handle(req) }
+  if kind == "snowflake" { return mk_sf_handle(req) }
+  if kind == "bigquery" { return mk_bq_handle(req) }
+  return mk_dbx_handle(req)
+}
+
+fn mk_serve(kind, port) {
+  return serve(port, fn(req) { return mk_dispatch(kind, req) }, {"host": "127.0.0.1", "workers": 1})
+}
+
+MK_ARGS = args()
+if len(MK_ARGS) >= 2 && MK_ARGS[0] in MK_KINDS {
+  println(f"mock {MK_ARGS[0]} on http://127.0.0.1:{MK_ARGS[1]}")
+  mk_serve(MK_ARGS[0], int(MK_ARGS[1]))
+}

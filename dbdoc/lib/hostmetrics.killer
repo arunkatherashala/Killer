@@ -1,0 +1,1739 @@
+# Host metrics: the operating system numbers (CPU, memory, disks, IO, network) of the machine a
+# database runs on, next to the database's own metrics. The best source is picked per target:
+#   local      - file databases (sqlite/duckdb/kore) and localhost servers: this computer
+#                (Windows performance counters through FFI, Linux /proc, macOS vm_stat/iostat/netstat)
+#   cloudwatch - RDS / Aurora / DocumentDB: one CloudWatch get-metric-data call, plus RDS Enhanced
+#                Monitoring (CloudWatch Logs RDSOSMetrics) when the instance has it
+#   kube       - targets reached through a kubectl port-forward: `kubectl top pod` and the pod limits
+#   none       - everything else: no host access, only database-side numbers
+# Counters (bytes read, ticks, ...) become per-second rates from the previous sample of the same
+# source, kept in memory (HM_PREV). Nothing here changes anything on a target.
+#
+# Alert / rule metric names (hm_metrics): host.cpu_pct, host.load1, host.run_queue, host.mem_pct,
+# host.mem_used_bytes, host.mem_total_bytes, host.mem_free_bytes, host.swap_used_bytes, host.disk_pct
+# (fullest mount), host.disk_pct.<mount>, host.disk_free_bytes, host.disk_read_bps, host.disk_write_bps,
+# host.disk_iops, host.disk_queue, host.net_rx_bps, host.net_tx_bps, host.db_read_bps,
+# host.db_write_bps, host.db_size_bytes, host.db_growth_bps.
+
+import "perflab.killer"
+
+HM_PREV = {}
+HM_CACHE = {}
+HM_PDH = null
+HM_PRIME_MS = 250
+
+HM_SOURCE_LABELS = {"local": "this computer", "cloudwatch": "CloudWatch", "kube": "kube pod", "none": "no host access"}
+HM_SOURCE_HELP = {
+  "local": "Read from this computer's operating system (Windows performance counters, Linux /proc or macOS vm_stat/iostat). The database file or server runs here, so these are its host numbers.",
+  "cloudwatch": "Amazon CloudWatch metrics of the RDS / Aurora / DocumentDB instance: 1-minute averages that lag 1-3 minutes. RDS Enhanced Monitoring adds OS detail (load, swap, file systems, top processes) when it is enabled on the instance.",
+  "kube": "kubectl top (metrics-server) for the database pod. CPU % is of the pod's CPU limit (or of one core without a limit); memory is of the pod's memory limit. Disks and network are not visible this way.",
+  "none": "dbdoc has no access to this server's operating system (no local process, CloudWatch or kube pod), so only database-side numbers are shown. Set host_metrics on the target to pick a source."
+}
+
+fn hm_num(v) {
+  if v == null || v == "" { return null }
+  if type(v) == "number" { return v }
+  try { return float(trim(str(v))) } catch e { return null }
+}
+
+fn hm_fields(line) {
+  out = []
+  for p in split(replace(trim(str(line)), "\t", " "), " ") {
+    if p != "" { push(out, p) }
+  }
+  return out
+}
+
+fn hm_lines(text) {
+  out = []
+  for l in split(replace(str(text), "\r", ""), "\n") { push(out, l) }
+  return out
+}
+
+fn hm_pct(used, total) {
+  if used == null || total == null || total <= 0 { return null }
+  return used * 100 / total
+}
+
+# Per-second rate between two counter values; null when one is missing, the interval is not
+# positive or the counter went backwards (restart / wrap).
+fn hm_rate(cur, prev, secs) {
+  if cur == null || prev == null || secs == null || secs <= 0 { return null }
+  if cur < prev { return null }
+  return (cur - prev) / secs
+}
+
+fn hm_local_os() {
+  if env_get("OS") == "Windows_NT" { return "windows" }
+  if fileExists("/proc/stat") { return "linux" }
+  if which("vm_stat") != null { return "macos" }
+  return "unknown"
+}
+
+fn hm_is_local_host(h) {
+  h = lower(trim(str(h)))
+  return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" || h == "0.0.0.0"
+}
+
+# ---- source selection ------------------------------------------------------------------------------
+
+# The CloudWatch namespace + dimension of an RDS / Aurora / DocumentDB target, or null.
+fn hm_cw_target(target) {
+  host = lower(str(target["host"]))
+  ns = "AWS/RDS"
+  if target["type"] == "mongodb" || index_of(host, ".docdb.amazonaws.com") >= 0 { ns = "AWS/DocDB" }
+  if !blank(target["rds_instance"]) { return {"namespace": ns, "name": "DBInstanceIdentifier", "value": target["rds_instance"]} }
+  if !blank(target["rds_cluster"]) { return {"namespace": ns, "name": "DBClusterIdentifier", "value": target["rds_cluster"]} }
+  if index_of(host, ".docdb.amazonaws.com") >= 0 {
+    parts = split(host, ".")
+    if len(parts) < 5 { return null }
+    if starts_with(parts[1], "cluster-") { return {"namespace": ns, "name": "DBClusterIdentifier", "value": parts[0]} }
+    return {"namespace": ns, "name": "DBInstanceIdentifier", "value": parts[0]}
+  }
+  d = plab_cw_dimension(target)
+  if d == null { return null }
+  return {"namespace": ns, "name": d["name"], "value": d["value"]}
+}
+
+# "local" | "cloudwatch" | "kube" | "none" (first match wins; host_metrics on the target overrides).
+fn hm_source_for(cfg, target) {
+  o = lower(str(target["host_metrics"]))
+  if o == "local" || o == "cloudwatch" || o == "kube" || o == "none" { return o }
+  if o == "off" || o == "false" { return "none" }
+  ty = target["type"]
+  if ty == "sqlite" || ty == "duckdb" || ty == "kore" { return "local" }
+  if hm_cw_target(target) != null { return "cloudwatch" }
+  if type(target["via"]) == "dict" && !blank(target["via"]["kube"]) { return "kube" }
+  if hm_is_local_host(target["host"]) { return "local" }
+  return "none"
+}
+
+# ---- sample assembly ---------------------------------------------------------------------------------
+
+# raw: {ts, cpu_pct | cpu_ticks {busy, total}, cpus, load, run_queue, processes, mem_total, mem_used,
+#   swap_total, swap_used, mounts [{mount, dev, total, used, free}], disk_ctr {dev: {rb, wb, ops, queue, whole}}
+#   | disk_rate {dev: {read_bps, write_bps, iops, queue}}, io_rate {read_bps, write_bps, iops, queue, io_bps},
+#   net_ctr {rx, tx} | net_rate {rx_bps, tx_bps}, top [...], notes [...]}
+# prev: the previous raw of the same source (or null). Returns the public sample fields.
+fn hm_build(raw, prev) {
+  secs = null
+  if prev != null && prev["ts"] != null && raw["ts"] != null { secs = (raw["ts"] - prev["ts"]) / 1000 }
+  s = {"cpu_pct": null, "cpus": raw["cpus"], "load": raw["load"], "run_queue": raw["run_queue"], "processes": raw["processes"],
+    "mem_used": raw["mem_used"], "mem_total": raw["mem_total"], "mem_pct": hm_pct(raw["mem_used"], raw["mem_total"]),
+    "swap": {"used": raw["swap_used"], "total": raw["swap_total"]}, "disk": [], "io": {"read_bps": null, "write_bps": null, "iops": null, "queue": null, "io_bps": null},
+    "net": {"rx_bps": null, "tx_bps": null}, "top": raw["top"], "notes": []}
+  if raw["cpu_pct"] != null { s["cpu_pct"] = raw["cpu_pct"] }
+  if raw["cpu_ticks"] != null && prev != null && prev["cpu_ticks"] != null {
+    dt = raw["cpu_ticks"]["total"] - prev["cpu_ticks"]["total"]
+    db = raw["cpu_ticks"]["busy"] - prev["cpu_ticks"]["busy"]
+    if dt > 0 && db >= 0 { s["cpu_pct"] = db * 100 / dt }
+  }
+  if s["cpu_pct"] != null {
+    if s["cpu_pct"] < 0 { s["cpu_pct"] = 0 }
+    if s["cpu_pct"] > 100 { s["cpu_pct"] = 100 }
+  }
+  # per device rates
+  rates = {}
+  if type(raw["disk_rate"]) == "dict" { rates = raw["disk_rate"] }
+  tot = {"read_bps": null, "write_bps": null, "iops": null, "queue": null}
+  if type(raw["disk_ctr"]) == "dict" {
+    pc = {}
+    if prev != null && type(prev["disk_ctr"]) == "dict" { pc = prev["disk_ctr"] }
+    for dev in keys(raw["disk_ctr"]) {
+      c = raw["disk_ctr"][dev]
+      p = pc[dev]
+      r = {"read_bps": null, "write_bps": null, "iops": null, "queue": c["queue"]}
+      if p != null {
+        r["read_bps"] = hm_rate(c["rb"], p["rb"], secs)
+        r["write_bps"] = hm_rate(c["wb"], p["wb"], secs)
+        r["iops"] = hm_rate(c["ops"], p["ops"], secs)
+      }
+      rates[dev] = r
+      if c["whole"] != false {
+        for k in ["read_bps", "write_bps", "iops", "queue"] {
+          if r[k] != null {
+            if tot[k] == null { tot[k] = 0 }
+            tot[k] = tot[k] + r[k]
+          }
+        }
+      }
+    }
+  }
+  if type(raw["io_rate"]) == "dict" {
+    for k in ["read_bps", "write_bps", "iops", "queue", "io_bps"] { s["io"][k] = raw["io_rate"][k] }
+  } else {
+    for k in ["read_bps", "write_bps", "iops", "queue"] { s["io"][k] = tot[k] }
+  }
+  if s["io"]["io_bps"] == null && s["io"]["read_bps"] != null && s["io"]["write_bps"] != null { s["io"]["io_bps"] = s["io"]["read_bps"] + s["io"]["write_bps"] }
+  mounts = []
+  if type(raw["mounts"]) == "array" { mounts = raw["mounts"] }
+  for m in mounts {
+    d = {"mount": m["mount"], "dev": m["dev"], "used": m["used"], "total": m["total"], "free": m["free"], "pct": hm_pct(m["used"], m["total"]),
+      "read_bps": null, "write_bps": null, "io_bps": null, "iops": null, "queue": null}
+    r = null
+    if m["dev"] != null { r = rates[m["dev"]] }
+    if r != null {
+      d["read_bps"] = r["read_bps"]
+      d["write_bps"] = r["write_bps"]
+      d["iops"] = r["iops"]
+      d["queue"] = r["queue"]
+      if r["read_bps"] != null && r["write_bps"] != null { d["io_bps"] = r["read_bps"] + r["write_bps"] }
+    }
+    push(s["disk"], d)
+  }
+  if type(raw["net_rate"]) == "dict" {
+    s["net"]["rx_bps"] = raw["net_rate"]["rx_bps"]
+    s["net"]["tx_bps"] = raw["net_rate"]["tx_bps"]
+  } else {
+    if type(raw["net_ctr"]) == "dict" && prev != null && type(prev["net_ctr"]) == "dict" {
+      s["net"]["rx_bps"] = hm_rate(raw["net_ctr"]["rx"], prev["net_ctr"]["rx"], secs)
+      s["net"]["tx_bps"] = hm_rate(raw["net_ctr"]["tx"], prev["net_ctr"]["tx"], secs)
+    }
+  }
+  if type(raw["notes"]) == "array" { for n in raw["notes"] { push(s["notes"], n) } }
+  return s
+}
+
+# Flat metric names for thresholds / anomaly rules (same dotted style as the database metrics).
+fn hm_metrics(sample) {
+  m = {}
+  if sample == null { return m }
+  m["host.cpu_pct"] = sample["cpu_pct"]
+  if type(sample["load"]) == "array" && len(sample["load"]) > 0 { m["host.load1"] = sample["load"][0] }
+  m["host.run_queue"] = sample["run_queue"]
+  m["host.mem_pct"] = sample["mem_pct"]
+  m["host.mem_used_bytes"] = sample["mem_used"]
+  m["host.mem_total_bytes"] = sample["mem_total"]
+  if sample["mem_used"] != null && sample["mem_total"] != null { m["host.mem_free_bytes"] = sample["mem_total"] - sample["mem_used"] }
+  if type(sample["swap"]) == "dict" { m["host.swap_used_bytes"] = sample["swap"]["used"] }
+  worst = null
+  free = null
+  for d in sample["disk"] {
+    if d["pct"] != null {
+      m["host.disk_pct." + lower(str(d["mount"]))] = d["pct"]
+      if worst == null || d["pct"] > worst { worst = d["pct"] }
+    }
+    if d["free"] != null {
+      if free == null { free = 0 }
+      free = free + d["free"]
+    }
+  }
+  m["host.disk_pct"] = worst
+  m["host.disk_free_bytes"] = free
+  io = sample["io"]
+  if type(io) == "dict" {
+    m["host.disk_read_bps"] = io["read_bps"]
+    m["host.disk_write_bps"] = io["write_bps"]
+    m["host.disk_iops"] = io["iops"]
+    m["host.disk_queue"] = io["queue"]
+  }
+  if type(sample["net"]) == "dict" {
+    m["host.net_rx_bps"] = sample["net"]["rx_bps"]
+    m["host.net_tx_bps"] = sample["net"]["tx_bps"]
+  }
+  db = sample["db"]
+  if type(db) == "dict" {
+    m["host.db_read_bps"] = db["read_bps"]
+    m["host.db_write_bps"] = db["write_bps"]
+    m["host.db_size_bytes"] = db["size_bytes"]
+    m["host.db_growth_bps"] = db["growth_bps"]
+  }
+  out = {}
+  for k in keys(m) { if m[k] != null { out[k] = m[k] } }
+  return out
+}
+
+HM_METRIC_DOCS = [
+  ["host.cpu_pct", "%", "CPU busy (whole host, CloudWatch CPUUtilization, or pod CPU of its limit)"],
+  ["host.load1", "", "1-minute load average (Linux, macOS, Enhanced Monitoring)"],
+  ["host.run_queue", "", "processor queue length (Windows)"],
+  ["host.mem_pct", "%", "memory in use"],
+  ["host.mem_used_bytes", "B", "memory in use"],
+  ["host.mem_total_bytes", "B", "memory size (RDS: from the instance class)"],
+  ["host.mem_free_bytes", "B", "memory free (RDS: FreeableMemory)"],
+  ["host.swap_used_bytes", "B", "swap / page file in use"],
+  ["host.disk_pct", "%", "fullest mount"],
+  ["host.disk_pct.<mount>", "%", "one mount, e.g. host.disk_pct.c: or host.disk_pct./"],
+  ["host.disk_free_bytes", "B", "free space over all mounts (RDS: FreeStorageSpace)"],
+  ["host.disk_read_bps", "B/s", "disk reads"],
+  ["host.disk_write_bps", "B/s", "disk writes"],
+  ["host.disk_iops", "/s", "disk operations"],
+  ["host.disk_queue", "", "disk queue depth"],
+  ["host.net_rx_bps", "B/s", "network received"],
+  ["host.net_tx_bps", "B/s", "network sent"],
+  ["host.db_read_bps", "B/s", "database reads (postgres 16+ pg_stat_io)"],
+  ["host.db_write_bps", "B/s", "database writes (postgres 16+ pg_stat_io)"],
+  ["host.db_size_bytes", "B", "database / file size"],
+  ["host.db_growth_bps", "B/s", "database / file growth"]
+]
+
+# ---- Windows: performance counters (PDH) and kernel32 through FFI -------------------------------------
+
+HM_WIN_COUNTERS = [
+  ["Processor", "_Total", "% Processor Time"],
+  ["System", null, "Processor Queue Length"],
+  ["System", null, "Processes"],
+  ["LogicalDisk", "*", "Disk Read Bytes/sec"],
+  ["LogicalDisk", "*", "Disk Write Bytes/sec"],
+  ["LogicalDisk", "*", "Disk Transfers/sec"],
+  ["LogicalDisk", "*", "Current Disk Queue Length"],
+  ["Network Interface", "*", "Bytes Received/sec"],
+  ["Network Interface", "*", "Bytes Sent/sec"]
+]
+
+fn hm_ctr_path(c) {
+  if c[1] == null { return "\\" + c[0] + "\\" + c[2] }
+  return "\\" + c[0] + "(" + c[1] + ")\\" + c[2]
+}
+
+# "\object(instance)\counter" -> [object, instance or null, counter], all lower case.
+fn hm_ctr_split(key) {
+  k = lower(trim(key))
+  if starts_with(k, "\\\\") {
+    rest = slice(k, 2, len(k))
+    i = index_of(rest, "\\")
+    if i >= 0 { k = slice(rest, i, len(rest)) }
+  }
+  if starts_with(k, "\\") { k = slice(k, 1, len(k)) }
+  last = -1
+  i = 0
+  n = len(k)
+  depth = 0
+  while i < n {
+    ch = slice(k, i, i + 1)
+    if ch == "(" { depth = depth + 1 }
+    if ch == ")" { depth = depth - 1 }
+    if ch == "\\" && depth <= 0 { last = i }
+    i = i + 1
+  }
+  if last < 0 { return [k, null, ""] }
+  head = slice(k, 0, last)
+  ctr = slice(k, last + 1, n)
+  p = index_of(head, "(")
+  if p < 0 { return [head, null, ctr] }
+  inst = slice(head, p + 1, len(head))
+  if ends_with(inst, ")") { inst = slice(inst, 0, len(inst) - 1) }
+  return [slice(head, 0, p), inst, ctr]
+}
+
+# Flat counter values {"\obj(inst)\counter": value} (from PDH or typeperf) -> raw sample fields.
+fn hm_win_from_counters(flat) {
+  raw = {"cpu_pct": null, "run_queue": null, "processes": null, "disk_rate": {}, "io_rate": null, "net_rate": null, "mounts": []}
+  net = {"rx_bps": null, "tx_bps": null}
+  free_mb = {}
+  free_pct = {}
+  avail = null
+  commit = null
+  limit = null
+  for key in keys(flat) {
+    v = hm_num(flat[key])
+    if v == null { continue }
+    parts = hm_ctr_split(key)
+    obj = parts[0]
+    inst = parts[1]
+    ctr = parts[2]
+    if obj == "processor" && ctr == "% processor time" && (inst == "_total" || inst == null) { raw["cpu_pct"] = v }
+    if obj == "system" && ctr == "processor queue length" { raw["run_queue"] = v }
+    if obj == "system" && ctr == "processes" { raw["processes"] = v }
+    if obj == "memory" && ctr == "available bytes" { avail = v }
+    if obj == "memory" && ctr == "committed bytes" { commit = v }
+    if obj == "memory" && ctr == "commit limit" { limit = v }
+    if obj == "logicaldisk" && inst != null {
+      f = null
+      if ctr == "disk read bytes/sec" { f = "read_bps" }
+      if ctr == "disk write bytes/sec" { f = "write_bps" }
+      if ctr == "disk transfers/sec" { f = "iops" }
+      if ctr == "current disk queue length" { f = "queue" }
+      if ctr == "free megabytes" { free_mb[inst] = v }
+      if ctr == "% free space" { free_pct[inst] = v }
+      if f != null {
+        if inst == "_total" {
+          if raw["io_rate"] == null { raw["io_rate"] = {"read_bps": null, "write_bps": null, "iops": null, "queue": null} }
+          raw["io_rate"][f] = v
+        } else {
+          if ends_with(inst, ":") {
+            if raw["disk_rate"][inst] == null { raw["disk_rate"][inst] = {"read_bps": null, "write_bps": null, "iops": null, "queue": null} }
+            raw["disk_rate"][inst][f] = v
+          }
+        }
+      }
+    }
+    if obj == "network interface" && inst != null && inst != "_total" && index_of(inst, "loopback") < 0 && index_of(inst, "isatap") < 0 {
+      if ctr == "bytes received/sec" { net["rx_bps"] = (net["rx_bps"] ?? 0) + v }
+      if ctr == "bytes sent/sec" { net["tx_bps"] = (net["tx_bps"] ?? 0) + v }
+    }
+  }
+  if net["rx_bps"] != null || net["tx_bps"] != null { raw["net_rate"] = net }
+  if limit != null && commit != null {
+    raw["swap_total"] = limit
+    raw["swap_used"] = commit
+  }
+  if avail != null { raw["mem_avail"] = avail }
+  for inst in keys(free_mb) {
+    if ends_with(inst, ":") && free_pct[inst] != null && free_pct[inst] > 0 {
+      free = free_mb[inst] * 1048576
+      total = free * 100 / free_pct[inst]
+      push(raw["mounts"], {"mount": upper(inst), "dev": inst, "total": total, "free": free, "used": total - free})
+    }
+  }
+  return raw
+}
+
+# `typeperf ... -sc 1` CSV output -> {counter path: value} (the machine name is dropped).
+fn hm_parse_typeperf(text) {
+  rows = []
+  for l in hm_lines(text) {
+    t = trim(l)
+    if starts_with(t, "\"") { push(rows, hm_csv_line(t)) }
+  }
+  out = {}
+  if len(rows) < 2 { return out }
+  head = rows[0]
+  vals = rows[len(rows) - 1]
+  i = 1
+  while i < len(head) && i < len(vals) {
+    v = hm_num(vals[i])
+    if v != null { out[head[i]] = v }
+    i = i + 1
+  }
+  return out
+}
+
+fn hm_csv_line(line) {
+  out = []
+  cur = ""
+  q = false
+  i = 0
+  n = len(line)
+  while i < n {
+    ch = slice(line, i, i + 1)
+    if q {
+      if ch == "\"" {
+        if i + 1 < n && slice(line, i + 1, i + 2) == "\"" {
+          cur = cur + "\""
+          i = i + 1
+        } else { q = false }
+      } else { cur = cur + ch }
+    } else {
+      if ch == "\"" { q = true }
+      if ch == "," {
+        push(out, cur)
+        cur = ""
+      }
+      if ch != "\"" && ch != "," { cur = cur + ch }
+    }
+    i = i + 1
+  }
+  push(out, cur)
+  return out
+}
+
+# One PowerShell Get-CimInstance call (fallback when FFI is not available) -> raw.
+HM_WIN_CIM_PS = "$ErrorActionPreference='SilentlyContinue';$o=@{};$o.cpu=(Get-CimInstance Win32_Processor|Measure-Object LoadPercentage -Average).Average;$os=Get-CimInstance Win32_OperatingSystem;$o.mem_total_kb=$os.TotalVisibleMemorySize;$o.mem_free_kb=$os.FreePhysicalMemory;$o.virt_total_kb=$os.TotalVirtualMemorySize;$o.virt_free_kb=$os.FreeVirtualMemory;$o.procs=$os.NumberOfProcesses;$o.disks=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'|Select-Object DeviceID,Size,FreeSpace);$o.perf=@(Get-CimInstance Win32_PerfFormattedData_PerfDisk_LogicalDisk|Select-Object Name,DiskReadBytesPersec,DiskWriteBytesPersec,DiskTransfersPersec,CurrentDiskQueueLength);$o.net=@(Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface|Select-Object Name,BytesReceivedPersec,BytesSentPersec);$o.cpus=[Environment]::ProcessorCount;$o|ConvertTo-Json -Depth 3 -Compress"
+
+fn hm_arr(v) {
+  if v == null { return [] }
+  if type(v) == "array" { return v }
+  return [v]
+}
+
+fn hm_parse_win_cim(text) {
+  j = json_parse(trim(text))
+  raw = {"cpu_pct": hm_num(j["cpu"]), "cpus": hm_num(j["cpus"]), "processes": hm_num(j["procs"]), "mounts": [], "disk_rate": {}, "io_rate": null, "net_rate": null}
+  mt = hm_num(j["mem_total_kb"])
+  mf = hm_num(j["mem_free_kb"])
+  if mt != null {
+    raw["mem_total"] = mt * 1024
+    if mf != null { raw["mem_used"] = (mt - mf) * 1024 }
+  }
+  vt = hm_num(j["virt_total_kb"])
+  vf = hm_num(j["virt_free_kb"])
+  if vt != null && vf != null {
+    raw["swap_total"] = vt * 1024
+    raw["swap_used"] = (vt - vf) * 1024
+  }
+  for d in hm_arr(j["disks"]) {
+    tot = hm_num(d["Size"])
+    fr = hm_num(d["FreeSpace"])
+    if tot != null && fr != null {
+      push(raw["mounts"], {"mount": upper(str(d["DeviceID"])), "dev": lower(str(d["DeviceID"])), "total": tot, "free": fr, "used": tot - fr})
+    }
+  }
+  for p in hm_arr(j["perf"]) {
+    r = {"read_bps": hm_num(p["DiskReadBytesPersec"]), "write_bps": hm_num(p["DiskWriteBytesPersec"]), "iops": hm_num(p["DiskTransfersPersec"]), "queue": hm_num(p["CurrentDiskQueueLength"])}
+    nm = lower(str(p["Name"]))
+    if nm == "_total" { raw["io_rate"] = r }
+    if ends_with(nm, ":") { raw["disk_rate"][nm] = r }
+  }
+  rx = null
+  tx = null
+  for n in hm_arr(j["net"]) {
+    if index_of(lower(str(n["Name"])), "loopback") < 0 {
+      rx = (rx ?? 0) + (hm_num(n["BytesReceivedPersec"]) ?? 0)
+      tx = (tx ?? 0) + (hm_num(n["BytesSentPersec"]) ?? 0)
+    }
+  }
+  if rx != null { raw["net_rate"] = {"rx_bps": rx, "tx_bps": tx} }
+  return raw
+}
+
+fn hm_pdh_open() {
+  global HM_PDH
+  if HM_PDH != null { return HM_PDH }
+  pdh = ffi_open("pdh.dll")
+  qp = ffi_alloc(8)
+  r = ffi_call(pdh, "PdhOpenQueryA", "ppp>i", 0, 0, qp)
+  if r != 0 { throw "PdhOpenQuery failed (" + str(r) + ")" }
+  q = ffi_peek(qp, 0, "i64")
+  ffi_free(qp)
+  cs = []
+  for c in HM_WIN_COUNTERS {
+    cp = ffi_alloc(8)
+    r2 = ffi_call(pdh, "PdhAddEnglishCounterA", "pspp>i", q, hm_ctr_path(c), 0, cp)
+    if r2 == 0 { push(cs, {"def": c, "h": ffi_peek(cp, 0, "i64")}) }
+    ffi_free(cp)
+  }
+  if len(cs) == 0 { throw "no Windows performance counters could be added" }
+  HM_PDH = {"pdh": pdh, "k32": ffi_open("kernel32.dll"), "q": q, "counters": cs, "last": 0, "flat": null}
+  return HM_PDH
+}
+
+fn hm_pdh_read(st, c) {
+  out = {}
+  sz = ffi_alloc(8)
+  n = ffi_alloc(8)
+  ffi_call(st["pdh"], "PdhGetFormattedCounterArrayA", "pippp>i", c["h"], 512, sz, n, 0)
+  bs = ffi_peek(sz, 0, "i32")
+  if bs <= 0 || bs > 4194304 {
+    ffi_free(sz)
+    ffi_free(n)
+    return out
+  }
+  buf = ffi_alloc(bs + 16)
+  r = ffi_call(st["pdh"], "PdhGetFormattedCounterArrayA", "pippp>i", c["h"], 512, sz, n, buf)
+  cnt = ffi_peek(n, 0, "i32")
+  d = c["def"]
+  if r == 0 {
+    i = 0
+    while i < cnt {
+      np = ffi_peek(buf, i * 24, "i64")
+      status = ffi_peek(buf, i * 24 + 8, "i32")
+      v = ffi_peek(buf, i * 24 + 16, "f64")
+      nm = ""
+      if np != 0 { nm = ffi_peek(buf, np - buf, "str") }
+      if d[1] != null && d[1] != "*" { nm = d[1] }
+      key = "\\" + d[0] + "\\" + d[2]
+      if nm != "" { key = "\\" + d[0] + "(" + nm + ")\\" + d[2] }
+      if status == 0 || status == 1 { out[key] = v }
+      i = i + 1
+    }
+  }
+  ffi_free(buf)
+  ffi_free(sz)
+  ffi_free(n)
+  return out
+}
+
+fn hm_win_memory(k32) {
+  m = ffi_alloc(64)
+  ffi_poke(m, 0, "i32", 64)
+  r = ffi_call(k32, "GlobalMemoryStatusEx", "p>i", m)
+  out = null
+  if r != 0 {
+    tp = ffi_peek(m, 8, "i64")
+    ap = ffi_peek(m, 16, "i64")
+    tf = ffi_peek(m, 24, "i64")
+    af = ffi_peek(m, 32, "i64")
+    # the commit limit is RAM + page files; the page file part approximates swap
+    sw_used = (tf - af) - (tp - ap)
+    if sw_used < 0 { sw_used = 0 }
+    out = {"mem_total": tp, "mem_used": tp - ap, "swap_total": tf - tp, "swap_used": sw_used}
+  }
+  ffi_free(m)
+  return out
+}
+
+fn hm_win_drives(k32) {
+  out = []
+  mask = ffi_call(k32, "GetLogicalDrives", ">i")
+  if mask < 0 { mask = mask + 4294967296 }
+  i = 0
+  while i < 26 {
+    bit = floor(mask / (2 ** i)) % 2
+    if bit == 1 {
+      root = chr(65 + i) + ":\\"
+      if ffi_call(k32, "GetDriveTypeA", "s>i", root) == 3 {
+        fa = ffi_alloc(8)
+        ft = ffi_alloc(8)
+        ff = ffi_alloc(8)
+        if ffi_call(k32, "GetDiskFreeSpaceExA", "sppp>i", root, fa, ft, ff) != 0 {
+          tot = ffi_peek(ft, 0, "i64")
+          fr = ffi_peek(ff, 0, "i64")
+          push(out, {"mount": chr(65 + i) + ":", "dev": lower(chr(65 + i)) + ":", "total": tot, "free": fr, "used": tot - fr})
+        }
+        ffi_free(fa)
+        ffi_free(ft)
+        ffi_free(ff)
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+# Windows sample through PDH: the query's rates cover the time since the previous collect, so a
+# fresh query (or one collected < 200 ms ago) is collected twice HM_PRIME_MS apart.
+fn hm_win_native() {
+  st = hm_pdh_open()
+  now = time_ms()
+  if st["flat"] != null && now - st["last"] < 200 { return hm_win_assemble(st, st["flat"]) }
+  if st["last"] == 0 {
+    ffi_call(st["pdh"], "PdhCollectQueryData", "p>i", st["q"])
+    sleep_ms(HM_PRIME_MS)
+  }
+  r = ffi_call(st["pdh"], "PdhCollectQueryData", "p>i", st["q"])
+  if r != 0 { throw "PdhCollectQueryData failed (" + str(r) + ")" }
+  st["last"] = time_ms()
+  flat = {}
+  for c in st["counters"] {
+    vals = hm_pdh_read(st, c)
+    for k in keys(vals) { flat[k] = vals[k] }
+  }
+  st["flat"] = flat
+  return hm_win_assemble(st, flat)
+}
+
+fn hm_win_assemble(st, flat) {
+  raw = hm_win_from_counters(flat)
+  mem = hm_win_memory(st["k32"])
+  if mem != null { for k in keys(mem) { raw[k] = mem[k] } }
+  raw["mounts"] = hm_win_drives(st["k32"])
+  raw["cpus"] = hm_num(env_get("NUMBER_OF_PROCESSORS"))
+  raw["via"] = "performance counters"
+  return raw
+}
+
+HM_TYPEPERF_COUNTERS = ["\\Processor(_Total)\\% Processor Time", "\\System\\Processor Queue Length", "\\System\\Processes", "\\Memory\\Available Bytes", "\\Memory\\Committed Bytes", "\\Memory\\Commit Limit",
+  "\\LogicalDisk(*)\\Disk Read Bytes/sec", "\\LogicalDisk(*)\\Disk Write Bytes/sec", "\\LogicalDisk(*)\\Disk Transfers/sec", "\\LogicalDisk(*)\\Current Disk Queue Length",
+  "\\LogicalDisk(*)\\Free Megabytes", "\\LogicalDisk(*)\\% Free Space", "\\Network Interface(*)\\Bytes Received/sec", "\\Network Interface(*)\\Bytes Sent/sec"]
+
+fn hm_win_sample() {
+  errs = []
+  try { return hm_win_native() } catch e { push(errs, "performance counters: " + first_line(str(e))) }
+  if which("powershell") != null {
+    try {
+      r = proc_run(["powershell", "-NoProfile", "-NonInteractive", "-Command", HM_WIN_CIM_PS], {"timeout_ms": 60000})
+      if r["ok"] {
+        raw = hm_parse_win_cim(r["stdout"])
+        raw["via"] = "Get-CimInstance"
+        raw["notes"] = errs
+        return raw
+      }
+      push(errs, "Get-CimInstance: " + first_line(r["stderr"]))
+    } catch e2 { push(errs, "Get-CimInstance: " + first_line(str(e2))) }
+  }
+  r2 = proc_run(["typeperf"] + HM_TYPEPERF_COUNTERS + ["-sc", "1"], {"timeout_ms": 60000})
+  if !r2["ok"] { throw "no Windows metrics source worked: " + join(errs, "; ") }
+  raw = hm_win_from_counters(hm_parse_typeperf(r2["stdout"]))
+  if raw["mem_avail"] != null && raw["swap_total"] != null { raw["notes"] = ["typeperf has no total memory size"] }
+  raw["via"] = "typeperf"
+  return raw
+}
+
+# ---- Linux: /proc -------------------------------------------------------------------------------------
+
+# /proc/stat -> {busy, total, cpus} jiffies (idle includes iowait; guest is already in user).
+fn hm_parse_proc_stat(text) {
+  out = {"busy": null, "total": null, "cpus": 0, "processes": null, "running": null}
+  for l in hm_lines(text) {
+    f = hm_fields(l)
+    if len(f) == 0 { continue }
+    if f[0] == "cpu" && len(f) >= 5 {
+      total = 0
+      i = 1
+      while i < len(f) && i <= 8 {
+        total = total + hm_num(f[i])
+        i = i + 1
+      }
+      idle = hm_num(f[4])
+      if len(f) > 5 { idle = idle + hm_num(f[5]) }
+      out["total"] = total
+      out["busy"] = total - idle
+    } else {
+      if starts_with(f[0], "cpu") { out["cpus"] = out["cpus"] + 1 }
+    }
+    if f[0] == "processes" && len(f) > 1 { out["processes"] = hm_num(f[1]) }
+    if f[0] == "procs_running" && len(f) > 1 { out["running"] = hm_num(f[1]) }
+  }
+  return out
+}
+
+# /proc/meminfo -> bytes {mem_total, mem_used, swap_total, swap_used}; used = total - MemAvailable.
+fn hm_parse_meminfo(text) {
+  kv = {}
+  for l in hm_lines(text) {
+    i = index_of(l, ":")
+    if i > 0 {
+      f = hm_fields(slice(l, i + 1, len(l)))
+      if len(f) > 0 {
+        v = hm_num(f[0])
+        if v != null && len(f) > 1 && lower(f[1]) == "kb" { v = v * 1024 }
+        kv[slice(l, 0, i)] = v
+      }
+    }
+  }
+  total = kv["MemTotal"]
+  avail = kv["MemAvailable"]
+  if avail == null && kv["MemFree"] != null { avail = kv["MemFree"] + (kv["Buffers"] ?? 0) + (kv["Cached"] ?? 0) }
+  out = {"mem_total": total, "mem_used": null, "swap_total": kv["SwapTotal"], "swap_used": null}
+  if total != null && avail != null { out["mem_used"] = total - avail }
+  if kv["SwapTotal"] != null && kv["SwapFree"] != null { out["swap_used"] = kv["SwapTotal"] - kv["SwapFree"] }
+  return out
+}
+
+fn hm_parse_loadavg(text) {
+  f = hm_fields(first_line(text))
+  if len(f) < 3 { return null }
+  return [hm_num(f[0]), hm_num(f[1]), hm_num(f[2])]
+}
+
+fn hm_is_digit(ch) { return ch >= "0" && ch <= "9" }
+
+# Whole disks (not partitions, loop, ram, device-mapper or optical) carry the host IO totals.
+fn hm_whole_disk(name) {
+  n = str(name)
+  if starts_with(n, "loop") || starts_with(n, "ram") || starts_with(n, "dm-") || starts_with(n, "sr") || starts_with(n, "zram") || starts_with(n, "md") { return false }
+  if starts_with(n, "nvme") { return index_of(slice(n, 4, len(n)), "p") < 0 }
+  if starts_with(n, "mmcblk") { return index_of(slice(n, 6, len(n)), "p") < 0 }
+  if len(n) == 0 { return false }
+  return !hm_is_digit(slice(n, len(n) - 1, len(n)))
+}
+
+# /proc/diskstats -> {dev: {rb, wb, ops, queue, whole}} (bytes from 512-byte sectors).
+fn hm_parse_diskstats(text) {
+  out = {}
+  for l in hm_lines(text) {
+    f = hm_fields(l)
+    if len(f) < 14 { continue }
+    dev = f[2]
+    if starts_with(dev, "loop") || starts_with(dev, "ram") { continue }
+    out[dev] = {"rb": hm_num(f[5]) * 512, "wb": hm_num(f[9]) * 512, "ops": hm_num(f[3]) + hm_num(f[7]), "queue": hm_num(f[11]), "whole": hm_whole_disk(dev)}
+  }
+  return out
+}
+
+# /proc/net/dev -> {rx, tx} bytes summed over interfaces except lo.
+fn hm_parse_net_dev(text) {
+  rx = 0
+  tx = 0
+  seen = false
+  for l in hm_lines(text) {
+    i = index_of(l, ":")
+    if i < 0 { continue }
+    nm = trim(slice(l, 0, i))
+    if nm == "lo" || index_of(nm, "|") >= 0 { continue }
+    f = hm_fields(slice(l, i + 1, len(l)))
+    if len(f) < 9 { continue }
+    rx = rx + hm_num(f[0])
+    tx = tx + hm_num(f[8])
+    seen = true
+  }
+  if !seen { return null }
+  return {"rx": rx, "tx": tx}
+}
+
+HM_PSEUDO_FS = ["tmpfs", "devtmpfs", "udev", "none", "shm", "proc", "sysfs", "devfs", "map", "cgroup", "cgroup2", "overlay_tmp", "efivarfs", "squashfs"]
+
+# `df -kP` -> [{mount, dev, total, used, free}] bytes, skipping pseudo file systems.
+fn hm_parse_df(text) {
+  out = []
+  ls = hm_lines(text)
+  i = 1
+  while i < len(ls) {
+    f = hm_fields(ls[i])
+    i = i + 1
+    if len(f) < 6 { continue }
+    fs = f[0]
+    mount = join(slice(f, 5, len(f)), " ")
+    if fs in HM_PSEUDO_FS || starts_with(mount, "/proc") || starts_with(mount, "/sys") || starts_with(mount, "/dev") || starts_with(mount, "/run") || starts_with(mount, "/snap") || starts_with(mount, "/System/Volumes/VM") || starts_with(mount, "/private/var/vm") { continue }
+    tot = hm_num(f[1])
+    used = hm_num(f[2])
+    fr = hm_num(f[3])
+    if tot == null || tot <= 0 { continue }
+    dev = fs
+    j = index_of(dev, "/dev/")
+    if j == 0 { dev = slice(dev, 5, len(dev)) }
+    push(out, {"mount": mount, "dev": dev, "total": tot * 1024, "used": used * 1024, "free": fr * 1024})
+  }
+  return out
+}
+
+fn hm_cached(key, ttl_ms, f) {
+  c = HM_CACHE[key]
+  if c != null && time_ms() - c["at"] < ttl_ms { return c["v"] }
+  v = f()
+  HM_CACHE[key] = {"at": time_ms(), "v": v}
+  return v
+}
+
+fn hm_linux_counters() {
+  st = hm_parse_proc_stat(readFile("/proc/stat"))
+  raw = {"ts": time_ms(), "cpu_ticks": {"busy": st["busy"], "total": st["total"]}, "cpus": st["cpus"], "processes": null, "run_queue": st["running"]}
+  try { raw["disk_ctr"] = hm_parse_diskstats(readFile("/proc/diskstats")) } catch e { raw["disk_ctr"] = null }
+  try { raw["net_ctr"] = hm_parse_net_dev(readFile("/proc/net/dev")) } catch e2 { raw["net_ctr"] = null }
+  return raw
+}
+
+fn hm_linux_sample() {
+  raw = hm_linux_counters()
+  mem = hm_parse_meminfo(readFile("/proc/meminfo"))
+  for k in keys(mem) { raw[k] = mem[k] }
+  try { raw["load"] = hm_parse_loadavg(readFile("/proc/loadavg")) } catch e { raw["load"] = null }
+  raw["mounts"] = hm_cached("df", 30000, fn() {
+    r = proc_run(["df", "-kP"], {"timeout_ms": 10000})
+    if !r["ok"] && trim(r["stdout"]) == "" { return [] }
+    return hm_parse_df(r["stdout"])
+  })
+  if fileExists("/.dockerenv") || fileExists("/run/.containerenv") { raw["notes"] = ["running in a container: /proc shows the whole host"] }
+  raw["via"] = "/proc"
+  return raw
+}
+
+# ---- macOS: one sh call --------------------------------------------------------------------------------
+
+HM_MAC_SH = "echo @@sysctl; sysctl -n hw.ncpu hw.memsize vm.loadavg vm.swapusage; echo @@vm_stat; vm_stat; echo @@df; df -kP; echo @@netstat; netstat -ibn; echo @@iostat; iostat -Id; echo @@ps; ps -A -o %cpu="
+
+fn hm_sections(text) {
+  out = {}
+  cur = null
+  buf = []
+  for l in hm_lines(text) {
+    if starts_with(l, "@@") {
+      if cur != null { out[cur] = join(buf, "\n") }
+      cur = trim(slice(l, 2, len(l)))
+      buf = []
+    } else { push(buf, l) }
+  }
+  if cur != null { out[cur] = join(buf, "\n") }
+  return out
+}
+
+# vm_stat -> {page, used} bytes: active + wired + compressor pages (what Activity Monitor calls used).
+fn hm_parse_vm_stat(text) {
+  page = 4096
+  kv = {}
+  for l in hm_lines(text) {
+    i = index_of(l, "page size of ")
+    if i >= 0 {
+      f = hm_fields(slice(l, i + 13, len(l)))
+      if len(f) > 0 { page = hm_num(f[0]) }
+      continue
+    }
+    j = index_of(l, ":")
+    if j > 0 { kv[trim(slice(l, 0, j))] = hm_num(replace(trim(slice(l, j + 1, len(l))), ".", "")) }
+  }
+  act = kv["Pages active"] ?? 0
+  wired = kv["Pages wired down"] ?? 0
+  comp = kv["Pages occupied by compressor"] ?? 0
+  return {"page": page, "used": (act + wired + comp) * page, "free": (kv["Pages free"] ?? 0) * page}
+}
+
+# sysctl -n hw.ncpu hw.memsize vm.loadavg vm.swapusage
+fn hm_parse_sysctl(text) {
+  ls = []
+  for l in hm_lines(text) { if trim(l) != "" { push(ls, trim(l)) } }
+  out = {"cpus": null, "mem_total": null, "load": null, "swap_total": null, "swap_used": null}
+  if len(ls) > 0 { out["cpus"] = hm_num(ls[0]) }
+  if len(ls) > 1 { out["mem_total"] = hm_num(ls[1]) }
+  if len(ls) > 2 {
+    f = []
+    for x in hm_fields(replace(replace(ls[2], "{", ""), "}", "")) { push(f, hm_num(x)) }
+    if len(f) >= 3 { out["load"] = [f[0], f[1], f[2]] }
+  }
+  if len(ls) > 3 {
+    f = hm_fields(ls[3])
+    i = 0
+    while i + 2 < len(f) {
+      if f[i + 1] == "=" {
+        v = hm_size_suffix(f[i + 2])
+        if f[i] == "total" { out["swap_total"] = v }
+        if f[i] == "used" { out["swap_used"] = v }
+      }
+      i = i + 1
+    }
+  }
+  return out
+}
+
+fn hm_size_suffix(s) {
+  s = trim(str(s))
+  if s == "" { return null }
+  u = upper(slice(s, len(s) - 1, len(s)))
+  mult = {"K": 1024, "M": 1048576, "G": 1073741824, "T": 1099511627776}
+  if mult[u] != null { return hm_num(slice(s, 0, len(s) - 1)) * mult[u] }
+  return hm_num(s)
+}
+
+# netstat -ibn -> {rx, tx}: the <Link#n> row of each interface except lo (counted from the right:
+# the Address column is empty for some interfaces).
+fn hm_parse_netstat_ib(text) {
+  rx = 0
+  tx = 0
+  seen = {}
+  any = false
+  for l in hm_lines(text) {
+    f = hm_fields(l)
+    if len(f) < 10 || index_of(l, "<Link#") < 0 { continue }
+    nm = f[0]
+    if starts_with(nm, "lo") || seen[nm] != null { continue }
+    seen[nm] = true
+    n = len(f)
+    ib = hm_num(f[n - 5])
+    ob = hm_num(f[n - 2])
+    if ib == null || ob == null { continue }
+    rx = rx + ib
+    tx = tx + ob
+    any = true
+  }
+  if !any { return null }
+  return {"rx": rx, "tx": tx}
+}
+
+# iostat -Id (totals since boot): per disk KB/t, xfrs, MB -> {dev: {ops, io_b}}.
+fn hm_parse_iostat_mac(text) {
+  ls = []
+  for l in hm_lines(text) { if trim(l) != "" { push(ls, l) } }
+  out = {}
+  if len(ls) < 3 { return out }
+  devs = hm_fields(ls[0])
+  vals = hm_fields(ls[len(ls) - 1])
+  i = 0
+  while i < len(devs) && i * 3 + 2 < len(vals) {
+    out[devs[i]] = {"ops": hm_num(vals[i * 3 + 1]), "io_b": hm_num(vals[i * 3 + 2]) * 1048576}
+    i = i + 1
+  }
+  return out
+}
+
+fn hm_mac_from_text(text) {
+  sec = hm_sections(text)
+  sc = hm_parse_sysctl(sec["sysctl"] ?? "")
+  vm = hm_parse_vm_stat(sec["vm_stat"] ?? "")
+  raw = {"ts": time_ms(), "cpus": sc["cpus"], "load": sc["load"], "mem_total": sc["mem_total"], "mem_used": vm["used"], "swap_total": sc["swap_total"], "swap_used": sc["swap_used"]}
+  raw["mounts"] = hm_parse_df(sec["df"] ?? "")
+  raw["net_ctr"] = hm_parse_netstat_ib(sec["netstat"] ?? "")
+  io = hm_parse_iostat_mac(sec["iostat"] ?? "")
+  ops = null
+  iob = null
+  for d in keys(io) {
+    ops = (ops ?? 0) + (io[d]["ops"] ?? 0)
+    iob = (iob ?? 0) + (io[d]["io_b"] ?? 0)
+  }
+  raw["io_ctr"] = {"ops": ops, "io_b": iob}
+  cpu = 0
+  for l in hm_lines(sec["ps"] ?? "") {
+    v = hm_num(l)
+    if v != null { cpu = cpu + v }
+  }
+  if sc["cpus"] != null && sc["cpus"] > 0 {
+    raw["cpu_pct"] = cpu / sc["cpus"]
+    if raw["cpu_pct"] > 100 { raw["cpu_pct"] = 100 }
+  }
+  raw["via"] = "vm_stat / iostat / netstat"
+  raw["notes"] = ["macOS CPU is the sum of process %cpu (ps); IO bytes are read+write combined"]
+  return raw
+}
+
+fn hm_mac_sample() {
+  r = proc_run(["sh", "-c", HM_MAC_SH], {"timeout_ms": 20000})
+  if trim(r["stdout"]) == "" { throw "macOS metrics failed: " + first_line(r["stderr"]) }
+  return hm_mac_from_text(r["stdout"])
+}
+
+# ---- local sampling with priming ---------------------------------------------------------------------
+
+# A raw local sample. Counter-based sources (Linux, macOS) are read twice HM_PRIME_MS apart on
+# their first use so the first sample already has rates.
+fn hm_local_raw(os) {
+  if os == "windows" {
+    raw = hm_win_sample()
+    raw["ts"] = time_ms()
+    return raw
+  }
+  if os == "linux" {
+    if HM_PREV["local"] == null {
+      HM_PREV["local"] = hm_linux_counters()
+      sleep_ms(HM_PRIME_MS)
+    }
+    return hm_linux_sample()
+  }
+  if os == "macos" {
+    if HM_PREV["local"] == null {
+      HM_PREV["local"] = hm_mac_sample()
+      sleep_ms(HM_PRIME_MS)
+    }
+    return hm_mac_sample()
+  }
+  throw "host metrics are not supported on this operating system"
+}
+
+fn hm_mac_io(raw, prev, s) {
+  if type(raw["io_ctr"]) != "dict" || prev == null || type(prev["io_ctr"]) != "dict" { return null }
+  secs = (raw["ts"] - prev["ts"]) / 1000
+  s["io"]["iops"] = hm_rate(raw["io_ctr"]["ops"], prev["io_ctr"]["ops"], secs)
+  s["io"]["io_bps"] = hm_rate(raw["io_ctr"]["io_b"], prev["io_ctr"]["io_b"], secs)
+  return null
+}
+
+# ---- CloudWatch (RDS / Aurora / DocumentDB) ----------------------------------------------------------
+
+HM_CW_QUERIES = [["cpu", "CPUUtilization"], ["freemem", "FreeableMemory"], ["freestorage", "FreeStorageSpace"], ["freelocal", "FreeLocalStorage"],
+  ["riops", "ReadIOPS"], ["wiops", "WriteIOPS"], ["rtp", "ReadThroughput"], ["wtp", "WriteThroughput"], ["netrx", "NetworkReceiveThroughput"],
+  ["nettx", "NetworkTransmitThroughput"], ["queue", "DiskQueueDepth"], ["swap", "SwapUsage"]]
+
+fn hm_cw_queries(cw) {
+  out = []
+  for q in HM_CW_QUERIES {
+    push(out, {"Id": q[0], "MetricStat": {"Metric": {"Namespace": cw["namespace"], "MetricName": q[1], "Dimensions": [{"Name": cw["name"], "Value": cw["value"]}]}, "Period": 60, "Stat": "Average"}, "ReturnData": true})
+  }
+  return out
+}
+
+# Memory of an RDS instance class in GiB (db.r6g.xlarge -> 32). null when unknown.
+HM_T_CLASS_MEM = {"micro": 1, "small": 2, "medium": 4, "large": 8, "xlarge": 16, "2xlarge": 32}
+
+fn hm_class_mem_gib(cls) {
+  c = lower(str(cls))
+  if starts_with(c, "db.") { c = slice(c, 3, len(c)) }
+  p = split(c, ".")
+  if len(p) < 2 { return null }
+  fam = p[0]
+  size = p[1]
+  if fam == "serverless" { return null }
+  if starts_with(fam, "t") { return HM_T_CLASS_MEM[size] }
+  vcpu = null
+  if size == "large" { vcpu = 2 }
+  if size == "xlarge" { vcpu = 4 }
+  if ends_with(size, "xlarge") && size != "xlarge" {
+    n = hm_num(slice(size, 0, len(size) - 6))
+    if n != null { vcpu = n * 4 }
+  }
+  if vcpu == null { return null }
+  per = null
+  if starts_with(fam, "m") { per = 4 }
+  if starts_with(fam, "r") { per = 8 }
+  if starts_with(fam, "x") { per = 16 }
+  if starts_with(fam, "z") { per = 8 }
+  if per == null { return null }
+  return vcpu * per
+}
+
+# get-metric-data response + instance info -> raw sample fields (rates come straight from CloudWatch).
+fn hm_cw_map(res, info) {
+  v = {}
+  latest = null
+  results = []
+  if type(res) == "dict" && type(res["MetricDataResults"]) == "array" { results = res["MetricDataResults"] }
+  for r in results {
+    vals = r["Values"]
+    if type(vals) == "array" && len(vals) > 0 {
+      v[r["Id"]] = hm_num(vals[0])
+      if type(r["Timestamps"]) == "array" && len(r["Timestamps"]) > 0 && (latest == null || str(r["Timestamps"][0]) > latest) { latest = str(r["Timestamps"][0]) }
+    }
+  }
+  if info == null { info = {} }
+  raw = {"cpu_pct": v["cpu"], "cpus": info["vcpus"], "mem_total": null, "mem_used": null, "swap_used": v["swap"], "swap_total": null, "mounts": [], "notes": []}
+  memg = info["mem_gib"]
+  if memg != null {
+    raw["mem_total"] = memg * 1073741824
+    if v["freemem"] != null { raw["mem_used"] = raw["mem_total"] - v["freemem"] }
+  } else {
+    if v["freemem"] != null { push(raw["notes"], "memory size unknown (set mem_total_gib on the target); FreeableMemory is " + str(round(v["freemem"] / 1048576)) + " MiB") }
+  }
+  raw["mem_free"] = v["freemem"]
+  free = v["freestorage"]
+  mount = "storage"
+  if free == null && v["freelocal"] != null {
+    free = v["freelocal"]
+    mount = "local storage"
+  }
+  if free != null {
+    tot = null
+    if info["storage_gib"] != null && mount == "storage" { tot = info["storage_gib"] * 1073741824 }
+    used = null
+    if tot != null { used = tot - free }
+    push(raw["mounts"], {"mount": mount, "dev": "cw", "total": tot, "free": free, "used": used})
+  }
+  raw["io_rate"] = {"read_bps": v["rtp"], "write_bps": v["wtp"], "iops": null, "queue": v["queue"], "io_bps": null}
+  if v["riops"] != null || v["wiops"] != null { raw["io_rate"]["iops"] = (v["riops"] ?? 0) + (v["wiops"] ?? 0) }
+  raw["disk_rate"] = {"cw": raw["io_rate"]}
+  if v["netrx"] != null || v["nettx"] != null { raw["net_rate"] = {"rx_bps": v["netrx"], "tx_bps": v["nettx"]} }
+  raw["cw_latest"] = latest
+  if latest != null { push(raw["notes"], "CloudWatch 1-minute average at " + latest + " (lags 1-3 minutes)") } else { push(raw["notes"], "CloudWatch returned no datapoints in the last 15 minutes") }
+  return raw
+}
+
+# describe-db-instances / -clusters (cached 10 minutes): class memory, storage, Enhanced Monitoring.
+fn hm_rds_info(cfg, target, cw, run) {
+  key = "rds:" + cw["namespace"] + ":" + cw["value"]
+  return hm_cached(key, 600000, fn() {
+    svc = "rds"
+    if cw["namespace"] == "AWS/DocDB" { svc = "docdb" }
+    id = cw["value"]
+    info = {"mem_gib": hm_num(target["mem_total_gib"]), "storage_gib": null, "vcpus": null, "class": null, "monitoring": 0, "resource_id": null, "instance": null}
+    if cw["name"] == "DBClusterIdentifier" {
+      try {
+        cl = run([svc, "describe-db-clusters", "--db-cluster-identifier", id])
+        for c in hm_arr(cl["DBClusters"]) {
+          for m in hm_arr(c["DBClusterMembers"]) { if m["IsClusterWriter"] == true { id = m["DBInstanceIdentifier"] } }
+        }
+      } catch e { return info }
+    }
+    try {
+      d = run([svc, "describe-db-instances", "--db-instance-identifier", id])
+      for i in hm_arr(d["DBInstances"]) {
+        info["instance"] = i["DBInstanceIdentifier"]
+        info["class"] = i["DBInstanceClass"]
+        if info["mem_gib"] == null { info["mem_gib"] = hm_class_mem_gib(i["DBInstanceClass"]) }
+        info["storage_gib"] = hm_num(i["AllocatedStorage"])
+        info["monitoring"] = hm_num(i["MonitoringInterval"]) ?? 0
+        info["resource_id"] = i["DbiResourceId"]
+      }
+    } catch e2 { info["error"] = first_line(str(e2)) }
+    return info
+  })
+}
+
+# One RDSOSMetrics log event (Enhanced Monitoring JSON) -> raw sample fields (bytes, %).
+fn hm_parse_rds_os(msg) {
+  j = msg
+  if type(msg) == "string" { j = json_parse(msg) }
+  raw = {"top": [], "notes": []}
+  if type(j["cpuUtilization"]) == "dict" { raw["cpu_pct"] = hm_num(j["cpuUtilization"]["total"]) }
+  raw["cpus"] = hm_num(j["numVCPUs"])
+  la = j["loadAverageMinute"]
+  if type(la) == "dict" { raw["load"] = [hm_num(la["one"]), hm_num(la["five"]), hm_num(la["fifteen"])] }
+  mem = j["memory"]
+  if type(mem) == "dict" {
+    t = hm_num(mem["total"])
+    if t != null {
+      raw["mem_total"] = t * 1024
+      used = t - (hm_num(mem["free"]) ?? 0) - (hm_num(mem["cached"]) ?? 0) - (hm_num(mem["buffers"]) ?? 0)
+      raw["mem_used"] = used * 1024
+    }
+  }
+  sw = j["swap"]
+  if type(sw) == "dict" && hm_num(sw["total"]) != null {
+    raw["swap_total"] = hm_num(sw["total"]) * 1024
+    raw["swap_used"] = (hm_num(sw["total"]) - (hm_num(sw["free"]) ?? 0)) * 1024
+  }
+  raw["mounts"] = []
+  for f in hm_arr(j["fileSys"]) {
+    t = hm_num(f["total"])
+    u = hm_num(f["used"])
+    if t != null && u != null { push(raw["mounts"], {"mount": f["mountPoint"] ?? f["name"], "dev": f["name"], "total": t * 1024, "used": u * 1024, "free": (t - u) * 1024}) }
+  }
+  io = {"read_bps": null, "write_bps": null, "iops": null, "queue": null}
+  for d in hm_arr(j["diskIO"]) {
+    rb = hm_num(d["readKbPS"])
+    wb = hm_num(d["writeKbPS"])
+    if rb != null { rb = rb * 1024 } else { rb = hm_num(d["readThroughput"]) }
+    if wb != null { wb = wb * 1024 } else { wb = hm_num(d["writeThroughput"]) }
+    ops = null
+    if d["readIOsPS"] != null || d["writeIOsPS"] != null { ops = (hm_num(d["readIOsPS"]) ?? 0) + (hm_num(d["writeIOsPS"]) ?? 0) }
+    q = hm_num(d["avgQueueLen"]) ?? hm_num(d["diskQueueDepth"])
+    if rb != null { io["read_bps"] = (io["read_bps"] ?? 0) + rb }
+    if wb != null { io["write_bps"] = (io["write_bps"] ?? 0) + wb }
+    if ops != null { io["iops"] = (io["iops"] ?? 0) + ops }
+    if q != null { io["queue"] = (io["queue"] ?? 0) + q }
+  }
+  raw["io_rate"] = io
+  rx = null
+  tx = null
+  for n in hm_arr(j["network"]) {
+    rx = (rx ?? 0) + (hm_num(n["rx"]) ?? 0)
+    tx = (tx ?? 0) + (hm_num(n["tx"]) ?? 0)
+  }
+  if rx != null { raw["net_rate"] = {"rx_bps": rx, "tx_bps": tx} }
+  procs = []
+  for p in hm_arr(j["processList"]) { push(procs, {"name": p["name"], "cpu_pct": hm_num(p["cpuUsedPc"]), "mem_pct": hm_num(p["memoryUsedPc"]), "rss": (hm_num(p["rss"]) ?? 0) * 1024}) }
+  procs = sorted(procs, fn(p) { return -(p["cpu_pct"] ?? 0) })
+  if len(procs) > 5 { procs = slice(procs, 0, 5) }
+  raw["top"] = procs
+  raw["em_ts"] = j["timestamp"]
+  return raw
+}
+
+fn hm_cw_sample(cfg, target, opts) {
+  cw = hm_cw_target(target)
+  if cw == null { throw "not an RDS / Aurora / DocumentDB endpoint; set rds_instance or rds_cluster on the target" }
+  run = opts["run"]
+  if run == null {
+    if blank(aws_profile_for(cfg, target)) { throw "CloudWatch needs aws_profile on the target (or in the aws section)" }
+    run = fn(args) { return aws_run(cfg, target, args, 30000) }
+  }
+  info = hm_rds_info(cfg, target, cw, run)
+  now = int(time_ms() / 1000)
+  res = run(["cloudwatch", "get-metric-data", "--metric-data-queries", json_stringify(hm_cw_queries(cw)), "--start-time", str(now - 900), "--end-time", str(now), "--scan-by", "TimestampDescending"])
+  raw = hm_cw_map(res, info)
+  raw["via"] = "CloudWatch " + cw["namespace"]
+  if info["class"] != null { push(raw["notes"], "instance class " + info["class"]) }
+  if target["enhanced_monitoring"] != false && info["monitoring"] != null && info["monitoring"] > 0 && !blank(info["resource_id"]) {
+    try {
+      ev = run(["logs", "get-log-events", "--log-group-name", "RDSOSMetrics", "--log-stream-name", info["resource_id"], "--limit", "1", "--no-start-from-head"])
+      evs = hm_arr(ev["events"])
+      if len(evs) > 0 {
+        em = hm_parse_rds_os(evs[len(evs) - 1]["message"])
+        for k in ["cpu_pct", "cpus", "load", "mem_total", "mem_used", "swap_total", "swap_used", "top"] { if em[k] != null { raw[k] = em[k] } }
+        if len(em["mounts"]) > 0 { raw["mounts"] = em["mounts"] }
+        raw["io_rate"] = em["io_rate"]
+        raw["disk_rate"] = {}
+        if em["net_rate"] != null { raw["net_rate"] = em["net_rate"] }
+        raw["via"] = "CloudWatch + Enhanced Monitoring"
+        push(raw["notes"], "Enhanced Monitoring every " + str(info["monitoring"]) + " s")
+      }
+    } catch e { push(raw["notes"], "Enhanced Monitoring not readable: " + first_line(str(e))) }
+  }
+  return raw
+}
+
+# ---- kube pods ---------------------------------------------------------------------------------------
+
+fn hm_parse_cpu_qty(s) {
+  s = trim(str(s))
+  if s == "" { return null }
+  u = slice(s, len(s) - 1, len(s))
+  if u == "n" { return hm_num(slice(s, 0, len(s) - 1)) / 1000000000 }
+  if u == "u" { return hm_num(slice(s, 0, len(s) - 1)) / 1000000 }
+  if u == "m" { return hm_num(slice(s, 0, len(s) - 1)) / 1000 }
+  return hm_num(s)
+}
+
+fn hm_parse_mem_qty(s) {
+  s = trim(str(s))
+  if s == "" { return null }
+  units = [["Ki", 1024], ["Mi", 1048576], ["Gi", 1073741824], ["Ti", 1099511627776], ["K", 1000], ["M", 1000000], ["G", 1000000000], ["T", 1000000000000], ["k", 1000]]
+  for u in units {
+    if ends_with(s, u[0]) {
+      n = hm_num(slice(s, 0, len(s) - len(u[0])))
+      if n == null { return null }
+      return n * u[1]
+    }
+  }
+  return hm_num(s)
+}
+
+# `kubectl top pod <pod> --no-headers [--containers]` -> {cpu (cores), mem (bytes)} summed.
+fn hm_parse_kubectl_top(text) {
+  cpu = null
+  mem = null
+  for l in hm_lines(text) {
+    f = hm_fields(l)
+    if len(f) < 3 || f[0] == "NAME" || f[0] == "POD" { continue }
+    c = hm_parse_cpu_qty(f[len(f) - 2])
+    m = hm_parse_mem_qty(f[len(f) - 1])
+    if c != null { cpu = (cpu ?? 0) + c }
+    if m != null { mem = (mem ?? 0) + m }
+  }
+  if cpu == null && mem == null { return null }
+  return {"cpu": cpu, "mem": mem}
+}
+
+# Pod JSON -> {name, node, cpu_limit (cores, null when any container has none), mem_limit, cpu_request, mem_request}.
+fn hm_pod_limits(pod) {
+  out = {"name": pod["metadata"]["name"], "node": pod["spec"]["nodeName"], "cpu_limit": 0, "mem_limit": 0, "cpu_request": 0, "mem_request": 0}
+  for c in hm_arr(pod["spec"]["containers"]) {
+    res = c["resources"] ?? {}
+    lim = res["limits"] ?? {}
+    req = res["requests"] ?? {}
+    cl = hm_parse_cpu_qty(lim["cpu"])
+    ml = hm_parse_mem_qty(lim["memory"])
+    if cl == null || out["cpu_limit"] == null { out["cpu_limit"] = null } else { out["cpu_limit"] = out["cpu_limit"] + cl }
+    if ml == null || out["mem_limit"] == null { out["mem_limit"] = null } else { out["mem_limit"] = out["mem_limit"] + ml }
+    out["cpu_request"] = out["cpu_request"] + (hm_parse_cpu_qty(req["cpu"]) ?? 0)
+    out["mem_request"] = out["mem_request"] + (hm_parse_mem_qty(req["memory"]) ?? 0)
+  }
+  return out
+}
+
+fn hm_kube_runner(cfg, target) {
+  via = target["via"]
+  kube = {}
+  if type(cfg["kube"]) == "dict" && type(cfg["kube"][via["kube"]]) == "dict" { kube = cfg["kube"][via["kube"]] }
+  flags = kube_flags(kube)
+  env = kube_env(cfg, kube)
+  return fn(args) {
+    if which("kubectl") == null { throw "kubectl is not installed or not on PATH" }
+    r = proc_run(["kubectl"] + args + flags, {"timeout_ms": 20000, "env": env})
+    if r["timed_out"] { throw "kubectl " + args[0] + " timed out" }
+    if !r["ok"] { throw "kubectl " + args[0] + " failed: " + first_line(r["stderr"]) }
+    return r["stdout"]
+  }
+}
+
+# The database pod behind via.resource (pod/x directly, else the first Running pod of the
+# service / statefulset / deployment selector), cached 60 s.
+fn hm_kube_pod(target, kubectl) {
+  res = str(target["via"]["resource"])
+  return hm_cached("pod:" + str(target["via"]["kube"]) + ":" + res, 60000, fn() {
+    if starts_with(res, "pod/") { return hm_pod_limits(json_parse(kubectl(["get", res, "-o", "json"]))) }
+    obj = json_parse(kubectl(["get", res, "-o", "json"]))
+    sel = obj["spec"]["selector"]
+    if type(sel) == "dict" && type(sel["matchLabels"]) == "dict" { sel = sel["matchLabels"] }
+    if type(sel) != "dict" || len(keys(sel)) == 0 { throw res + " has no pod selector" }
+    parts = []
+    for k in keys(sel) { push(parts, k + "=" + str(sel[k])) }
+    pods = json_parse(kubectl(["get", "pods", "-l", join(parts, ","), "-o", "json"]))
+    for p in hm_arr(pods["items"]) {
+      if type(p["status"]) == "dict" && p["status"]["phase"] == "Running" { return hm_pod_limits(p) }
+    }
+    throw "no running pod for " + res
+  })
+}
+
+fn hm_kube_sample(cfg, target, opts) {
+  if type(target["via"]) != "dict" || blank(target["via"]["resource"]) { throw "the target has no kube tunnel (via.resource)" }
+  kubectl = opts["kubectl"] ?? hm_kube_runner(cfg, target)
+  pod = hm_kube_pod(target, kubectl)
+  top = hm_parse_kubectl_top(kubectl(["top", "pod", pod["name"], "--no-headers"]))
+  raw = {"mounts": [], "notes": [], "via": "kubectl top pod/" + pod["name"], "pod": pod}
+  if top == null { throw "kubectl top returned nothing (is metrics-server installed?)" }
+  if top["cpu"] != null {
+    base = pod["cpu_limit"]
+    if base == null || base <= 0 {
+      base = 1
+      push(raw["notes"], "the pod has no CPU limit: CPU % is of one core")
+    }
+    raw["cpu_pct"] = top["cpu"] * 100 / base
+    raw["cpu_cores"] = top["cpu"]
+  }
+  raw["cpus"] = pod["cpu_limit"]
+  raw["mem_used"] = top["mem"]
+  raw["mem_total"] = pod["mem_limit"]
+  if pod["mem_limit"] == null { push(raw["notes"], "the pod has no memory limit") }
+  push(raw["notes"], "pod " + pod["name"] + " on node " + str(pod["node"]) + "; disks and network are not visible through metrics-server")
+  return raw
+}
+
+# ---- database-side IO (no extensions needed) ---------------------------------------------------------
+
+HM_PG_SIZE_SQL = "select pg_database_size(current_database()) as size_bytes"
+HM_PG_IO18_SQL = "select sum(read_bytes) as read_bytes, sum(write_bytes) as write_bytes, sum(reads) + sum(writes) as ops from pg_stat_io"
+HM_PG_IO16_SQL = "select sum(reads * op_bytes) as read_bytes, sum(writes * op_bytes) as write_bytes, sum(reads) + sum(writes) as ops from pg_stat_io"
+
+# A pg_stat_io result row -> {rb, wb, ops} (null when the view is missing).
+fn hm_pg_io_row(res) {
+  if res == null || type(res["rows"]) != "array" || len(res["rows"]) == 0 { return null }
+  r = res["rows"][0]
+  if hm_num(r["read_bytes"]) == null && hm_num(r["ops"]) == null { return null }
+  return {"rb": hm_num(r["read_bytes"]), "wb": hm_num(r["write_bytes"]), "ops": hm_num(r["ops"])}
+}
+
+fn hm_db_counters(cfg, name, target) {
+  ty = target["type"]
+  if ty == "postgres" {
+    res = mon_pg_queries(cfg, name, target, [HM_PG_SIZE_SQL, HM_PG_IO18_SQL, HM_PG_IO16_SQL])
+    out = {"size": null, "io": null, "via": null}
+    if len(res[0]["rows"]) > 0 { out["size"] = hm_num(res[0]["rows"][0]["size_bytes"]) }
+    io = hm_pg_io_row(res[1])
+    out["via"] = "pg_stat_io"
+    if io == null { io = hm_pg_io_row(res[2]) }
+    out["io"] = io
+    if io == null { out["via"] = "pg_database_size" }
+    return out
+  }
+  if ty == "sqlite" || ty == "duckdb" {
+    p = target["path"]
+    b = file_bytes(p)
+    wal = file_bytes(str(expand_home(p)) + "-wal")
+    if wal != null && b != null { b = b + wal }
+    return {"size": b, "io": null, "via": "file size"}
+  }
+  if ty == "kore" {
+    total = null
+    if type(target["tables"]) == "dict" {
+      for k in keys(target["tables"]) {
+        fb = file_bytes(target["tables"][k])
+        if fb != null { total = (total ?? 0) + fb }
+      }
+    }
+    return {"size": total, "io": null, "via": "file size"}
+  }
+  return null
+}
+
+fn hm_db_part(cur, prev) {
+  if cur == null { return null }
+  out = {"via": cur["via"], "size_bytes": cur["size"], "growth_bps": null, "read_bps": null, "write_bps": null, "iops": null}
+  if prev == null { return out }
+  secs = (cur["ts"] - prev["ts"]) / 1000
+  if cur["size"] != null && prev["size"] != null && secs > 0 { out["growth_bps"] = (cur["size"] - prev["size"]) / secs }
+  if cur["io"] != null && prev["io"] != null {
+    out["read_bps"] = hm_rate(cur["io"]["rb"], prev["io"]["rb"], secs)
+    out["write_bps"] = hm_rate(cur["io"]["wb"], prev["io"]["wb"], secs)
+    out["iops"] = hm_rate(cur["io"]["ops"], prev["io"]["ops"], secs)
+  }
+  return out
+}
+
+# ---- public entry ------------------------------------------------------------------------------------
+
+fn hm_source_key(source, target, name) {
+  if source == "local" { return "local" }
+  if source == "cloudwatch" {
+    cw = hm_cw_target(target)
+    if cw != null { return "cw:" + cw["value"] }
+  }
+  if source == "kube" { return "kube:" + str(target["via"]["kube"]) + ":" + str(target["via"]["resource"]) }
+  return "none:" + name
+}
+
+# One host sample for a target (see the top of the file for the sources). opts: {source (override),
+# db (false skips database-side IO), run (AWS CLI runner, for tests), kubectl (runner, for tests)}.
+fn hm_sample(cfg, name, target, opts=null) {
+  if opts == null { opts = {} }
+  started = time_ms()
+  source = opts["source"] ?? hm_source_for(cfg, target)
+  os = null
+  if source == "local" { os = hm_local_os() }
+  key = hm_source_key(source, target, name)
+  raw = null
+  err = null
+  try {
+    if source == "local" { raw = hm_local_raw(os) }
+    if source == "cloudwatch" { raw = hm_cw_sample(cfg, target, opts) }
+    if source == "kube" { raw = hm_kube_sample(cfg, target, opts) }
+  } catch e { err = first_line(str(e)) }
+  if raw == null { raw = {"notes": []} }
+  if raw["ts"] == null { raw["ts"] = time_ms() }
+  prev = HM_PREV[key]
+  s = hm_build(raw, prev)
+  if source == "macos" || os == "macos" { hm_mac_io(raw, prev, s) }
+  if err == null && source != "none" { HM_PREV[key] = raw }
+  s["target"] = name
+  s["type"] = target["type"]
+  s["source"] = source
+  s["source_label"] = HM_SOURCE_LABELS[source]
+  s["source_help"] = HM_SOURCE_HELP[source]
+  s["via"] = raw["via"]
+  s["os"] = os
+  s["error"] = err
+  s["ts"] = raw["ts"]
+  if raw["cw_latest"] != null { s["cw_latest"] = raw["cw_latest"] }
+  if raw["cpu_cores"] != null { s["cpu_cores"] = raw["cpu_cores"] }
+  if source == "none" {
+    msg = "no host access"
+    ty = target["type"]
+    if ty == "postgres" { msg = "no host access: only database-side IO (pg_stat_io) and size growth" } else { msg = "no host access: database-side numbers only" }
+    push(s["notes"], msg)
+  }
+  s["db"] = null
+  if opts["db"] != false {
+    try {
+      dc = hm_db_counters(cfg, name, target)
+      if dc != null {
+        dc["ts"] = time_ms()
+        s["db"] = hm_db_part(dc, HM_PREV["db:" + name])
+        HM_PREV["db:" + name] = dc
+      }
+    } catch e2 { push(s["notes"], "database IO: " + first_line(str(e2))) }
+  }
+  s["metrics"] = hm_metrics(s)
+  s["ms"] = time_ms() - started
+  return s
+}
+
+# Sources per target without sampling (for the UI badges and the home cards).
+fn hm_sources(cfg) {
+  out = []
+  ts = cfg["targets"] ?? {}
+  for n in keys(ts) {
+    src = hm_source_for(cfg, ts[n])
+    push(out, {"target": n, "type": ts[n]["type"], "source": src, "label": HM_SOURCE_LABELS[src], "help": HM_SOURCE_HELP[src]})
+  }
+  return out
+}
+
+# ---- `dbdoc top` -------------------------------------------------------------------------------------
+
+HM_DB_KEYS = {
+  "postgres": [["connections", "conns", "val", ""], ["active", "active", "val", ""], ["xact_commit", "commits/s", "rate", ""], ["tup_returned", "rows read/s", "rate", ""], ["tup_written", "rows written/s", "rate", ""], ["size_bytes", "size", "val", "B"]],
+  "mysql": [["threads_connected", "threads", "val", ""], ["threads_running", "running", "val", ""], ["questions", "queries/s", "rate", ""], ["slow_queries", "slow", "val", ""], ["bytes_received", "in", "rate", "B/s"], ["bytes_sent", "out", "rate", "B/s"]],
+  "redis": [["connected_clients", "clients", "val", ""], ["instantaneous_ops_per_sec", "ops/s", "val", ""], ["used_memory", "memory", "val", "B"], ["keys", "keys", "val", ""]],
+  "mongodb": [["connections", "conns", "val", ""], ["op_query", "queries/s", "rate", ""], ["op_insert", "inserts/s", "rate", ""], ["op_update", "updates/s", "rate", ""], ["resident_bytes", "resident", "val", "B"]],
+  "sqlite": [["size_bytes", "file size", "val", "B"]],
+  "duckdb": [["size_bytes", "file size", "val", "B"]],
+  "kore": [["size_bytes", "files", "val", "B"]]
+}
+
+# Key database values for `top`: [{label, value, unit}] with counters turned into rates.
+fn hm_db_summary(ty, cur, prev) {
+  out = []
+  if cur == null { return out }
+  vals = cur["values"] ?? {}
+  defs = HM_DB_KEYS[ty]
+  if defs == null {
+    defs = []
+    for k in keys(vals) { if type(vals[k]) == "number" && len(defs) < 6 { push(defs, [k, k, "val", ""]) } }
+  }
+  for d in defs {
+    v = hm_num(vals[d[0]])
+    if d[2] == "rate" {
+      v = null
+      if prev != null && prev["values"] != null { v = hm_rate(hm_num(vals[d[0]]), hm_num(prev["values"][d[0]]), (cur["ts"] - prev["ts"]) / 1000) }
+    }
+    push(out, {"label": d[1], "value": v, "unit": d[3]})
+  }
+  return out
+}
+
+fn hm_fmt_bytes(b) {
+  if b == null { return "-" }
+  u = ["B", "K", "M", "G", "T", "P"]
+  i = 0
+  x = b
+  neg = x < 0
+  if neg { x = -x }
+  while x >= 1024 && i < len(u) - 1 {
+    x = x / 1024
+    i = i + 1
+  }
+  s = str(round(x))
+  if x < 10 && i > 0 { s = format("{:.1}", x) }
+  if neg { s = "-" + s }
+  return s + u[i]
+}
+
+fn hm_fmt(v, unit) {
+  if v == null { return "-" }
+  if unit == "B" { return hm_fmt_bytes(v) }
+  if unit == "B/s" { return hm_fmt_bytes(v) + "/s" }
+  if unit == "%" { return format("{:.1}", v) + "%" }
+  if v != floor(v) {
+    if abs(v) >= 100 { return str(round(v)) }
+    return format("{:.1}", v)
+  }
+  return str(v)
+}
+
+fn hm_color(on, code, text) {
+  if !on { return text }
+  return chr(27) + "[" + code + "m" + text + chr(27) + "[0m"
+}
+
+# "[|||||     ]  42.0%" coloured green < 60, yellow < 85, red above.
+fn hm_bar(pct, width, color) {
+  if width < 4 { width = 4 }
+  if pct == null { return "[" + repeat(" ", width) + "]     -" }
+  p = pct
+  if p < 0 { p = 0 }
+  if p > 100 { p = 100 }
+  n = int(round(p * width / 100))
+  code = "32"
+  if p >= 60 { code = "33" }
+  if p >= 85 { code = "31" }
+  return "[" + hm_color(color, code, repeat("|", n)) + repeat(" ", width - n) + "] " + pad_left(format("{:.1}", pct), 5) + "%"
+}
+
+# The `top` screen as a list of lines (pure: tests render it from canned samples).
+fn hm_render_top(host, db, opts) {
+  color = opts["color"] ?? false
+  width = opts["width"] ?? 80
+  if width < 50 { width = 50 }
+  bw = width - 36
+  if bw > 50 { bw = 50 }
+  lines = []
+  title = "dbdoc top  " + str(host["target"]) + " (" + str(host["type"]) + ")"
+  src = "host: " + str(host["source_label"])
+  if host["via"] != null { src = src + " via " + host["via"] }
+  push(lines, hm_color(color, "1", title) + "   " + hm_color(color, "2", src))
+  if host["error"] != null { push(lines, hm_color(color, "31", "host metrics: " + host["error"])) }
+  if host["source"] != "none" {
+    cpu = "CPU  " + hm_bar(host["cpu_pct"], bw, color)
+    if host["cpus"] != null { cpu = cpu + "  " + str(host["cpus"]) + " cpu" }
+    if type(host["load"]) == "array" { cpu = cpu + "  load " + hm_fmt(host["load"][0], "") + " " + hm_fmt(host["load"][1], "") + " " + hm_fmt(host["load"][2], "") }
+    if host["run_queue"] != null { cpu = cpu + "  queue " + hm_fmt(host["run_queue"], "") }
+    push(lines, cpu)
+    push(lines, "Mem  " + hm_bar(host["mem_pct"], bw, color) + "  " + hm_fmt_bytes(host["mem_used"]) + " / " + hm_fmt_bytes(host["mem_total"]))
+    sw = host["swap"]
+    if type(sw) == "dict" && sw["total"] != null && sw["total"] > 0 { push(lines, "Swap " + hm_bar(hm_pct(sw["used"], sw["total"]), bw, color) + "  " + hm_fmt_bytes(sw["used"]) + " / " + hm_fmt_bytes(sw["total"])) }
+    for d in host["disk"] {
+      m = str(d["mount"])
+      if len(m) > 12 { m = "…" + slice(m, len(m) - 11, len(m)) }
+      row = "Disk " + hm_bar(d["pct"], bw, color) + "  " + pad_right(m, 12) + " " + hm_fmt_bytes(d["used"]) + " / " + hm_fmt_bytes(d["total"])
+      if d["io_bps"] != null { row = row + "  io " + hm_fmt(d["io_bps"], "B/s") }
+      push(lines, row)
+    }
+    io = host["io"]
+    push(lines, "IO   read " + pad_right(hm_fmt(io["read_bps"], "B/s"), 10) + " write " + pad_right(hm_fmt(io["write_bps"], "B/s"), 10) + " iops " + pad_right(hm_fmt(io["iops"], ""), 8) + " queue " + hm_fmt(io["queue"], ""))
+    push(lines, "Net  recv " + pad_right(hm_fmt(host["net"]["rx_bps"], "B/s"), 10) + " sent " + hm_fmt(host["net"]["tx_bps"], "B/s"))
+    if type(host["top"]) == "array" && len(host["top"]) > 0 {
+      ps = []
+      for p in host["top"] { push(ps, str(p["name"]) + " " + hm_fmt(p["cpu_pct"], "%")) }
+      push(lines, "Top  " + join(ps, ", "))
+    }
+  }
+  if type(host["db"]) == "dict" && (db == null || (host["db"]["growth_bps"] ?? 0) != 0 || host["db"]["read_bps"] != null) {
+    d = host["db"]
+    row = "DB   size " + hm_fmt(d["size_bytes"], "B")
+    if d["growth_bps"] != null { row = row + " (" + hm_fmt(d["growth_bps"], "B/s") + ")" }
+    if d["read_bps"] != null || d["write_bps"] != null { row = row + "  read " + hm_fmt(d["read_bps"], "B/s") + "  write " + hm_fmt(d["write_bps"], "B/s") }
+    row = row + "  [" + str(d["via"]) + "]"
+    push(lines, row)
+  }
+  if db != null {
+    if db["error"] != null {
+      push(lines, hm_color(color, "31", "database: " + db["error"]))
+    } else {
+      parts = []
+      for v in db["summary"] { push(parts, v["label"] + " " + hm_fmt(v["value"], v["unit"])) }
+      push(lines, hm_color(color, "1", "DB   ") + join(parts, "  ") + "  (" + str(db["ms"]) + " ms)")
+    }
+  }
+  for n in host["notes"] { push(lines, hm_color(color, "2", "note: " + n)) }
+  return lines
+}
+
+fn hm_is_top(argv) {
+  i = 0
+  while i < len(argv) {
+    a = argv[i]
+    if a == "--config" {
+      i = i + 2
+      continue
+    }
+    if starts_with(a, "--") { return false }
+    return a == "top"
+  }
+  return false
+}
+
+fn hm_top_args(argv) {
+  o = {"config": null, "interval": 5, "once": false, "json": false, "target": null, "db": true}
+  i = 0
+  seen_cmd = false
+  while i < len(argv) {
+    a = argv[i]
+    if a == "--config" || a == "--interval" {
+      if i + 1 >= len(argv) { throw a + " needs a value" }
+      if a == "--config" { o["config"] = argv[i + 1] } else { o["interval"] = hm_num(argv[i + 1]) }
+      if o["interval"] == null || o["interval"] < 1 { throw "--interval needs a number of seconds (1 or more)" }
+      i = i + 2
+      continue
+    }
+    if a == "--once" { o["once"] = true } else {
+      if a == "--json" { o["json"] = true } else {
+        if a == "--no-db" { o["db"] = false } else {
+          if starts_with(a, "--") { throw "unknown option " + a + " for top (use --interval N, --once, --json, --no-db)" }
+          if !seen_cmd { seen_cmd = true } else {
+            if o["target"] != null { throw "top takes one target" }
+            o["target"] = a
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  if o["target"] == null { throw "usage: dbdoc top <target> [--interval SECONDS] [--once --json] [--no-db]" }
+  return o
+}
+
+fn hm_enable_vt() {
+  if env_get("OS") != "Windows_NT" { return true }
+  try {
+    k = ffi_open("kernel32.dll")
+    h = ffi_call(k, "GetStdHandle", "i>p", -11)
+    mp = ffi_alloc(8)
+    ok = ffi_call(k, "GetConsoleMode", "pp>i", h, mp)
+    if ok == 0 {
+      ffi_free(mp)
+      return false
+    }
+    mode = ffi_peek(mp, 0, "i32")
+    ffi_free(mp)
+    if floor(mode / 4) % 2 == 1 { return true }
+    return ffi_call(k, "SetConsoleMode", "pi>i", h, mode + 4) != 0
+  } catch e { return false }
+}
+
+fn hm_top_frame(cfg, name, target, o, prev_db) {
+  host = hm_sample(cfg, name, target, {"db": o["db"]})
+  db = null
+  cur = null
+  if o["db"] {
+    try {
+      cur = db_metrics(cfg, name, target)
+      db = {"summary": hm_db_summary(target["type"], cur, prev_db), "values": cur["values"], "note": cur["note"], "ms": cur["ms"], "error": null}
+    } catch e { db = {"summary": [], "values": null, "error": first_line(str(e)), "ms": null} }
+  }
+  return {"host": host, "db": db, "raw_db": cur}
+}
+
+fn hm_top_reader(ch) {
+  while true {
+    line = null
+    try { line = readline() } catch e { return null }
+    if line == null { return null }
+    chan_send(ch, trim(str(line)))
+  }
+}
+
+fn hm_cmd_top(argv) {
+  o = hm_top_args(argv)
+  loaded = load_config(o["config"])
+  cfg = loaded["config"]
+  target = get_target(cfg, o["target"])
+  name = o["target"]
+  started = time_ms()
+  if o["once"] {
+    f = hm_top_frame(cfg, name, target, o, null)
+    if o["json"] {
+      println(json_stringify({"host": f["host"], "db": f["db"]}))
+    } else {
+      for l in hm_render_top(f["host"], f["db"], {"color": false, "width": hm_num(env_get("COLUMNS")) ?? 100}) { println(l) }
+    }
+    log_event({"source": "cli", "action": "top", "target": name, "type": target["type"], "ok": true, "ms": time_ms() - started, "text": "--once"})
+    return 0
+  }
+  if o["json"] { throw "--json needs --once" }
+  color = blank(env_get("NO_COLOR")) && hm_enable_vt()
+  esc = chr(27)
+  ch = chan_new()
+  async_spawn(hm_top_reader, ch)
+  prev_db = null
+  frames = 0
+  quit = false
+  while !quit {
+    f = hm_top_frame(cfg, name, target, o, prev_db)
+    if f["raw_db"] != null { prev_db = f["raw_db"] }
+    width = hm_num(env_get("COLUMNS")) ?? 100
+    lines = hm_render_top(f["host"], f["db"], {"color": color, "width": width})
+    push(lines, "")
+    push(lines, hm_color(color, "2", "every " + str(o["interval"]) + " s; host sample " + str(f["host"]["ms"]) + " ms. q + Enter (or Ctrl+C) quits."))
+    out = ""
+    if color {
+      if frames == 0 { out = esc + "[2J" }
+      out = out + esc + "[H"
+      for l in lines { out = out + l + esc + "[K\n" }
+      out = out + esc + "[J"
+    } else {
+      out = join(lines, "\n") + "\n"
+      if frames > 0 { out = "\n" + out }
+    }
+    stdout_write(out)
+    frames = frames + 1
+    waited = 0
+    while waited < o["interval"] * 1000 && !quit {
+      got = chan_poll(ch)
+      if got[0] {
+        if lower(str(got[1])) == "q" || lower(str(got[1])) == "quit" { quit = true }
+      } else {
+        sleep_ms(200)
+        waited = waited + 200
+      }
+    }
+  }
+  log_event({"source": "cli", "action": "top", "target": name, "type": target["type"], "ok": true, "ms": time_ms() - started, "text": str(frames) + " frames"})
+  exit(0)
+  return 0
+}

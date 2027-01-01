@@ -1,0 +1,146 @@
+# A canned BigQuery REST API: jobs.query (POST /bigquery/v2/projects/<p>/queries) including dryRun,
+# jobs.getQueryResults (GET .../queries/<jobId>) with jobComplete false first and pageToken paging,
+# jobs.cancel, jobs.get with a query plan, and errors in Google's {"error": {...}} shape. Rows use
+# the f/v format with strings, RECORD and REPEATED values, as the real API sends them.
+
+MK_BQ = {"n": 0, "jobs": {}, "cancels": [], "bodies": [], "last_headers": null}
+
+MK_BQ_GB = 1073741824
+
+fn mk_bq_orders_schema() {
+  return {"fields": [{"name": "order_id", "type": "INTEGER", "mode": "REQUIRED"}, {"name": "amount", "type": "NUMERIC", "mode": "NULLABLE"},
+    {"name": "region", "type": "STRING", "mode": "NULLABLE"}, {"name": "shipped", "type": "BOOLEAN", "mode": "NULLABLE"},
+    {"name": "created_at", "type": "TIMESTAMP", "mode": "NULLABLE"}, {"name": "tags", "type": "STRING", "mode": "REPEATED"},
+    {"name": "address", "type": "RECORD", "mode": "NULLABLE", "fields": [{"name": "city", "type": "STRING"}, {"name": "zip", "type": "INTEGER"}]}]}
+}
+
+fn mk_bq_orders(n) {
+  rows = []
+  for i in range(n) {
+    id = i + 1
+    push(rows, {"f": [{"v": str(id)}, {"v": str(id * 4) + ".25"}, {"v": "region-" + str(id % 3)}, {"v": id % 2 == 0 ? "true" : "false"},
+      {"v": "1709287200123456"}, {"v": [{"v": "a"}, {"v": "b" + str(id)}]}, {"v": {"f": [{"v": "Springfield"}, {"v": str(10000 + id)}]}}]})
+  }
+  return rows
+}
+
+fn mk_bq_str_schema(names) {
+  f = []
+  for n in names { push(f, {"name": n, "type": "STRING", "mode": "NULLABLE"}) }
+  return {"fields": f}
+}
+
+fn mk_bq_str_rows(rows) {
+  out = []
+  for r in rows {
+    cells = []
+    for v in r { push(cells, {"v": v}) }
+    push(out, {"f": cells})
+  }
+  return out
+}
+
+# -> {schema, rows, bytes, error, slow, async}
+fn mk_bq_answer(sql) {
+  s = lower(sql)
+  if mk_has(s, "selec ") || mk_has(s, "syntax_error") { return {"error": {"code": 400, "message": "Syntax error: Unexpected identifier \"selec\" at [1:1]", "status": "INVALID_ARGUMENT"}} }
+  if mk_has(s, "no_such_table") { return {"error": {"code": 404, "message": "Not found: Table example-analytics:sales.no_such_table was not found in location US", "status": "NOT_FOUND"}} }
+  if mk_has(s, "slow_table") { return {"slow": true, "bytes": 2048, "schema": mk_bq_str_schema(["x"]), "rows": []} }
+  if mk_has(s, "huge_table") { return {"bytes": 50 * MK_BQ_GB, "schema": mk_bq_str_schema(["x"]), "rows": []} }
+  if mk_has(s, "information_schema.columns") {
+    return {"bytes": 0, "schema": mk_bq_str_schema(["name", "type", "nullable"]), "rows": mk_bq_str_rows([["order_id", "INT64", "NO"], ["amount", "NUMERIC", "YES"], ["tags", "ARRAY<STRING>", "NO"], ["address", "STRUCT<city STRING, zip INT64>", "YES"]])}
+  }
+  if mk_has(s, "information_schema.tables") {
+    return {"bytes": 0, "schema": mk_bq_str_schema(["schema", "name", "kind"]), "rows": mk_bq_str_rows([["sales", "customers", "base table"], ["sales", "orders", "base table"], ["sales", "revenue_v", "view"]])}
+  }
+  if mk_has(s, "session_user") {
+    return {"bytes": 0, "schema": {"fields": [{"name": "login", "type": "STRING"}, {"name": "now", "type": "TIMESTAMP"}]}, "rows": mk_bq_str_rows([["analyst@example.test", "1709287200000000"]])}
+  }
+  if mk_has(s, "orders") {
+    return {"bytes": 1610612736, "schema": mk_bq_orders_schema(), "rows": mk_bq_orders(25), "async": 1}
+  }
+  return {"bytes": 0, "schema": {"fields": [{"name": "f0_", "type": "INTEGER"}]}, "rows": mk_bq_str_rows([["1"]])}
+}
+
+fn mk_bq_err(e) {
+  return mk_json(e["code"], {"error": {"code": e["code"], "message": e["message"], "status": e["status"], "errors": [{"message": e["message"], "domain": "global", "reason": "invalidQuery"}]}})
+}
+
+fn mk_bq_page(id, job, a, start, page) {
+  out = {"kind": "bigquery#getQueryResultsResponse", "jobReference": job, "schema": a["schema"], "totalRows": str(len(a["rows"])), "jobComplete": true,
+    "totalBytesProcessed": str(a["bytes"]), "cacheHit": false}
+  end = start + page
+  if end > len(a["rows"]) { end = len(a["rows"]) }
+  out["rows"] = slice(a["rows"], start, end)
+  if end < len(a["rows"]) { out["pageToken"] = "tok-" + str(end) }
+  return out
+}
+
+fn mk_bq_handle(req) {
+  p = req["path"]
+  m = req["method"]
+  if !starts_with(p, "/bigquery/v2/projects/") { return mk_text(404, "not found") }
+  MK_BQ["last_headers"] = req["headers"]
+  tok = mk_bearer(req)
+  if tok == "" || tok == "bad-token" {
+    return mk_json(401, {"error": {"code": 401, "message": "Request had invalid authentication credentials. Expected OAuth 2 access token.", "status": "UNAUTHENTICATED"}})
+  }
+  parts = split(mk_tail(p, "/bigquery/v2/projects/"), "/")
+  project = parts[0]
+  if m == "POST" && len(parts) == 2 && parts[1] == "queries" {
+    b = mk_body_json(req)
+    push(MK_BQ["bodies"], b)
+    a = mk_bq_answer(str(b["query"]))
+    if a["error"] != null { return mk_bq_err(a["error"]) }
+    if b["dryRun"] == true {
+      return mk_json(200, {"kind": "bigquery#queryResponse", "jobReference": {"projectId": project, "location": "US"}, "totalBytesProcessed": str(a["bytes"]), "jobComplete": true, "cacheHit": false, "schema": a["schema"]})
+    }
+    cap = b["maximumBytesBilled"]
+    if cap != null && a["bytes"] > int(cap) {
+      return mk_json(400, {"error": {"code": 400, "message": "Query exceeded limit for bytes billed: " + str(cap) + ". " + str(a["bytes"]) + " or higher required.", "status": "INVALID_ARGUMENT"}})
+    }
+    MK_BQ["n"] = MK_BQ["n"] + 1
+    id = "job_mock" + str(1000 + MK_BQ["n"])
+    job = {"projectId": project, "jobId": id, "location": "US"}
+    MK_BQ["jobs"][id] = a
+    if a["slow"] == true || (a["async"] != null && a["async"] > 0) {
+      if a["async"] != null { a["async"] = a["async"] - 1 }
+      return mk_json(200, {"kind": "bigquery#queryResponse", "jobReference": job, "jobComplete": false})
+    }
+    page = b["maxResults"]
+    if page == null { page = 10000 }
+    if page > 10 { page = 10 }
+    r = mk_bq_page(id, job, a, 0, page)
+    r["kind"] = "bigquery#queryResponse"
+    return mk_json(200, r)
+  }
+  if len(parts) >= 3 && parts[1] == "queries" && m == "GET" {
+    id = parts[2]
+    a = MK_BQ["jobs"][id]
+    if a == null { return mk_json(404, {"error": {"code": 404, "message": "Not found: Job " + project + ":US." + id, "status": "NOT_FOUND"}}) }
+    job = {"projectId": project, "jobId": id, "location": "US"}
+    if a["cancelled"] == true { return mk_json(200, {"jobReference": job, "jobComplete": true, "errors": [{"message": "Job execution was cancelled: User requested cancellation", "reason": "stopped"}], "status": {"errorResult": {"message": "Job execution was cancelled: User requested cancellation", "reason": "stopped"}}}) }
+    if a["slow"] == true { return mk_json(200, {"kind": "bigquery#getQueryResultsResponse", "jobReference": job, "jobComplete": false}) }
+    start = 0
+    t = req["query"]["pageToken"]
+    if t != null { start = int(slice(t, 4, len(t))) }
+    page = 10
+    mr = req["query"]["maxResults"]
+    if mr != null && int(mr) < page { page = int(mr) }
+    return mk_json(200, mk_bq_page(id, job, a, start, page))
+  }
+  if len(parts) >= 4 && parts[1] == "jobs" && parts[3] == "cancel" && m == "POST" {
+    id = parts[2]
+    push(MK_BQ["cancels"], id)
+    if MK_BQ["jobs"][id] != null { MK_BQ["jobs"][id]["cancelled"] = true }
+    return mk_json(200, {"kind": "bigquery#jobCancelResponse", "job": {"jobReference": {"projectId": project, "jobId": id, "location": "US"}, "status": {"state": "RUNNING"}}})
+  }
+  if len(parts) == 3 && parts[1] == "jobs" && m == "GET" {
+    id = parts[2]
+    return mk_json(200, {"kind": "bigquery#job", "jobReference": {"projectId": project, "jobId": id, "location": "US"}, "status": {"state": "DONE"},
+      "statistics": {"totalBytesProcessed": "1610612736", "query": {"totalBytesBilled": "1610612736", "queryPlan": [
+        {"name": "S00: Input", "id": "0", "status": "COMPLETE", "recordsRead": "25", "recordsWritten": "25", "computeMsAvg": "12", "steps": [{"kind": "READ", "substeps": ["$1:order_id, $2:amount", "FROM example-analytics.sales.orders"]}, {"kind": "WRITE", "substeps": ["$1, $2", "TO __stage00_output"]}]},
+        {"name": "S01: Output", "id": "1", "status": "COMPLETE", "recordsRead": "25", "recordsWritten": "25", "computeMsAvg": "3", "steps": [{"kind": "READ", "substeps": ["FROM __stage00_output"]}]}]}}})
+  }
+  return mk_json(404, {"error": {"code": 404, "message": "mock: no route for " + m + " " + p, "status": "NOT_FOUND"}})
+}

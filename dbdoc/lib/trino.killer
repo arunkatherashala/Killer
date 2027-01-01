@@ -1,0 +1,365 @@
+# Trino (and Presto) over the REST client protocol: POST /v1/statement with the SQL as the body,
+# then follow `nextUri` until it disappears. Columns arrive with the first page that has them; data
+# arrives in pages. A DELETE on the current nextUri cancels the query (used on timeout and once
+# max_rows rows are in, so the cluster stops working for rows nobody will see).
+#
+# Target keys: host, port (8080; 8443 with tls.mode require), user, catalog, schema, flavor
+# ("trino" or "presto": the X-Trino-* or X-Presto-* headers), auth (none / env / secret; password
+# sent as HTTP basic auth, or auth.scheme "jwt" to send the token as a bearer token). via tunnels work
+# like other network targets.
+
+TR_SOURCE = "dbdoc"
+
+fn tr_prefix(target) {
+  if target["flavor"] == "presto" { return "X-Presto-" }
+  return "X-Trino-"
+}
+
+fn tr_scheme(target, ep) {
+  mode = tls_mode(target)
+  if mode == "require" { return "https" }
+  if mode == "disable" { return "http" }
+  port = ep["port"]
+  if ep["tunnel"] { port = target["via"]["remote_port"] }
+  if port == 443 || port == 8443 { return "https" }
+  return "http"
+}
+
+fn tr_port(target) {
+  if target["port"] != null { return target["port"] }
+  if tls_mode(target) == "require" { return 8443 }
+  return 8080
+}
+
+# {base, headers, opts}: the server URL, the request headers and extra http_request options.
+fn tr_request(cfg, name, target) {
+  t = {}
+  for k in keys(target) { t[k] = target[k] }
+  if t["port"] == null { t["port"] = tr_port(target) }
+  ep = ensure_reachable(cfg, name, t)
+  scheme = tr_scheme(target, ep)
+  creds = wh_creds(cfg, target)
+  pre = tr_prefix(target)
+  user = creds["user"]
+  if blank(user) { user = "dbdoc" }
+  h = {"Content-Type": "text/plain; charset=utf-8", "Accept": "application/json"}
+  h[pre + "User"] = user
+  h[pre + "Source"] = TR_SOURCE
+  h[pre + "Client-Info"] = "dbdoc " + DBDOC_VERSION
+  if !blank(target["catalog"]) { h[pre + "Catalog"] = target["catalog"] }
+  if !blank(target["schema"]) { h[pre + "Schema"] = target["schema"] }
+  a = target["auth"]
+  if creds["token"] != null {
+    if type(a) == "dict" && a["scheme"] == "jwt" {
+      h["Authorization"] = "Bearer " + creds["token"]
+    } else {
+      h["Authorization"] = "Basic " + b64_encode(user + ":" + creds["token"])
+    }
+  }
+  host = ep["host"]
+  port = ep["port"]
+  extra = {}
+  if ep["tunnel"] && scheme == "https" {
+    real = target["host"]
+    tt = target["tls"]
+    if type(tt) == "dict" && !blank(tt["server_name"]) { real = tt["server_name"] }
+    if !blank(real) {
+      rport = target["via"]["remote_port"]
+      extra["connect_to"] = real + ":" + str(rport) + ":127.0.0.1:" + str(port)
+      host = real
+      port = rport
+    }
+  }
+  base = scheme + "://" + host + ":" + str(port)
+  if scheme == "http" && creds["token"] != null && tls_mode(target) != "disable" && !ep["tunnel"] && !wh_is_local(base) {
+    throw "refusing to send the password over plain HTTP; use tls.mode require (HTTPS, port 8443), or tls.mode disable if that is really what you want"
+  }
+  return {"base": base, "headers": h, "extra": extra, "tunnel": ep["tunnel"]}
+}
+
+fn tr_call(target, req, method, url, body, timeout_s, retries) {
+  t = target
+  if req["tunnel"] || len(keys(req["extra"])) > 0 {
+    # Through a tunnel the address is always this machine, so plain HTTP is fine there.
+    t = {}
+    for k in keys(target) { t[k] = target[k] }
+    if !starts_with(url, "https://") { t["tls"] = {"mode": "disable"} }
+  }
+  if len(keys(req["extra"])) == 0 { return wh_http(t, method, url, req["headers"], body, timeout_s, retries) }
+  o = wh_opts(t, url, false)
+  for k in keys(req["extra"]) { o[k] = req["extra"][k] }
+  o["method"] = method
+  o["url"] = url
+  o["headers"] = req["headers"]
+  if body != null { o["body"] = body }
+  o["timeout"] = timeout_s
+  o["retries"] = retries
+  resp = http_request(o)
+  j = null
+  try { j = json_parse(str(resp["body"])) } catch e { j = null }
+  return {"status": int(resp["status"]), "headers": resp["headers"], "body": str(resp["body"]), "json": j}
+}
+
+fn tr_error(j, status, body) {
+  if type(j) == "dict" && type(j["error"]) == "dict" {
+    e = j["error"]
+    msg = str(e["message"])
+    if !blank(e["errorName"]) { msg = str(e["errorName"]) + ": " + msg }
+    return "Trino: " + wh_short(msg)
+  }
+  if status == 401 { return "Trino refused the login (401); check the user and password / token" }
+  if status == 403 { return "Trino refused access (403): " + wh_short(body) }
+  return f"Trino answered {status}: " + wh_short(body)
+}
+
+# Trino type name -> how values are cast. Trino already sends numbers and booleans as JSON values;
+# decimals come as text.
+fn tr_cast_kind(tname) {
+  t = lower(str(tname))
+  if starts_with(t, "decimal") { return "decimal" }
+  if t in ["bigint", "integer", "smallint", "tinyint"] { return "int" }
+  if t in ["double", "real"] { return "float" }
+  if t == "boolean" { return "bool" }
+  if t == "json" { return "json" }
+  return null
+}
+
+# Cancels a running query (DELETE on its current nextUri). Errors are ignored: it may be done already.
+fn tr_cancel(target, req, next_uri) {
+  if blank(next_uri) { return null }
+  try { tr_call(target, req, "DELETE", next_uri, null, 10, 0) } catch e { }
+  return null
+}
+
+# Runs one statement and pages through it. -> {columns, rows, total, note, types, query_id, state}.
+fn tr_execute(cfg, name, target, sql, max_rows, timeout_s) {
+  req = tr_request(cfg, name, target)
+  pre = tr_prefix(target)
+  req["headers"][pre + "Session"] = "query_max_run_time=" + str(int(timeout_s) + 5) + "s"
+  deadline = time_ms() + timeout_s * 1000
+  s = trim(str(sql))
+  while ends_with(s, ";") { s = trim(slice(s, 0, len(s) - 1)) }
+  r = tr_call(target, req, "POST", req["base"] + "/v1/statement", s, wh_call_timeout(deadline, 60), 0)
+  if r["status"] == 503 {
+    sleep_ms(500)
+    r = tr_call(target, req, "POST", req["base"] + "/v1/statement", s, wh_call_timeout(deadline, 60), 0)
+  }
+  if r["status"] >= 400 || type(r["json"]) != "dict" { throw tr_error(r["json"], r["status"], r["body"]) }
+  j = r["json"]
+  qid = j["id"]
+  cols = null
+  data = []
+  stopped = false
+  wait = 50
+  last = j
+  while true {
+    if type(j["error"]) == "dict" { throw tr_error(j, 200, "") }
+    if cols == null && type(j["columns"]) == "array" { cols = j["columns"] }
+    got = 0
+    if type(j["data"]) == "array" {
+      for row in j["data"] { push(data, row) }
+      got = len(j["data"])
+    }
+    last = j
+    nu = j["nextUri"]
+    if blank(nu) { break }
+    if len(data) > max_rows {
+      tr_cancel(target, req, nu)
+      stopped = true
+      break
+    }
+    if time_ms() > deadline {
+      tr_cancel(target, req, nu)
+      throw f"Trino query {qid} did not finish within {timeout_s}s and was cancelled"
+    }
+    if got == 0 {
+      sleep_ms(wait)
+      if wait < 1000 { wait = wait * 2 }
+    } else {
+      wait = 50
+    }
+    r = tr_call(target, req, "GET", nu, null, wh_call_timeout(deadline, 60), 2)
+    if r["status"] == 502 || r["status"] == 503 || r["status"] == 504 || r["status"] == 429 {
+      sleep_ms(500)
+      j = {"nextUri": nu, "id": qid}
+      continue
+    }
+    if r["status"] >= 400 || type(r["json"]) != "dict" { throw tr_error(r["json"], r["status"], r["body"]) }
+    j = r["json"]
+  }
+  if cols == null { cols = [] }
+  names = []
+  types = []
+  casts = []
+  for c in cols {
+    push(names, c["name"])
+    push(types, c["type"])
+    push(casts, tr_cast_kind(c["type"]))
+  }
+  out = wh_rows_result(names, types, casts, data, max_rows)
+  out["query_id"] = qid
+  st = last["stats"]
+  parts = []
+  if stopped { push(parts, f"stopped after {max_rows} rows (query cancelled on the cluster)") }
+  if type(st) == "dict" {
+    if st["processedRows"] != null { push(parts, str(st["processedRows"]) + " rows / " + wh_fmt_bytes(st["processedBytes"]) + " read") }
+    if st["elapsedTimeMillis"] != null { push(parts, str(st["elapsedTimeMillis"]) + " ms on the cluster") }
+  }
+  if qid != null { push(parts, "query " + str(qid)) }
+  if len(parts) > 0 { out["note"] = join(parts, ", ") }
+  return out
+}
+
+fn tr_run(cfg, name, target, text, max_rows, timeout_s) {
+  return tr_execute(cfg, name, target, text, max_rows, timeout_s)
+}
+
+fn tr_label(target) {
+  if target["flavor"] == "presto" { return "Presto" }
+  return "Trino"
+}
+
+fn tr_ping(cfg, name, target) {
+  r = tr_execute(cfg, name, target, "select current_user as login, version() as version", 1, 60)
+  row = {}
+  if len(r["rows"]) > 0 { row = r["rows"][0] }
+  ctx = ""
+  if !blank(target["catalog"]) { ctx = " on " + target["catalog"] + (blank(target["schema"]) ? "" : "." + target["schema"]) }
+  scheme = tr_scheme(target, target_endpoint(target))
+  return f"login OK as {row['login']}{ctx} ({tr_label(target)} {row['version']}, {scheme})"
+}
+
+# With a catalog: its information_schema. Without: every catalog through system.jdbc.tables, and
+# the schema column reads catalog.schema.
+fn tr_tables_sql(target) {
+  cat = target["catalog"]
+  if !blank(cat) {
+    return "select table_schema as \"schema\", table_name as name, lower(table_type) as kind from " + wh_quote(target, cat) + ".information_schema.tables where table_schema <> 'information_schema' order by 1, 2"
+  }
+  return "select table_cat || '.' || table_schem as \"schema\", table_name as name, lower(table_type) as kind from system.jdbc.tables where table_cat <> 'system' and table_schem <> 'information_schema' order by 1, 2"
+}
+
+fn tr_tables(cfg, name, target) {
+  return wh_with_queries(target, wh_meta(cfg, name, target, tr_tables_sql(target)))
+}
+
+# schema is "schema" (with the target's catalog) or "catalog.schema".
+fn tr_split(target, schema) {
+  s = str(schema)
+  i = index_of(s, ".")
+  if blank(target["catalog"]) && i > 0 { return [slice(s, 0, i), slice(s, i + 1, len(s))] }
+  return [target["catalog"], s]
+}
+
+fn tr_columns_sql(target, schema, table) {
+  cs = tr_split(target, schema)
+  return "select column_name as name, data_type as type, is_nullable as nullable from " + wh_quote(target, cs[0]) + ".information_schema.columns where table_schema = " + sql_literal(cs[1]) + " and table_name = " + sql_literal(table) + " order by ordinal_position"
+}
+
+fn tr_columns(cfg, name, target, schema, table) {
+  if blank(target["catalog"]) && index_of(str(schema), ".") < 0 { throw "set \"catalog\" on the target (or pass the schema as catalog.schema)" }
+  return wh_meta(cfg, name, target, tr_columns_sql(target, schema, table), 5000)
+}
+
+# ---- explain -------------------------------------------------------------------------------------
+
+fn tr_est_num(v) {
+  if v == null { return null }
+  if type(v) == "number" { return v }
+  s = lower(str(v))
+  if s == "nan" || s == "" { return null }
+  try { return float(s) } catch e { return null }
+}
+
+# EXPLAIN (FORMAT JSON) node -> the PostgreSQL-shaped node the visual plan draws
+# ({"Node Type", "Relation Name", "Plan Rows", "Total Cost", "Plans"}). Cost: the summed CPU cost
+# estimates of the node and everything under it.
+fn tr_plan_node(n) {
+  out = {"Node Type": str(n["name"])}
+  d = n["descriptor"]
+  if type(d) == "dict" {
+    if !blank(d["table"]) { out["Relation Name"] = str(d["table"]) }
+    parts = []
+    for k in keys(d) {
+      if k != "table" && !blank(d[k]) { push(parts, k + " = " + str(d[k])) }
+    }
+    if len(parts) > 0 { out["Details"] = join(parts, ", ") }
+  }
+  det = n["details"]
+  if type(det) == "array" && len(det) > 0 {
+    txt = []
+    for x in det { push(txt, trim(str(x))) }
+    out["Filter"] = join(txt, "; ")
+  }
+  own = 0
+  est = n["estimates"]
+  if type(est) == "array" && len(est) > 0 && type(est[0]) == "dict" {
+    e = est[0]
+    out["Plan Rows"] = tr_est_num(e["outputRowCount"])
+    b = tr_est_num(e["outputSizeInBytes"])
+    if b != null { out["Plan Bytes"] = b }
+    c = tr_est_num(e["cpuCost"])
+    if c != null { own = c }
+  }
+  if type(n["outputs"]) == "array" {
+    o = []
+    for x in n["outputs"] {
+      if type(x) == "dict" { push(o, str(x["symbol"])) } else { push(o, str(x)) }
+    }
+    out["Output"] = o
+  }
+  total = own
+  kids = []
+  if type(n["children"]) == "array" {
+    for c in n["children"] {
+      k = tr_plan_node(c)
+      push(kids, k)
+      if k["Total Cost"] != null { total = total + k["Total Cost"] }
+    }
+  }
+  out["Total Cost"] = total
+  if len(kids) > 0 { out["Plans"] = kids }
+  return out
+}
+
+# The JSON of EXPLAIN (FORMAT JSON): a node tree, or {fragment id: node} for a distributed plan.
+fn tr_plan_tree(j) {
+  if type(j) != "dict" { return null }
+  if j["name"] != null { return tr_plan_node(j) }
+  ids = sorted(keys(j))
+  if len(ids) == 0 { return null }
+  if len(ids) == 1 { return tr_plan_node(j[ids[0]]) }
+  root = {"Node Type": "Fragments", "Plans": [], "Total Cost": 0}
+  for id in ids {
+    k = tr_plan_node(j[id])
+    k["Node Type"] = "Fragment " + id + ": " + k["Node Type"]
+    push(root["Plans"], k)
+    root["Total Cost"] = root["Total Cost"] + k["Total Cost"]
+  }
+  return root
+}
+
+fn tr_first_text(r) {
+  out = []
+  for row in r["rows"] {
+    for c in r["columns"] { if row[c] != null { push(out, str(row[c])) } }
+  }
+  return join(out, "\n")
+}
+
+# Plain: EXPLAIN (FORMAT JSON) drawn as a tree (falls back to the text plan). Analyze: EXPLAIN
+# ANALYZE runs the (read-only) query and returns Trino's text plan with real row counts and times.
+fn tr_explain(cfg, name, target, sql, analyze) {
+  if analyze {
+    r = tr_execute(cfg, name, target, "EXPLAIN ANALYZE " + sql, 10000, 300)
+    return {"kind": "text", "analyzed": true, "text": tr_first_text(r)}
+  }
+  tree = null
+  try {
+    txt = tr_first_text(tr_execute(cfg, name, target, "EXPLAIN (FORMAT JSON) " + sql, 10000, 300))
+    tree = tr_plan_tree(json_parse(txt))
+  } catch e { tree = null }
+  if tree != null { return {"kind": "postgres", "analyzed": false, "plan": tree, "engine": tr_label(target)} }
+  text = tr_first_text(tr_execute(cfg, name, target, "EXPLAIN (TYPE DISTRIBUTED) " + sql, 10000, 300))
+  return {"kind": "text", "analyzed": false, "text": text}
+}

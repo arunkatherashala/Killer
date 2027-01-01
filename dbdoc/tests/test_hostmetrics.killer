@@ -1,0 +1,314 @@
+import "../lib/hostmetrics.killer"
+
+HMT_PROC_STAT_A = "cpu  1000 0 500 8000 500 0 0 0 0 0\ncpu0 500 0 250 4000 250 0 0 0 0 0\ncpu1 500 0 250 4000 250 0 0 0 0 0\nintr 1\nprocesses 4321\nprocs_running 3\n"
+HMT_PROC_STAT_B = "cpu  1600 0 700 8500 700 0 0 0 0 0\ncpu0 800 0 350 4250 350 0 0 0 0 0\ncpu1 800 0 350 4250 350 0 0 0 0 0\nprocesses 4330\nprocs_running 1\n"
+
+HMT_MEMINFO = "MemTotal:        8000000 kB\nMemFree:          500000 kB\nMemAvailable:    2000000 kB\nBuffers:           10000 kB\nCached:           900000 kB\nSwapTotal:       1000000 kB\nSwapFree:         750000 kB\n"
+
+HMT_DISKSTATS_A = "   8       0 sda 1000 0 20000 0 500 0 10000 0 2 0 0\n   8       1 sda1 900 0 18000 0 450 0 9000 0 1 0 0\n 259       0 nvme0n1 100 0 2000 0 100 0 2000 0 0 0 0\n 259       1 nvme0n1p1 100 0 2000 0 100 0 2000 0 0 0 0\n   7       0 loop0 5 0 10 0 0 0 0 0 0 0 0\n 253       0 dm-0 50 0 100 0 50 0 100 0 0 0 0\n"
+HMT_DISKSTATS_B = "   8       0 sda 1100 0 22000 0 600 0 12000 0 3 0 0\n   8       1 sda1 1000 0 20000 0 550 0 11000 0 1 0 0\n 259       0 nvme0n1 100 0 2000 0 100 0 2000 0 0 0 0\n 259       1 nvme0n1p1 100 0 2000 0 100 0 2000 0 0 0 0\n   7       0 loop0 5 0 10 0 0 0 0 0 0 0 0\n 253       0 dm-0 50 0 100 0 50 0 100 0 0 0 0\n"
+
+HMT_NET_DEV = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo: 999999 10 0 0 0 0 0 0 999999 10 0 0 0 0 0 0\n  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n  eth1:500 5 0 0 0 0 0 0 250 2 0 0 0 0 0 0\n"
+
+HMT_DF = "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/sda1         1000000    250000    750000      25% /\ntmpfs              100000         0    100000       0% /dev/shm\n/dev/sdb1         2000000   1500000    500000      75% /var/lib/my data\nproc                    0         0         0       0% /proc\n"
+
+HMT_VM_STAT = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10000.\nPages active:                            100000.\nPages inactive:                           90000.\nPages speculative:                         5000.\nPages wired down:                         50000.\nPages occupied by compressor:             20000.\n"
+
+HMT_SYSCTL = "10\n17179869184\n{ 2.50 1.75 1.25 }\ntotal = 2048.00M  used = 512.00M  free = 1536.00M  (encrypted)\n"
+
+HMT_NETSTAT = "Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll\nlo0        16384 <Link#1>                           5000     0    9000000     5000     0    9000000     0\nen0        1500  <Link#6>    aa:bb:cc:dd:ee:ff     1000     0    3000000     800     0    1000000     0\nen0        1500  192.168.1     192.168.1.20         1000     -    3000000     800     -    1000000     -\nutun0      1380  <Link#15>                            10     0       4000       20     0       6000     0\n"
+
+HMT_IOSTAT = "              disk0               disk4 \n    KB/t  xfrs   MB       KB/t  xfrs   MB \n   20.00  1000  100.00    8.00   500   50.00 \n"
+
+HMT_TYPEPERF = "\r\n\"(PDH-CSV 4.0)\",\"\\\\BOX1\\Processor(_Total)\\% Processor Time\",\"\\\\BOX1\\System\\Processor Queue Length\",\"\\\\BOX1\\LogicalDisk(C:)\\Disk Read Bytes/sec\",\"\\\\BOX1\\LogicalDisk(C:)\\Disk Write Bytes/sec\",\"\\\\BOX1\\LogicalDisk(_Total)\\Disk Read Bytes/sec\",\"\\\\BOX1\\LogicalDisk(C:)\\Free Megabytes\",\"\\\\BOX1\\LogicalDisk(C:)\\% Free Space\",\"\\\\BOX1\\Network Interface(Ethernet Adapter [2])\\Bytes Received/sec\",\"\\\\BOX1\\Network Interface(Wi-Fi)\\Bytes Received/sec\",\"\\\\BOX1\\Memory\\Available Bytes\"\r\n\"05/01/2025 10:00:00.000\",\"37.5\",\"2\",\"1024\",\"2048\",\"4096\",\"1024\",\"25\",\"100\",\"50\",\"1073741824\"\r\nExiting, please wait...\r\nThe command completed successfully.\r\n"
+
+HMT_CIM = "{\"cpu\":12,\"mem_total_kb\":16777216,\"mem_free_kb\":4194304,\"virt_total_kb\":20000000,\"virt_free_kb\":10000000,\"procs\":300,\"cpus\":8,\"disks\":{\"DeviceID\":\"C:\",\"Size\":1000,\"FreeSpace\":250},\"perf\":[{\"Name\":\"C:\",\"DiskReadBytesPersec\":10,\"DiskWriteBytesPersec\":20,\"DiskTransfersPersec\":3,\"CurrentDiskQueueLength\":0},{\"Name\":\"_Total\",\"DiskReadBytesPersec\":10,\"DiskWriteBytesPersec\":20,\"DiskTransfersPersec\":3,\"CurrentDiskQueueLength\":1}],\"net\":[{\"Name\":\"Ethernet\",\"BytesReceivedPersec\":5,\"BytesSentPersec\":7}]}"
+
+HMT_KUBE_TOP = "db-example-0   250m   512Mi\n"
+HMT_KUBE_TOP_CONTAINERS = "db-example-0   postgres   1500000000n   1Gi\ndb-example-0   exporter   20m           64Mi\n"
+
+test "/proc/stat ticks become a CPU % between two samples" {
+  a = hm_parse_proc_stat(HMT_PROC_STAT_A)
+  b = hm_parse_proc_stat(HMT_PROC_STAT_B)
+  assert_eq(a["cpus"], 2)
+  assert_eq(a["total"], 10000)
+  assert_eq(a["busy"], 1500)
+  assert_eq(a["processes"], 4321)
+  s = hm_build({"ts": 2000, "cpu_ticks": {"busy": b["busy"], "total": b["total"]}}, {"ts": 1000, "cpu_ticks": {"busy": a["busy"], "total": a["total"]}})
+  # busy 1500 -> 2300, total 10000 -> 11500
+  assert_eq(round(s["cpu_pct"] * 100) / 100, round(800 * 10000 / 1500) / 100)
+  assert_eq(hm_build({"ts": 1, "cpu_ticks": {"busy": 1, "total": 2}}, null)["cpu_pct"], null)
+}
+
+test "/proc/meminfo uses MemAvailable for used memory and reports swap" {
+  m = hm_parse_meminfo(HMT_MEMINFO)
+  assert_eq(m["mem_total"], 8000000 * 1024)
+  assert_eq(m["mem_used"], 6000000 * 1024)
+  assert_eq(m["swap_total"], 1000000 * 1024)
+  assert_eq(m["swap_used"], 250000 * 1024)
+  assert_eq(hm_parse_loadavg("0.52 0.40 0.31 2/811 12345\n"), [0.52, 0.4, 0.31])
+}
+
+test "/proc/diskstats: sectors to bytes, whole disks only in the totals, rates per mount" {
+  a = hm_parse_diskstats(HMT_DISKSTATS_A)
+  b = hm_parse_diskstats(HMT_DISKSTATS_B)
+  assert(a["loop0"] == null)
+  assert_eq(a["sda"]["rb"], 20000 * 512)
+  assert_eq(a["sda"]["ops"], 1500)
+  assert(a["sda"]["whole"])
+  assert(!a["sda1"]["whole"])
+  assert(a["nvme0n1"]["whole"])
+  assert(!a["nvme0n1p1"]["whole"])
+  assert(!a["dm-0"]["whole"])
+  mounts = [{"mount": "/", "dev": "sda1", "total": 100, "used": 25, "free": 75}]
+  s = hm_build({"ts": 3000, "disk_ctr": b, "mounts": mounts}, {"ts": 1000, "disk_ctr": a})
+  # sda: 2000 sectors read and 2000 written in 2 s
+  assert_eq(s["io"]["read_bps"], 2000 * 512 / 2)
+  assert_eq(s["io"]["write_bps"], 2000 * 512 / 2)
+  assert_eq(s["io"]["iops"], 100)
+  assert_eq(s["io"]["queue"], 3)
+  assert_eq(s["disk"][0]["pct"], 25)
+  assert_eq(s["disk"][0]["read_bps"], 2000 * 512 / 2)
+  assert_eq(s["disk"][0]["iops"], 100)
+}
+
+test "/proc/net/dev sums interfaces except lo; df skips pseudo file systems and keeps spaces in mounts" {
+  n = hm_parse_net_dev(HMT_NET_DEV)
+  assert_eq(n, {"rx": 1500, "tx": 2250})
+  d = hm_parse_df(HMT_DF)
+  assert_eq(len(d), 2)
+  assert_eq(d[0]["mount"], "/")
+  assert_eq(d[0]["dev"], "sda1")
+  assert_eq(d[0]["total"], 1000000 * 1024)
+  assert_eq(d[1]["mount"], "/var/lib/my data")
+  assert_eq(d[1]["free"], 500000 * 1024)
+}
+
+test "rates: deltas per second, null on missing values, resets and a zero interval" {
+  assert_eq(hm_rate(300, 100, 2), 100)
+  assert_eq(hm_rate(100, 300, 2), null)
+  assert_eq(hm_rate(100, null, 2), null)
+  assert_eq(hm_rate(100, 50, 0), null)
+  s = hm_build({"ts": 5000, "net_ctr": {"rx": 5000, "tx": 900}}, {"ts": 1000, "net_ctr": {"rx": 1000, "tx": 1000}})
+  assert_eq(s["net"]["rx_bps"], 1000)
+  assert_eq(s["net"]["tx_bps"], null)
+}
+
+test "macOS: vm_stat, sysctl, netstat -ibn and iostat -Id" {
+  v = hm_parse_vm_stat(HMT_VM_STAT)
+  assert_eq(v["page"], 16384)
+  assert_eq(v["used"], (100000 + 50000 + 20000) * 16384)
+  sc = hm_parse_sysctl(HMT_SYSCTL)
+  assert_eq(sc["cpus"], 10)
+  assert_eq(sc["mem_total"], 17179869184)
+  assert_eq(sc["load"], [2.5, 1.75, 1.25])
+  assert_eq(sc["swap_total"], 2048 * 1048576)
+  assert_eq(sc["swap_used"], 512 * 1048576)
+  assert_eq(hm_parse_netstat_ib(HMT_NETSTAT), {"rx": 3004000, "tx": 1006000})
+  io = hm_parse_iostat_mac(HMT_IOSTAT)
+  assert_eq(io["disk0"]["ops"], 1000)
+  assert_eq(io["disk4"]["io_b"], 50 * 1048576)
+  text = "@@sysctl\n" + HMT_SYSCTL + "@@vm_stat\n" + HMT_VM_STAT + "@@df\n" + HMT_DF + "@@netstat\n" + HMT_NETSTAT + "@@iostat\n" + HMT_IOSTAT + "@@ps\n 50.0\n 30.0\n  0.0\n"
+  raw = hm_mac_from_text(text)
+  assert_eq(raw["cpu_pct"], 8)
+  assert_eq(raw["io_ctr"]["ops"], 1500)
+  assert_eq(len(raw["mounts"]), 2)
+}
+
+test "Windows typeperf CSV and counter paths map to the sample fields" {
+  flat = hm_parse_typeperf(HMT_TYPEPERF)
+  assert_eq(flat["\\\\BOX1\\Processor(_Total)\\% Processor Time"], 37.5)
+  assert_eq(hm_ctr_split("\\\\BOX1\\LogicalDisk(C:)\\Disk Read Bytes/sec"), ["logicaldisk", "c:", "disk read bytes/sec"])
+  assert_eq(hm_ctr_split("\\Network Interface(Ethernet Adapter [2])\\Bytes Received/sec"), ["network interface", "ethernet adapter [2]", "bytes received/sec"])
+  assert_eq(hm_ctr_split("\\System\\Processor Queue Length"), ["system", null, "processor queue length"])
+  raw = hm_win_from_counters(flat)
+  assert_eq(raw["cpu_pct"], 37.5)
+  assert_eq(raw["run_queue"], 2)
+  assert_eq(raw["disk_rate"]["c:"]["write_bps"], 2048)
+  assert_eq(raw["io_rate"]["read_bps"], 4096)
+  assert_eq(raw["net_rate"]["rx_bps"], 150)
+  assert_eq(raw["mounts"][0]["mount"], "C:")
+  assert_eq(raw["mounts"][0]["free"], 1024 * 1048576)
+  assert_eq(raw["mounts"][0]["total"], 4 * 1024 * 1048576)
+  s = hm_build(raw, null)
+  assert_eq(s["disk"][0]["io_bps"], 3072)
+  assert_eq(s["disk"][0]["pct"], 75)
+}
+
+test "Windows Get-CimInstance JSON (single disk object, _Total IO)" {
+  raw = hm_parse_win_cim(HMT_CIM)
+  assert_eq(raw["cpu_pct"], 12)
+  assert_eq(raw["mem_total"], 16 * 1073741824)
+  assert_eq(raw["mem_used"], 12 * 1073741824)
+  assert_eq(raw["mounts"][0]["used"], 750)
+  assert_eq(raw["io_rate"]["queue"], 1)
+  assert_eq(raw["net_rate"], {"rx_bps": 5, "tx_bps": 7})
+  s = hm_build(raw, null)
+  assert_eq(s["mem_pct"], 75)
+  assert_eq(s["disk"][0]["read_bps"], 10)
+}
+
+test "kubectl top and pod limits: CPU % of the limit, memory of the memory limit" {
+  assert_eq(hm_parse_kubectl_top(HMT_KUBE_TOP), {"cpu": 0.25, "mem": 512 * 1048576})
+  t = hm_parse_kubectl_top(HMT_KUBE_TOP_CONTAINERS)
+  assert_eq(t["cpu"], 1.52)
+  assert_eq(t["mem"], 1073741824 + 64 * 1048576)
+  assert_eq(hm_parse_cpu_qty("2"), 2)
+  assert_eq(hm_parse_mem_qty("1G"), 1000000000)
+  pod = {"metadata": {"name": "db-example-0"}, "spec": {"nodeName": "node-a", "containers": [{"resources": {"limits": {"cpu": "500m", "memory": "1Gi"}, "requests": {"cpu": "250m"}}}]}}
+  lim = hm_pod_limits(pod)
+  assert_eq(lim["cpu_limit"], 0.5)
+  assert_eq(lim["mem_limit"], 1073741824)
+  target = {"type": "postgres", "host": "127.0.0.1", "via": {"kube": "dev", "resource": "pod/db-example-0", "remote_port": 5432}}
+  calls = []
+  kubectl = fn(args) {
+    push(calls, args[0])
+    if args[0] == "get" { return json_stringify(pod) }
+    return HMT_KUBE_TOP
+  }
+  cfg = {"targets": {"db": target}, "kube": {"dev": {"context": "example"}}}
+  assert_eq(hm_source_for(cfg, target), "kube")
+  s = hm_sample(cfg, "db", target, {"kubectl": kubectl, "db": false})
+  assert_eq(s["error"], null)
+  assert_eq(s["source"], "kube")
+  assert_eq(s["cpu_pct"], 50)
+  assert_eq(s["mem_pct"], 50)
+  assert_eq(s["metrics"]["host.cpu_pct"], 50)
+}
+
+HMT_CW = {"MetricDataResults": [
+  {"Id": "cpu", "Timestamps": ["2025-05-01T10:01:00Z", "2025-05-01T10:00:00Z"], "Values": [42.5, 40]},
+  {"Id": "freemem", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [4294967296]},
+  {"Id": "freestorage", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [21474836480]},
+  {"Id": "freelocal", "Timestamps": [], "Values": []},
+  {"Id": "riops", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [100]},
+  {"Id": "wiops", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [50]},
+  {"Id": "rtp", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [1048576]},
+  {"Id": "wtp", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [524288]},
+  {"Id": "netrx", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [2000]},
+  {"Id": "nettx", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [3000]},
+  {"Id": "queue", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [0.5]},
+  {"Id": "swap", "Timestamps": ["2025-05-01T10:01:00Z"], "Values": [0]}
+]}
+
+test "CloudWatch get-metric-data maps to host fields with the instance class memory" {
+  assert_eq(hm_class_mem_gib("db.r6g.xlarge"), 32)
+  assert_eq(hm_class_mem_gib("db.m5.2xlarge"), 32)
+  assert_eq(hm_class_mem_gib("db.t3.medium"), 4)
+  assert_eq(hm_class_mem_gib("db.serverless"), null)
+  raw = hm_cw_map(HMT_CW, {"mem_gib": 16, "storage_gib": 100})
+  s = hm_build(raw, null)
+  assert_eq(s["cpu_pct"], 42.5)
+  assert_eq(s["mem_used"], 12 * 1073741824)
+  assert_eq(s["mem_pct"], 75)
+  assert_eq(s["disk"][0]["mount"], "storage")
+  assert_eq(s["disk"][0]["pct"], 80)
+  assert_eq(s["io"]["iops"], 150)
+  assert_eq(s["io"]["read_bps"], 1048576)
+  assert_eq(s["io"]["queue"], 0.5)
+  assert_eq(s["net"], {"rx_bps": 2000, "tx_bps": 3000})
+  m = hm_metrics(s)
+  assert_eq(m["host.disk_pct"], 80)
+  assert_eq(m["host.disk_free_bytes"], 21474836480)
+  assert_eq(m["host.net_tx_bps"], 3000)
+}
+
+test "CloudWatch sample through an injected AWS runner, with Enhanced Monitoring" {
+  target = {"type": "postgres", "host": "orders-db.abc123xyz.us-east-1.rds.amazonaws.com", "port": 5432}
+  cfg = {"targets": {"o": target}}
+  assert_eq(hm_source_for(cfg, target), "cloudwatch")
+  em = {"timestamp": "2025-05-01T10:01:05Z", "numVCPUs": 4, "cpuUtilization": {"total": 61.5}, "loadAverageMinute": {"one": 1.5, "five": 1.2, "fifteen": 1.0},
+    "memory": {"total": 16000000, "free": 2000000, "cached": 4000000, "buffers": 0}, "swap": {"total": 0, "free": 0},
+    "fileSys": [{"name": "rdsfilesys", "mountPoint": "/rdsdbdata", "total": 100000000, "used": 25000000}],
+    "diskIO": [{"device": "rdsdev", "readKbPS": 100, "writeKbPS": 50, "readIOsPS": 10, "writeIOsPS": 5, "avgQueueLen": 0.2}],
+    "network": [{"interface": "eth0", "rx": 1000, "tx": 2000}],
+    "processList": [{"name": "postgres", "cpuUsedPc": 20, "memoryUsedPc": 5, "rss": 1000}, {"name": "OS processes", "cpuUsedPc": 2}]}
+  seen = []
+  run = fn(args) {
+    push(seen, args[0] + " " + args[1])
+    if args[1] == "describe-db-instances" { return {"DBInstances": [{"DBInstanceIdentifier": "orders-db", "DBInstanceClass": "db.r6g.large", "AllocatedStorage": 100, "MonitoringInterval": 60, "DbiResourceId": "db-EXAMPLE"}]} }
+    if args[0] == "cloudwatch" { return HMT_CW }
+    if args[0] == "logs" { return {"events": [{"message": json_stringify(em)}]} }
+    throw "unexpected " + join(args, " ")
+  }
+  s = hm_sample(cfg, "o", target, {"run": run, "db": false})
+  assert_eq(s["error"], null)
+  assert_eq(s["source"], "cloudwatch")
+  assert_eq(s["cpu_pct"], 61.5)
+  assert_eq(s["load"], [1.5, 1.2, 1])
+  assert_eq(s["mem_pct"], 62.5)
+  assert_eq(s["disk"][0]["mount"], "/rdsdbdata")
+  assert_eq(s["io"]["read_bps"], 102400)
+  assert_eq(s["io"]["iops"], 15)
+  assert_eq(s["top"][0]["name"], "postgres")
+  assert(index_of(join(seen, ","), "logs get-log-events") >= 0)
+  docdb = {"type": "mongodb", "host": "docs.cluster-abc123.us-east-1.docdb.amazonaws.com"}
+  assert_eq(hm_cw_target(docdb), {"namespace": "AWS/DocDB", "name": "DBClusterIdentifier", "value": "docs"})
+}
+
+test "source selection and the no-host-access fallback" {
+  cfg = {"targets": {}}
+  assert_eq(hm_source_for(cfg, {"type": "sqlite", "path": "x.db"}), "local")
+  assert_eq(hm_source_for(cfg, {"type": "postgres", "host": "localhost"}), "local")
+  assert_eq(hm_source_for(cfg, {"type": "mysql", "host": "db.example.internal"}), "none")
+  assert_eq(hm_source_for(cfg, {"type": "mysql", "host": "db.example.internal", "host_metrics": "local"}), "local")
+  assert_eq(hm_source_for(cfg, {"type": "postgres", "host": "x.proxy-abc.us-east-1.rds.amazonaws.com"}), "none")
+  s = hm_sample(cfg, "m", {"type": "mysql", "host": "db.example.internal"}, {"db": false})
+  assert_eq(s["source"], "none")
+  assert_eq(s["cpu_pct"], null)
+  assert(index_of(join(s["notes"], " "), "no host access") >= 0)
+  assert_eq(hm_pg_io_row({"rows": [{"read_bytes": "8192", "write_bytes": "4096", "ops": "3"}]}), {"rb": 8192, "wb": 4096, "ops": 3})
+  assert_eq(hm_pg_io_row(null), null)
+  p = hm_db_part({"ts": 3000, "size": 3000, "io": {"rb": 5000, "wb": 100, "ops": 10}, "via": "pg_stat_io"}, {"ts": 1000, "size": 1000, "io": {"rb": 1000, "wb": 100, "ops": 4}})
+  assert_eq(p["growth_bps"], 1000)
+  assert_eq(p["read_bps"], 2000)
+  assert_eq(p["write_bps"], 0)
+  assert_eq(p["iops"], 3)
+}
+
+test "top: argument parsing, screen rendering and database rates" {
+  assert(hm_is_top(["top", "db"]))
+  assert(hm_is_top(["--config", "c.json", "top", "db"]))
+  assert(!hm_is_top(["query", "top"]))
+  o = hm_top_args(["top", "db", "--interval", "2", "--once", "--json"])
+  assert_eq(o["target"], "db")
+  assert_eq(o["interval"], 2)
+  assert(o["once"] && o["json"])
+  err = null
+  try { hm_top_args(["top"]) } catch e { err = str(e) }
+  assert(index_of(err, "usage") >= 0)
+  sum = hm_db_summary("postgres", {"ts": 3000, "values": {"connections": 5, "xact_commit": 300}}, {"ts": 1000, "values": {"xact_commit": 100}})
+  assert_eq(sum[0], {"label": "conns", "value": 5, "unit": ""})
+  assert_eq(sum[2]["value"], 100)
+  host = hm_build(hm_cw_map(HMT_CW, {"mem_gib": 16, "storage_gib": 100}), null)
+  host["target"] = "o"
+  host["type"] = "postgres"
+  host["source"] = "cloudwatch"
+  host["source_label"] = "CloudWatch"
+  host["error"] = null
+  host["db"] = null
+  lines = hm_render_top(host, {"summary": sum, "ms": 12, "error": null}, {"color": false, "width": 80})
+  text = join(lines, "\n")
+  assert(index_of(lines[1], "CPU  [") == 0)
+  assert(index_of(lines[1], "42.5%") > 0)
+  assert(index_of(text, "12G / 16G") > 0)
+  assert(index_of(text, "commits/s 100") > 0)
+  assert_eq(hm_bar(50, 10, false), "[|||||     ]  50.0%")
+  assert(index_of(hm_bar(90, 10, true), chr(27) + "[31m") > 0)
+}
+
+test "live local sample on this machine" {
+  os = hm_local_os()
+  if os == "windows" || os == "linux" || os == "macos" {
+    cfg = {"targets": {}}
+    s = hm_sample(cfg, "local", {"type": "sqlite", "path": "missing-file.db"}, {})
+    assert_eq(s["error"], null)
+    assert_eq(s["source"], "local")
+    assert(s["cpu_pct"] != null && s["cpu_pct"] >= 0 && s["cpu_pct"] <= 100)
+    assert(s["mem_total"] > 0 && s["mem_used"] > 0)
+    assert(len(s["disk"]) > 0)
+    assert(s["metrics"]["host.mem_pct"] > 0)
+    s2 = hm_sample(cfg, "local", {"type": "sqlite", "path": "missing-file.db"}, {})
+    assert(s2["io"]["read_bps"] != null)
+  }
+}

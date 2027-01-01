@@ -1,0 +1,204 @@
+# Binary-safe TCP through Killer's C FFI (ws2_32.dll on Windows, libc on Linux).
+#
+# Killer's own sockets (tcp_connect / sock_send / sock_recv) move UTF-8 text: sock_send writes the
+# string's UTF-8 bytes and sock_recv decodes lossily, so a byte >= 0x80 cannot be sent or received.
+# Binary wire protocols (the Cassandra CQL native protocol) therefore open a plain TCP socket through
+# ffi_call instead. Bytes are lists of whole numbers 0..255. There is no TLS here: that needs binary
+# Killer sockets (see the [drivers] feature request in the Killer bugs file).
+#
+#   fsk_connect(host, port, timeout_ms) -> handle     fsk_send(h, bytes)    fsk_recv(h, n) -> bytes
+#   fsk_listen(host, port) -> {sock, port}            fsk_accept(l) -> handle   fsk_close(h)
+
+FSK = {"lib": null, "win": null, "libc": null}
+FSK_BUF = 65536
+
+fn fsk_lib() {
+  if FSK["lib"] != null { return FSK["lib"] }
+  h = null
+  try { h = ffi_open("ws2_32.dll") } catch e { h = null }
+  if h != null {
+    wsa = ffi_alloc(512)
+    ffi_call(h, "WSAStartup", "ip>i", 514, wsa)
+    FSK["win"] = true
+    FSK["lib"] = h
+    try { FSK["libc"] = ffi_open("msvcrt.dll") } catch e0 { }
+    return h
+  }
+  for name in ["libc.so.6", "libc.so"] {
+    try { h = ffi_open(name) } catch e2 { h = null }
+    if h != null {
+      FSK["win"] = false
+      FSK["lib"] = h
+      FSK["libc"] = h
+      return h
+    }
+  }
+  throw "binary TCP needs Killer's FFI and ws2_32.dll (Windows) or libc.so.6 (Linux); neither could be loaded"
+}
+
+fn fsk_available() {
+  try { fsk_lib() } catch e { return false }
+  return true
+}
+
+fn fsk_last_error() {
+  if FSK["win"] { return " (WSA error " + str(ffi_call(FSK["lib"], "WSAGetLastError", ">i")) + ")" }
+  return ""
+}
+
+fn fsk_is_ipv4(s) {
+  parts = split(str(s), ".")
+  if len(parts) != 4 { return false }
+  for p in parts {
+    if p == "" || len(p) > 3 { return false }
+    for c in p { if index_of("0123456789", c) < 0 { return false } }
+    if int(p) > 255 { return false }
+  }
+  return true
+}
+
+# A host name becomes an IPv4 address: Killer's tcp_connect resolves it and sock_peer tells where it
+# landed (one short extra connection that sends nothing).
+fn fsk_resolve(host, port, timeout_ms) {
+  if fsk_is_ipv4(host) { return host }
+  if lower(str(host)) == "localhost" { return "127.0.0.1" }
+  s = tcp_connect(str(host) + ":" + str(port), timeout_ms)
+  peer = sock_peer(s)
+  sock_close(s)
+  k = len(peer) - 1
+  while k > 0 && peer[k] != ":" { k = k - 1 }
+  ip = slice(peer, 0, k)
+  if !fsk_is_ipv4(ip) { throw f"{host} resolved to {ip}; only IPv4 is supported for binary TCP" }
+  return ip
+}
+
+fn fsk_sockaddr(ip, port) {
+  a = ffi_alloc(16)
+  ffi_poke(a, 0, "u8", 2)
+  ffi_poke(a, 2, "u8", int(port / 256))
+  ffi_poke(a, 3, "u8", port % 256)
+  parts = split(ip, ".")
+  for i in range(0, 4) { ffi_poke(a, 4 + i, "u8", int(parts[i])) }
+  return a
+}
+
+fn fsk_socket() {
+  L = fsk_lib()
+  sig = "iii>i"
+  if FSK["win"] { sig = "iii>l" }
+  s = ffi_call(L, "socket", sig, 2, 1, 6)
+  if s < 0 { throw "socket() failed" + fsk_last_error() }
+  return s
+}
+
+fn fsk_set_timeout(h, ms) {
+  L = fsk_lib()
+  if FSK["win"] {
+    v = ffi_alloc(4)
+    ffi_poke(v, 0, "i32", ms)
+    ffi_call(L, "setsockopt", "liipi>i", h["sock"], 65535, 4102, v, 4)
+    ffi_call(L, "setsockopt", "liipi>i", h["sock"], 65535, 4101, v, 4)
+    ffi_free(v)
+  } else {
+    v = ffi_alloc(16)
+    ffi_poke(v, 0, "i64", int(ms / 1000))
+    ffi_poke(v, 8, "i64", (ms % 1000) * 1000)
+    ffi_call(L, "setsockopt", "liipi>i", h["sock"], 1, 20, v, 16)
+    ffi_call(L, "setsockopt", "liipi>i", h["sock"], 1, 21, v, 16)
+    ffi_free(v)
+  }
+}
+
+fn fsk_handle(sock, timeout_ms) {
+  h = {"sock": sock, "buf": ffi_alloc(FSK_BUF), "pending": [], "pos": 0, "closed": false}
+  fsk_set_timeout(h, timeout_ms)
+  return h
+}
+
+fn fsk_connect(host, port, timeout_ms=15000) {
+  L = fsk_lib()
+  ip = fsk_resolve(host, port, timeout_ms)
+  s = fsk_socket()
+  a = fsk_sockaddr(ip, port)
+  r = ffi_call(L, "connect", "lpi>i", s, a, 16)
+  ffi_free(a)
+  if r != 0 {
+    err = fsk_last_error()
+    fsk_close_raw(s)
+    throw f"cannot connect to {host}:{port}{err}"
+  }
+  return fsk_handle(s, timeout_ms)
+}
+
+fn fsk_close_raw(s) {
+  L = fsk_lib()
+  if FSK["win"] { ffi_call(L, "closesocket", "l>i", s) } else { ffi_call(L, "close", "l>i", s) }
+}
+
+fn fsk_close(h) {
+  if h == null || h["closed"] { return null }
+  h["closed"] = true
+  fsk_close_raw(h["sock"])
+  try { ffi_free(h["buf"]) } catch e { }
+}
+
+fn fsk_send(h, data) {
+  L = fsk_lib()
+  n = len(data)
+  if n == 0 { return 0 }
+  b = ffi_alloc(n)
+  i = 0
+  for v in data {
+    ffi_poke(b, i, "u8", v)
+    i = i + 1
+  }
+  sent = ffi_call(L, "send", "lpii>i", h["sock"], b, n, 0)
+  ffi_free(b)
+  if sent != n { throw "send failed" + fsk_last_error() }
+  return n
+}
+
+# Exactly n bytes; throws when the peer closes or the receive times out.
+fn fsk_recv(h, n) {
+  L = fsk_lib()
+  while len(h["pending"]) - h["pos"] < n {
+    got = ffi_call(L, "recv", "lpii>i", h["sock"], h["buf"], FSK_BUF, 0)
+    if got == 0 { throw "the server closed the connection" }
+    if got < 0 { throw "receive failed or timed out" + fsk_last_error() }
+    if h["pos"] > 0 {
+      h["pending"] = slice(h["pending"], h["pos"], len(h["pending"]))
+      h["pos"] = 0
+    }
+    p = h["pending"]
+    for i in range(0, got) { push(p, ffi_peek(h["buf"], i, "u8")) }
+  }
+  out = slice(h["pending"], h["pos"], h["pos"] + n)
+  h["pos"] = h["pos"] + n
+  return out
+}
+
+fn fsk_listen(host, port) {
+  L = fsk_lib()
+  s = fsk_socket()
+  a = fsk_sockaddr(host, port)
+  if ffi_call(L, "bind", "lpi>i", s, a, 16) != 0 {
+    ffi_free(a)
+    fsk_close_raw(s)
+    throw f"cannot listen on {host}:{port}" + fsk_last_error()
+  }
+  ffi_call(L, "listen", "li>i", s, 16)
+  ln = ffi_alloc(4)
+  ffi_poke(ln, 0, "i32", 16)
+  ffi_call(L, "getsockname", "lpp>i", s, a, ln)
+  p = ffi_peek(a, 2, "u8") * 256 + ffi_peek(a, 3, "u8")
+  ffi_free(a)
+  ffi_free(ln)
+  return {"sock": s, "port": p}
+}
+
+fn fsk_accept(l, timeout_ms=30000) {
+  L = fsk_lib()
+  s = ffi_call(L, "accept", "lpp>l", l["sock"], 0, 0)
+  if s < 0 { throw "accept failed" + fsk_last_error() }
+  return fsk_handle(s, timeout_ms)
+}

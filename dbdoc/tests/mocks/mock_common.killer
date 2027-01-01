@@ -1,0 +1,38 @@
+# Shared helpers for the warehouse mock servers (tests/mocks/*.killer). Functions only: the test
+# runner loads these files, and tests/mocks/serve_mock.killer is what actually serves.
+
+fn mk_json(status, value) {
+  return {"status": status, "headers": {"Content-Type": "application/json"}, "body": json_stringify(value)}
+}
+
+fn mk_text(status, text) {
+  return {"status": status, "headers": {"Content-Type": "text/plain"}, "body": text}
+}
+
+fn mk_body_json(req) {
+  b = req["body"]
+  if type(b) == "dict" || type(b) == "array" { return b }
+  if b == null || trim(str(b)) == "" { return {} }
+  try { return json_parse(str(b)) } catch e { return {} }
+}
+
+fn mk_base(req) {
+  h = req["headers"]["host"]
+  if h == null { h = "127.0.0.1" }
+  return "http://" + h
+}
+
+fn mk_has(sql, word) {
+  return index_of(lower(str(sql)), lower(word)) >= 0
+}
+
+# Bearer token of a request ("" if none).
+fn mk_bearer(req) {
+  a = req["headers"]["authorization"]
+  if a == null || !starts_with(str(a), "Bearer ") { return "" }
+  return slice(str(a), 7, len(str(a)))
+}
+
+fn mk_tail(path, prefix) {
+  return slice(path, len(prefix), len(path))
+}

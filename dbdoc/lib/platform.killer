@@ -1,0 +1,822 @@
+# Platform: release archives, `dbdoc version --check` / `dbdoc update`, the prebuilt UI page and the
+# team saved queries (`dbdoc.queries.kore` next to the config, `dbdoc saved`, /api/queries).
+# Everything here is local files and one optional HTTP call to the configured release feed.
+
+import "config.killer"
+import "monitor.killer"
+
+PF_DEFAULT_UPDATE_URL = "https://api.github.com/repos/example-org/dbdoc/releases/latest"
+PF_HEX = "0123456789abcdef"
+
+# ---- small helpers ------------------------------------------------------------------------------
+
+fn pf_hex(b) {
+  out = []
+  n = bytes_len(b)
+  i = 0
+  while i < n {
+    v = bytes_get(b, i)
+    push(out, substr(PF_HEX, floor(v / 16), 1) + substr(PF_HEX, v % 16, 1))
+    i = i + 1
+  }
+  return join(out, "")
+}
+
+fn pf_sha256_file(path) {
+  return pf_hex(sha256_bytes(readBytes(path)))
+}
+
+fn pf_now_iso() {
+  return date_format(date_now(), "%Y-%m-%dT%H:%M:%S")
+}
+
+fn pf_is_windows() {
+  return env_get("OS") == "Windows_NT"
+}
+
+fn pf_dirname(p) {
+  d = pathDirname(p)
+  if blank(d) { return "." }
+  return d
+}
+
+fn pf_is_dir(p) {
+  if !fileExists(p) { return false }
+  try {
+    listDir(p)
+    return true
+  } catch e { return false }
+}
+
+# Writes text through a temporary file and a rename, so readers never see half a file.
+fn pf_write_atomic(path, text) {
+  tmp = path + ".tmp-" + str(time_ms())
+  writeFile(tmp, text)
+  renameFile(tmp, path)
+}
+
+# ---- versions and platforms --------------------------------------------------------------------
+
+# [major, minor, patch, prerelease-or-""] from "v1.2.3", "1.2", "1.2.3-rc.1".
+fn pf_version_parts(v) {
+  s = trim(str(v))
+  if starts_with(s, "v") || starts_with(s, "V") { s = slice(s, 1, len(s)) }
+  pre = ""
+  i = index_of(s, "-")
+  if i >= 0 {
+    pre = slice(s, i + 1, len(s))
+    s = slice(s, 0, i)
+  }
+  nums = [0, 0, 0]
+  k = 0
+  for p in split(s, ".") {
+    if k < 3 {
+      n = null
+      try { n = int(p) } catch e { throw f"not a version: {v}" }
+      nums[k] = n
+      k = k + 1
+    }
+  }
+  return [nums[0], nums[1], nums[2], pre]
+}
+
+# -1, 0 or 1. A prerelease sorts before its release (1.2.0-rc.1 < 1.2.0).
+fn pf_version_cmp(a, b) {
+  x = pf_version_parts(a)
+  y = pf_version_parts(b)
+  for i in range(3) {
+    if x[i] < y[i] { return -1 }
+    if x[i] > y[i] { return 1 }
+  }
+  if x[3] == y[3] { return 0 }
+  if x[3] == "" { return 1 }
+  if y[3] == "" { return -1 }
+  return x[3] < y[3] ? -1 : 1
+}
+
+# "windows-x64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64".
+fn pf_platform() {
+  forced = env_get("DBDOC_PLATFORM")
+  if !blank(forced) { return forced }
+  if pf_is_windows() {
+    a = upper(str(env_get("PROCESSOR_ARCHITECTURE")))
+    return a == "ARM64" ? "windows-arm64" : "windows-x64"
+  }
+  os = "linux"
+  arch = "x64"
+  try {
+    r = proc_run(["uname", "-s"], {"timeout_ms": 5000})
+    if contains(lower(r["stdout"]), "darwin") { os = "macos" }
+    m = proc_run(["uname", "-m"], {"timeout_ms": 5000})
+    mm = lower(trim(m["stdout"]))
+    if mm == "arm64" || mm == "aarch64" { arch = "arm64" }
+  } catch e { }
+  return os + "-" + arch
+}
+
+fn pf_archive_ext(plat) {
+  return starts_with(plat, "windows") ? "zip" : "tar.gz"
+}
+
+fn pf_archive_name(version, plat) {
+  return f"dbdoc-{version}-{plat}.{pf_archive_ext(plat)}"
+}
+
+# ---- release feed (GitHub releases API format) -------------------------------------------------
+
+# The feed URL: --url, $DBDOC_UPDATE_URL, config "update": {"url": ...}, then the placeholder default.
+fn pf_update_url(cfg, flag_url) {
+  if !blank(flag_url) { return flag_url }
+  e = env_get("DBDOC_UPDATE_URL")
+  if !blank(e) { return e }
+  if type(cfg) == "dict" {
+    u = section(cfg, "update")["url"]
+    if !blank(u) { return u }
+  }
+  return PF_DEFAULT_UPDATE_URL
+}
+
+fn pf_is_http(url) {
+  l = lower(str(url))
+  return starts_with(l, "http://") || starts_with(l, "https://")
+}
+
+fn pf_is_local_http(url) {
+  l = lower(str(url))
+  return starts_with(l, "http://127.0.0.1") || starts_with(l, "http://localhost")
+}
+
+fn pf_file_url_path(url) {
+  if starts_with(lower(url), "file:///") { return slice(url, 8, len(url)) }
+  if starts_with(lower(url), "file://") { return slice(url, 7, len(url)) }
+  return url
+}
+
+# Reads a feed or asset as text. http(s) URLs go over the network; anything else is a local path
+# (an offline mirror: a folder with latest.json, the archives and SHA256SUMS).
+fn pf_fetch_text(url) {
+  if pf_is_http(url) {
+    req = {"url": url, "timeout": 30, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "dbdoc/" + DBDOC_VERSION}}
+    if pf_is_local_http(url) { req["allow_private"] = true }
+    r = http_request(req)
+    if r["status"] != 200 { throw f"{url} answered HTTP {r['status']}" }
+    return r["body"]
+  }
+  p = pf_file_url_path(url)
+  if !fileExists(p) { throw f"release feed not found: {p}" }
+  return readFile(p)
+}
+
+fn pf_fetch_file(url, path) {
+  if pf_is_http(url) {
+    # http_download blocks loopback addresses unless KILLER_ALLOW_PRIVATE_NET is set (a local mirror),
+    # and it reports failures as its return text instead of throwing.
+    old = env_get("KILLER_ALLOW_PRIVATE_NET")
+    if pf_is_local_http(url) { env_set("KILLER_ALLOW_PRIVATE_NET", "1") }
+    r = null
+    try {
+      r = http_download(url, path, {"User-Agent": "dbdoc/" + DBDOC_VERSION, "Accept": "application/octet-stream"}, 600)
+    } finally {
+      if pf_is_local_http(url) { env_set("KILLER_ALLOW_PRIVATE_NET", old == null ? "" : old) }
+    }
+    if !starts_with(str(r), "Downloaded") || !fileExists(path) { throw f"download of {url} failed: {r}" }
+    return path
+  }
+  p = pf_file_url_path(url)
+  if !fileExists(p) { throw f"release file not found: {p}" }
+  fileCopy(p, path)
+  return path
+}
+
+# Turns a releases feed (one release object, or the list from /releases) into
+# {version, tag, url, notes, assets: {name: download_url}}. Drafts and prereleases in a list are skipped.
+fn pf_parse_release(text, base_url) {
+  data = null
+  try { data = json_parse(text) } catch e { throw "the release feed is not JSON: " + str(e) }
+  rel = data
+  if type(data) == "array" {
+    rel = null
+    for x in data {
+      if rel == null && type(x) == "dict" && x["draft"] != true && x["prerelease"] != true { rel = x }
+    }
+    if rel == null { throw "the release feed has no published release" }
+  }
+  if type(rel) != "dict" || blank(rel["tag_name"]) { throw "the release feed has no tag_name (expected the GitHub releases API format)" }
+  tag = str(rel["tag_name"])
+  pf_version_parts(tag)
+  assets = {}
+  if type(rel["assets"]) == "array" {
+    for a in rel["assets"] {
+      if type(a) == "dict" && !blank(a["name"]) {
+        u = a["browser_download_url"]
+        if blank(u) { u = a["url"] }
+        if !blank(u) && !pf_is_http(u) && pf_is_http(base_url) {
+          b = split(str(base_url), "?")[0]
+          u = slice(b, 0, rfind(b, "/") + 1) + u
+        } else if !blank(u) && !pf_is_http(u) && !pf_is_http(base_url) && !fileExists(pf_file_url_path(u)) {
+          u = pathJoin(pf_dirname(pf_file_url_path(base_url)), u)
+        }
+        assets[str(a["name"])] = u
+      }
+    }
+  }
+  v = tag
+  if starts_with(v, "v") || starts_with(v, "V") { v = slice(v, 1, len(v)) }
+  return {"version": v, "tag": tag, "url": rel["html_url"], "notes": rel["body"], "assets": assets}
+}
+
+# The archive for this platform, or null.
+fn pf_pick_asset(rel, plat) {
+  want = pf_archive_name(rel["version"], plat)
+  if rel["assets"][want] != null { return {"name": want, "url": rel["assets"][want]} }
+  ext = pf_archive_ext(plat)
+  for n in sorted(keys(rel["assets"])) {
+    if contains(n, plat) && ends_with(n, "." + ext) { return {"name": n, "url": rel["assets"][n]} }
+  }
+  return null
+}
+
+# "<sha256>  <file>" lines (sha256sum format; a leading * before the name is allowed).
+fn pf_parse_sums(text) {
+  out = {}
+  for line in split(replace(str(text), "\r", ""), "\n") {
+    l = trim(line)
+    if l != "" && !starts_with(l, "#") {
+      i = index_of(l, " ")
+      if i == 64 {
+        name = trim(slice(l, i, len(l)))
+        if starts_with(name, "*") { name = slice(name, 1, len(name)) }
+        out[name] = lower(slice(l, 0, 64))
+      }
+    }
+  }
+  return out
+}
+
+fn pf_check(cfg, flag_url) {
+  url = pf_update_url(cfg, flag_url)
+  text = null
+  try { text = pf_fetch_text(url) } catch e {
+    hint = url == PF_DEFAULT_UPDATE_URL ? " (this is the placeholder feed: set \"update\": {\"url\": ...} in the config, $DBDOC_UPDATE_URL or --url to your releases feed)" : ""
+    throw "cannot read the release feed: " + str(e) + hint
+  }
+  rel = pf_parse_release(text, url)
+  cmp = pf_version_cmp(rel["version"], DBDOC_VERSION)
+  return {"current": DBDOC_VERSION, "latest": rel["version"], "newer": cmp > 0, "release": rel, "feed": url, "platform": pf_platform()}
+}
+
+# ---- installed layout ---------------------------------------------------------------------------
+# install.ps1 / install.sh create:  <install>/versions/<version>/  (one folder per version)
+#                                   <install>/current              (the active version, one line)
+#                                   <install>/previous             (the version before the last update)
+#                                   <install>/bin/dbdoc[.cmd]      (the shim on PATH)
+
+fn pf_install_dir() {
+  e = env_get("DBDOC_INSTALL")
+  if !blank(e) { return e }
+  root = env_get("DBDOC_ROOT")
+  if blank(root) { return null }
+  while ends_with(root, "/") || ends_with(root, "\\") { root = slice(root, 0, len(root) - 1) }
+  cand = pf_dirname(pf_dirname(root))
+  if fileExists(pathJoin(cand, "current")) && pf_is_dir(pathJoin(cand, "versions")) { return cand }
+  return null
+}
+
+fn pf_read_pointer(install, name) {
+  p = pathJoin(install, name)
+  if !fileExists(p) { return null }
+  v = trim(readFile(p))
+  return v == "" ? null : v
+}
+
+# The folder inside an extracted archive that holds dbdoc.killer (the archive's top folder).
+fn pf_find_app_root(dir) {
+  if fileExists(pathJoin(dir, "dbdoc.killer")) { return dir }
+  for n in listDir(dir) {
+    p = pathJoin(dir, n)
+    if pf_is_dir(p) && fileExists(pathJoin(p, "dbdoc.killer")) { return p }
+  }
+  return null
+}
+
+fn pf_extract(archive, dest) {
+  mkdir(dest)
+  cmd = ["tar", "-xf", archive, "-C", dest]
+  if ends_with(lower(archive), ".tar.gz") || ends_with(lower(archive), ".tgz") { cmd = ["tar", "-xzf", archive, "-C", dest] }
+  r = proc_run(cmd, {"timeout_ms": 300000})
+  if !r["ok"] { throw "could not unpack " + archive + ": " + trim(r["stderr"]) }
+}
+
+# Keeps only the active and the previous version folders.
+fn pf_prune_versions(install) {
+  keep = [pf_read_pointer(install, "current"), pf_read_pointer(install, "previous")]
+  removed = []
+  vdir = pathJoin(install, "versions")
+  for n in listDir(vdir) {
+    if !(n in keep) {
+      try {
+        deleteFile(pathJoin(vdir, n))
+        push(removed, n)
+      } catch e { }
+    }
+  }
+  return removed
+}
+
+# Downloads, verifies and activates a release. opts: {url, install, platform, force}.
+# Never called without the user's explicit yes (see pf_cli_update).
+fn pf_update(cfg, opts) {
+  install = opts["install"]
+  if blank(install) { install = pf_install_dir() }
+  if blank(install) {
+    throw "this dbdoc is not an installed copy (no <install>/current next to versions/). Install it with install.ps1 / install.sh, or update a source checkout yourself."
+  }
+  chk = pf_check(cfg, opts["url"])
+  rel = chk["release"]
+  cur = pf_read_pointer(install, "current")
+  if cur == null { cur = DBDOC_VERSION }
+  if pf_version_cmp(rel["version"], cur) <= 0 && opts["force"] != true {
+    return {"updated": false, "current": cur, "latest": rel["version"], "message": f"dbdoc {cur} is up to date (latest {rel['version']})"}
+  }
+  plat = opts["platform"]
+  if blank(plat) { plat = pf_platform() }
+  asset = pf_pick_asset(rel, plat)
+  if asset == null { throw f"release {rel['version']} has no archive for {plat} (expected {pf_archive_name(rel['version'], plat)})" }
+  sums_url = rel["assets"]["SHA256SUMS"]
+  if sums_url == null { throw f"release {rel['version']} has no SHA256SUMS file; refusing to install an unverified download" }
+  dl = pathJoin(install, "downloads")
+  mkdir(dl)
+  sums = pf_parse_sums(pf_fetch_text(sums_url))
+  want = sums[asset["name"]]
+  if want == null { throw f"SHA256SUMS of release {rel['version']} does not list {asset['name']}" }
+  file = pathJoin(dl, asset["name"])
+  if fileExists(file) { deleteFile(file) }
+  pf_fetch_file(asset["url"], file)
+  got = pf_sha256_file(file)
+  if got != want {
+    deleteFile(file)
+    throw f"checksum mismatch for {asset['name']}: expected {want}, got {got}. The download was deleted."
+  }
+  vdir = pathJoin(install, "versions")
+  mkdir(vdir)
+  stage = pathJoin(vdir, rel["version"] + ".staging-" + str(time_ms()))
+  pf_extract(file, stage)
+  app = pf_find_app_root(stage)
+  if app == null {
+    deleteFile(stage)
+    throw f"{asset['name']} does not contain dbdoc.killer"
+  }
+  final = pathJoin(vdir, rel["version"])
+  if fileExists(final) && rel["version"] != cur { deleteFile(final) }
+  if !fileExists(final) { renameFile(app, final) }
+  if fileExists(stage) { deleteFile(stage) }
+  if !pf_is_windows() {
+    try { proc_run(["chmod", "+x", pathJoin(final, "dbdoc"), pathJoin(final, "killer")], {"timeout_ms": 10000}) } catch e { }
+  }
+  if rel["version"] != cur { pf_write_atomic(pathJoin(install, "previous"), cur + "\n") }
+  # The switch itself is one rename of a one-line file.
+  pf_write_atomic(pathJoin(install, "current"), rel["version"] + "\n")
+  deleteFile(file)
+  removed = pf_prune_versions(install)
+  return {"updated": true, "from": cur, "to": rel["version"], "install": install, "sha256": got, "asset": asset["name"], "pruned": removed,
+    "message": f"updated dbdoc {cur} -> {rel['version']} (sha256 verified). `dbdoc update --rollback` goes back to {cur}."}
+}
+
+fn pf_rollback(install) {
+  if blank(install) { install = pf_install_dir() }
+  if blank(install) { throw "this dbdoc is not an installed copy; nothing to roll back" }
+  cur = pf_read_pointer(install, "current")
+  prev = pf_read_pointer(install, "previous")
+  if prev == null || !pf_is_dir(pathJoin(pathJoin(install, "versions"), prev)) { throw "there is no previous version to go back to" }
+  pf_write_atomic(pathJoin(install, "previous"), cur + "\n")
+  pf_write_atomic(pathJoin(install, "current"), prev + "\n")
+  return {"from": cur, "to": prev}
+}
+
+# ---- prebuilt UI page -----------------------------------------------------------------------------
+# `killer run tools/release.killer ui` (and every release build) writes ui_app/page.html plus
+# ui_app/page.hash, a SHA-256 over the ui_app/*.killer sources. `dbdoc ui` serves that page when the
+# hash still matches and compiles the sources otherwise (DBDOC_UI_DEV=1 always compiles).
+
+fn pf_ui_hash(dir) {
+  names = sorted(filter(listDir(dir), fn(n) { return ends_with(lower(n), ".killer") }))
+  parts = ["dbdoc-ui-v1"]
+  for n in names { push(parts, n + ":" + sha256(readFile(pathJoin(dir, n)))) }
+  return sha256(join(parts, "\n"))
+}
+
+fn pf_ui_prebuilt(entry) {
+  if env_get("DBDOC_UI_DEV") == "1" || env_get("DBDOC_UI_PREBUILT") == "0" { return null }
+  dir = pf_dirname(entry)
+  page = pathJoin(dir, "page.html")
+  hp = pathJoin(dir, "page.hash")
+  if !fileExists(page) || !fileExists(hp) { return null }
+  try {
+    if trim(readFile(hp)) != pf_ui_hash(dir) { return null }
+    return readFile(page)
+  } catch e { return null }
+}
+
+# Compiles the UI once and stores it next to the sources. Returns {path, hash, bytes, ms}.
+fn pf_ui_prebuild(entry) {
+  started = time_ms()
+  dir = pf_dirname(entry)
+  html = js_html_page(js_compile_file(entry), "dbdoc")
+  h = pf_ui_hash(dir)
+  pf_write_atomic(pathJoin(dir, "page.html"), html)
+  pf_write_atomic(pathJoin(dir, "page.hash"), h + "\n")
+  return {"path": pathJoin(dir, "page.html"), "hash": h, "bytes": len(html), "ms": time_ms() - started}
+}
+
+# ---- team saved queries -------------------------------------------------------------------------
+# dbdoc.queries.kore next to the config is the team file (commit it with the config);
+# dbdoc.queries.local.kore is personal (keep it out of version control, like *.local.json).
+
+PF_Q_COLS = ["id", "name", "folder", "tags", "description", "target_type", "target", "sql", "updated_at"]
+
+fn pf_q_paths(cfg_path) {
+  dir = blank(cfg_path) ? dbdoc_dir() : pf_dirname(cfg_path)
+  return {"team": pathJoin(dir, "dbdoc.queries.kore"), "local": pathJoin(dir, "dbdoc.queries.local.kore")}
+}
+
+fn pf_q_paths_for(flag_config) {
+  p = null
+  try { p = resolve_config_path(flag_config) } catch e { p = null }
+  return pf_q_paths(p)
+}
+
+# The {{name}} parameters of a query text, in order of first use.
+fn pf_q_params(text) {
+  out = []
+  parts = split(str(text), "{{")
+  i = 1
+  while i < len(parts) {
+    seg = parts[i]
+    j = index_of(seg, "}}")
+    if j > 0 {
+      nm = trim(slice(seg, 0, j))
+      ok = nm != ""
+      for ch in split(lower(nm), "") { if !contains("abcdefghijklmnopqrstuvwxyz0123456789_", ch) { ok = false } }
+      if ok && !(nm in out) { push(out, nm) }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+fn pf_q_tags(v) {
+  items = []
+  if type(v) == "array" { items = v } else if !blank(v) { items = split(str(v), ",") }
+  out = []
+  for t in items {
+    s = lower(trim(str(t)))
+    if s != "" && !(s in out) { push(out, s) }
+  }
+  return out
+}
+
+fn pf_q_normalize(q) {
+  if type(q) != "dict" { throw "a saved query must be an object" }
+  name = trim(str(q["name"] == null ? "" : q["name"]))
+  if name == "" { throw "a saved query needs a name" }
+  if len(name) > 200 { throw "the name of a saved query can have at most 200 characters" }
+  sql = q["sql"] == null ? "" : str(q["sql"])
+  if trim(sql) == "" { throw "a saved query needs its query text" }
+  ty = blank(q["target_type"]) ? null : lower(trim(str(q["target_type"])))
+  if ty != null && !(ty in TARGET_TYPES) { throw f"unknown target type {ty} (one of {join(TARGET_TYPES, ', ')})" }
+  folder = trim(replace(str(q["folder"] == null ? "" : q["folder"]), "\\", "/"))
+  while starts_with(folder, "/") { folder = slice(folder, 1, len(folder)) }
+  while ends_with(folder, "/") { folder = slice(folder, 0, len(folder) - 1) }
+  id = blank(q["id"]) ? slice(replace(uuid(), "-", ""), 0, 12) : str(q["id"])
+  return {"id": id, "name": name, "folder": folder, "tags": pf_q_tags(q["tags"]),
+    "description": blank(q["description"]) ? "" : str(q["description"]),
+    "target_type": ty, "target": blank(q["target"]) ? null : str(q["target"]), "sql": sql,
+    "params": pf_q_params(sql), "updated_at": blank(q["updated_at"]) ? pf_now_iso() : str(q["updated_at"])}
+}
+
+fn pf_q_read(path) {
+  if !fileExists(path) { return [] }
+  names = map(kore2_schema(path), fn(c) { return c["name"] })
+  out = []
+  for row in kore2_read(path) {
+    d = {}
+    i = 0
+    for n in names {
+      d[n] = row[i]
+      i = i + 1
+    }
+    d["tags"] = pf_q_tags(d["tags"])
+    if d["folder"] == null { d["folder"] = "" }
+    if d["description"] == null { d["description"] = "" }
+    d["params"] = pf_q_params(d["sql"])
+    push(out, d)
+  }
+  return out
+}
+
+fn pf_q_sort(list) {
+  return sorted(list, fn(q) { return lower(q["folder"] + "/" + q["name"]) })
+}
+
+# Writes the whole file (temp file + rename); the file it replaces is kept as <file>.bak.
+fn pf_q_write(path, list) {
+  rows = []
+  for q in pf_q_sort(list) {
+    push(rows, {"id": q["id"], "name": q["name"], "folder": q["folder"], "tags": join(q["tags"], ","), "description": q["description"],
+      "target_type": q["target_type"], "target": q["target"], "sql": q["sql"], "updated_at": q["updated_at"]})
+  }
+  d = pf_dirname(path)
+  if !fileExists(d) { mkdir(d) }
+  if fileExists(path) { fileCopy(path, path + ".bak") }
+  tmp = path + ".tmp-" + str(time_ms()) + ".kore"
+  kore2_write(tmp, PF_Q_COLS, rows)
+  renameFile(tmp, path)
+}
+
+# Adds or replaces (same id, or same folder + name) a query. Returns the stored query.
+fn pf_q_upsert(path, q) {
+  n = pf_q_normalize(q)
+  n["updated_at"] = pf_now_iso()
+  keep = filter(pf_q_read(path), fn(x) { return x["id"] != n["id"] && !(lower(x["name"]) == lower(n["name"]) && x["folder"] == n["folder"]) })
+  push(keep, n)
+  pf_q_write(path, keep)
+  return n
+}
+
+# Finds one query by id, "folder/name" or name (case-insensitive). Throws when several match.
+fn pf_q_find(list, key) {
+  k = lower(trim(str(key)))
+  for q in list { if lower(q["id"]) == k { return q } }
+  hits = filter(list, fn(q) { return lower(q["folder"] == "" ? q["name"] : q["folder"] + "/" + q["name"]) == k })
+  if len(hits) == 0 { hits = filter(list, fn(q) { return lower(q["name"]) == k }) }
+  if len(hits) > 1 { throw f"several saved queries are called {key}; use folder/name or the id" }
+  return len(hits) == 1 ? hits[0] : null
+}
+
+fn pf_q_delete(path, key) {
+  list = pf_q_read(path)
+  q = pf_q_find(list, key)
+  if q == null { throw f"no saved query {key} in {path}" }
+  pf_q_write(path, filter(list, fn(x) { return x["id"] != q["id"] }))
+  return q
+}
+
+fn pf_q_is_number(v) {
+  s = trim(str(v))
+  if s == "" { return false }
+  seen_digit = false
+  i = 0
+  for ch in split(s, "") {
+    if contains("0123456789", ch) { seen_digit = true } else if !((ch == "-" || ch == "+") && i == 0) && ch != "." { return false }
+    i = i + 1
+  }
+  return seen_digit
+}
+
+# Fills {{name}} parameters. For SQL a value becomes a literal: numbers stay bare, text is quoted
+# ('it''s'); a placeholder already inside quotes ('{{name}}') gets the escaped text only.
+fn pf_q_fill(text, values, lang) {
+  out = str(text)
+  for p in pf_q_params(text) {
+    v = values[p]
+    if v == null { throw f"missing parameter {p} (pass --param {p}=VALUE)" }
+    s = str(v)
+    esc = replace(s, "'", "''")
+    lit = s
+    if lang == "sql" || lang == null { lit = pf_q_is_number(s) ? trim(s) : "'" + esc + "'" }
+    for ph in ["{{" + p + "}}", "{{ " + p + " }}"] {
+      if lang == "sql" || lang == null { out = replace(out, "'" + ph + "'", "'" + esc + "'") }
+      out = replace(out, ph, lit)
+    }
+  }
+  return out
+}
+
+# Everything the UI needs: both files and where they are.
+fn pf_q_all(flag_config) {
+  paths = pf_q_paths_for(flag_config)
+  return {"team": pf_q_read(paths["team"]), "local": pf_q_read(paths["local"]), "team_path": paths["team"], "local_path": paths["local"]}
+}
+
+# /api/queries: GET lists; POST {query, scope: team|local} saves; POST {delete: id, scope} or
+# DELETE ?id=..&scope=.. removes. Changes are recorded in the activity log.
+fn pf_api_queries(flag_config, method, query, body) {
+  if method == "GET" { return pf_q_all(flag_config) }
+  paths = pf_q_paths_for(flag_config)
+  scope = "team"
+  key = null
+  if method == "DELETE" {
+    if query["scope"] != null { scope = query["scope"] }
+    key = query["id"]
+  } else if method == "POST" {
+    if body["scope"] != null { scope = body["scope"] }
+    key = body["delete"]
+  } else {
+    return null
+  }
+  if scope != "team" && scope != "local" { throw "scope must be team or local" }
+  path = paths[scope]
+  started = time_ms()
+  if key != null {
+    q = pf_q_delete(path, key)
+    log_event({"source": "ui", "action": "saved query", "target": q["target"], "type": q["target_type"], "ok": true, "ms": time_ms() - started, "text": f"delete {scope}: {q['name']}"})
+  } else {
+    q = pf_q_upsert(path, body["query"])
+    log_event({"source": "ui", "action": "saved query", "target": q["target"], "type": q["target_type"], "ok": true, "ms": time_ms() - started, "text": f"save {scope}: {q['name']}"})
+  }
+  r = pf_q_all(flag_config)
+  r["saved"] = q
+  return r
+}
+
+# ---- CLI: version --check, update, saved ---------------------------------------------------------
+
+PF_CMDS = ["update", "saved"]
+
+# Handles `dbdoc update`, `dbdoc saved ...` and `dbdoc version --check`; returns null for anything
+# else so the normal command parser runs.
+fn pf_cli(argv) {
+  cmd = null
+  i = 0
+  while i < len(argv) && cmd == null {
+    a = argv[i]
+    if a == "--config" { i = i + 2 } else if starts_with(a, "--") { i = i + 1 } else { cmd = a }
+  }
+  if cmd == null { return null }
+  if cmd == "version" && !("--check" in argv) { return null }
+  if cmd != "version" && !(cmd in PF_CMDS) { return null }
+  o = pf_parse(argv)
+  if cmd == "version" { return pf_cli_check(o) }
+  if cmd == "update" { return pf_cli_update(o) }
+  return pf_cli_saved(o)
+}
+
+fn pf_parse(argv) {
+  o = {"config": null, "format": "table", "max_rows": 500, "timeout": 300, "url": null, "yes": false, "rollback": false, "force": false,
+    "params": {}, "target": null, "type": null, "folder": null, "tags": null, "description": null, "mine": false, "file": null, "pos": []}
+  takes = ["--config", "--max-rows", "--timeout", "--url", "--param", "--target", "--type", "--folder", "--tags", "--description", "--file"]
+  flags = {"--yes": "yes", "-y": "yes", "--rollback": "rollback", "--force": "force", "--mine": "mine", "--check": "check"}
+  i = 0
+  n = len(argv)
+  while i < n {
+    a = argv[i]
+    if a in takes {
+      if i + 1 >= n { throw a + " needs a value" }
+      v = argv[i + 1]
+      i = i + 2
+      if a == "--param" {
+        j = index_of(v, "=")
+        if j <= 0 { throw "--param needs NAME=VALUE" }
+        o["params"][trim(slice(v, 0, j))] = slice(v, j + 1, len(v))
+      } else if a == "--max-rows" || a == "--timeout" {
+        num = null
+        try { num = int(v) } catch e { num = null }
+        if num == null || num < 1 { throw a + " needs a positive number" }
+        o[a == "--max-rows" ? "max_rows" : "timeout"] = num
+      } else {
+        o[replace(a, "--", "")] = v
+      }
+    } else {
+      i = i + 1
+      if a == "--json" {
+        o["format"] = "json"
+      } else if a == "--csv" {
+        o["format"] = "csv"
+      } else if flags[a] != null {
+        o[flags[a]] = true
+      } else if starts_with(a, "--") {
+        throw "unknown option " + a
+      } else {
+        push(o["pos"], a)
+      }
+    }
+  }
+  return o
+}
+
+fn pf_cfg_optional(o) {
+  try { return load_config(o["config"])["config"] } catch e { return {} }
+}
+
+fn pf_cli_check(o) {
+  r = pf_check(pf_cfg_optional(o), o["url"])
+  println("dbdoc " + r["current"])
+  if r["newer"] {
+    println(f"  a newer release is available: {r['latest']} ({r['platform']}: {pf_archive_name(r['latest'], r['platform'])})")
+    if !blank(r["release"]["url"]) { println("  notes: " + r["release"]["url"]) }
+    println("  install it with: dbdoc update")
+  } else {
+    println(f"  up to date (latest release {r['latest']})")
+  }
+  return 0
+}
+
+fn pf_confirm(text) {
+  line = null
+  try { line = readline_prompt(text + " [y/N] ") } catch e { line = null }
+  return line != null && (lower(trim(line)) == "y" || lower(trim(line)) == "yes")
+}
+
+fn pf_cli_update(o) {
+  if o["rollback"] {
+    r = pf_rollback(null)
+    println(f"dbdoc {r['from']} -> {r['to']} (rolled back)")
+    return 0
+  }
+  cfg = pf_cfg_optional(o)
+  chk = pf_check(cfg, o["url"])
+  install = pf_install_dir()
+  cur = DBDOC_VERSION
+  if install != null && pf_read_pointer(install, "current") != null { cur = pf_read_pointer(install, "current") }
+  if pf_version_cmp(chk["latest"], cur) <= 0 && !o["force"] {
+    println(f"dbdoc {cur} is up to date (latest release {chk['latest']})")
+    return 0
+  }
+  if install == null {
+    throw "this dbdoc is not an installed copy (no <install>/current next to versions/). Install it with install.ps1 / install.sh, or update a source checkout yourself."
+  }
+  println(f"dbdoc {cur} -> {chk['latest']}: {pf_archive_name(chk['latest'], chk['platform'])} from {chk['feed']}")
+  println(f"  into {install} (the current version stays as the backup for `dbdoc update --rollback`)")
+  if !o["yes"] && !pf_confirm("Download, verify and switch now?") {
+    println("nothing changed")
+    return 1
+  }
+  r = pf_update(cfg, {"url": o["url"], "install": install, "force": o["force"]})
+  println(r["message"])
+  return 0
+}
+
+fn pf_lang_of(ty) {
+  d = DRIVERS[ty]
+  return d == null ? null : d["lang"]
+}
+
+fn pf_cli_saved(o) {
+  pos = o["pos"]
+  sub = len(pos) > 1 ? pos[1] : "list"
+  paths = pf_q_paths_for(o["config"])
+  if sub == "list" || sub == "ls" {
+    rows = []
+    for scope in ["team", "local"] {
+      for q in pf_q_read(paths[scope]) {
+        push(rows, {"scope": scope == "team" ? "team" : "mine", "folder": q["folder"], "name": q["name"], "target": q["target"] == null ? (q["target_type"] == null ? "" : "(" + q["target_type"] + ")") : q["target"],
+          "params": join(q["params"], ", "), "tags": join(q["tags"], ", "), "description": q["description"], "id": q["id"]})
+      }
+    }
+    if len(rows) == 0 && o["format"] == "table" {
+      println("no saved queries yet. Add one with: dbdoc saved add <name> \"select ...\" [--target T] [--folder F] [--tags a,b]")
+      eprintln("  team file: " + paths["team"])
+      return 0
+    }
+    println(format_result(["scope", "folder", "name", "target", "params", "tags", "description", "id"], rows, o["format"]))
+    if o["format"] == "table" { eprintln(f"  team: {paths['team']}\n  mine: {paths['local']}") }
+    return 0
+  }
+  if sub == "add" {
+    if len(pos) < 3 { throw "usage: dbdoc saved add <name> (<query text> | --file F) [--target T] [--type T] [--folder F] [--tags a,b] [--description D] [--mine]" }
+    text = o["file"] != null ? readFile(o["file"]) : join(slice(pos, 3, len(pos)), " ")
+    ty = o["type"]
+    if ty == null && o["target"] != null {
+      try {
+        cfg = load_config(o["config"])["config"]
+        ty = get_target(cfg, o["target"])["type"]
+      } catch e { ty = null }
+    }
+    scope = o["mine"] ? "local" : "team"
+    q = pf_q_upsert(paths[scope], {"name": pos[2], "sql": text, "target": o["target"], "target_type": ty, "folder": o["folder"], "tags": o["tags"], "description": o["description"]})
+    println(f"saved {q['name']} ({scope == 'team' ? 'team' : 'mine'}) to {paths[scope]}" + (len(q["params"]) > 0 ? "; parameters: " + join(q["params"], ", ") : ""))
+    return 0
+  }
+  if sub == "rm" || sub == "delete" {
+    if len(pos) < 3 { throw "usage: dbdoc saved rm <name> [--mine]" }
+    scope = o["mine"] ? "local" : "team"
+    q = pf_q_delete(paths[scope], pos[2])
+    println(f"deleted {q['name']} from {paths[scope]} (the old file is kept as .bak)")
+    return 0
+  }
+  if sub == "run" {
+    if len(pos) < 3 { throw "usage: dbdoc saved run <name> [target] [--param NAME=VALUE]..." }
+    q = pf_q_find(pf_q_read(paths["local"]), pos[2])
+    if q == null { q = pf_q_find(pf_q_read(paths["team"]), pos[2]) }
+    if q == null { throw f"no saved query {pos[2]} (see `dbdoc saved list`)" }
+    loaded = load_config(o["config"])
+    problems = validate_config(loaded["config"])
+    if len(problems) > 0 { throw "config problems in " + loaded["path"] + ":\n  - " + join(problems, "\n  - ") }
+    cfg = loaded["config"]
+    name = len(pos) > 3 ? pos[3] : q["target"]
+    if blank(name) { throw f"{q['name']} has no target; pass one: dbdoc saved run {pos[2]} <target>" }
+    t = get_target(cfg, name)
+    if q["target_type"] != null && q["target_type"] != t["type"] { throw f"{q['name']} is written for {q['target_type']}, but {name} is {t['type']}" }
+    text = pf_q_fill(q["sql"], o["params"], pf_lang_of(t["type"]))
+    started = time_ms()
+    r = null
+    err = null
+    try { r = run_query(cfg, name, t, text, o["max_rows"], o["timeout"]) } catch e { err = str(e) }
+    log_event({"source": "cli", "action": "query", "target": name, "type": t["type"], "ok": err == null, "ms": time_ms() - started, "rows": r == null ? null : len(r["rows"]), "error": err, "text": "saved " + q["name"] + ": " + text})
+    if err != null { throw err }
+    println(format_result(r["columns"], r["rows"], o["format"]))
+    if o["format"] == "table" { eprintln(f"{name}: {q['name']}, {time_ms() - started} ms") }
+    return 0
+  }
+  throw f"unknown saved command {sub} (list, run, add, rm)"
+}

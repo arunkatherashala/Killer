@@ -1,0 +1,121 @@
+# A canned Trino coordinator: the REST statement protocol (POST /v1/statement, then GET nextUri
+# pages until there is none; DELETE on nextUri cancels). Answers are shaped like real Trino 4xx
+# responses: a QUEUED first answer without data, columns before data, 1000-row pages, errors as
+# a FAILED page with errorName, and a never-ending query ("slow") for the timeout/cancel test.
+
+MK_TR = {"n": 0, "queries": {}, "cancels": [], "last_headers": null, "statements": []}
+
+fn mk_tr_col(name, ty) {
+  return {"name": name, "type": ty, "typeSignature": {"rawType": ty, "arguments": []}}
+}
+
+fn mk_tr_orders(n) {
+  rows = []
+  regions = ["east", "west", "north", "south"]
+  for i in range(n) {
+    id = i + 1
+    push(rows, [id, str(id * 3) + "." + str(10 + id % 90), regions[id % 4], id % 3 == 0, "2024-03-0" + str(1 + id % 9) + " 10:15:00.000"])
+  }
+  return rows
+}
+
+MK_TR_PLAN = {"0": {"id": "9", "name": "Output", "descriptor": {"columnNames": "[region, total]"}, "outputs": [{"symbol": "region", "type": "varchar"}, {"symbol": "sum", "type": "decimal(38,2)"}], "details": [], "estimates": [{"outputRowCount": 4.0, "outputSizeInBytes": 96.0, "cpuCost": 96.0, "memoryCost": 0.0, "networkCost": 0.0}],
+  "children": [{"id": "4", "name": "Aggregate", "descriptor": {"type": "FINAL", "keys": "[region]"}, "outputs": [], "details": ["sum := sum(amount)"], "estimates": [{"outputRowCount": 4.0, "outputSizeInBytes": 96.0, "cpuCost": 2500.0, "memoryCost": 96.0, "networkCost": 0.0}],
+    "children": [{"id": "0", "name": "TableScan", "descriptor": {"table": "hive:sales:orders"}, "outputs": [], "details": ["amount := amount:decimal(10,2):REGULAR", "region := region:varchar:REGULAR"], "estimates": [{"outputRowCount": 2500.0, "outputSizeInBytes": 60000.0, "cpuCost": 60000.0, "memoryCost": 0.0, "networkCost": 0.0}], "children": []}]}]}}
+
+# -> {columns, data, error, slow} for one statement.
+fn mk_tr_answer(sql) {
+  s = lower(sql)
+  if mk_has(s, "slow_table") { return {"slow": true} }
+  if mk_has(s, "no_such_table") {
+    return {"error": {"message": "line 1:15: Table 'hive.sales.no_such_table' does not exist", "errorCode": 46, "errorName": "TABLE_NOT_FOUND", "errorType": "USER_ERROR"}}
+  }
+  if mk_has(s, "explain analyze") {
+    return {"columns": [mk_tr_col("Query Plan", "varchar")], "data": [["Fragment 1 [HASH]\n    CPU: 12.00ms, Input: 2500 rows (58.59kB); Output: 4 rows\n    Aggregate[type = FINAL, keys = [region]]\n        TableScan[table = hive:sales:orders]\n            Input: 2500 rows (58.59kB)"]]}
+  }
+  if mk_has(s, "explain (format json)") {
+    return {"columns": [mk_tr_col("Query Plan", "varchar")], "data": [[json_stringify(MK_TR_PLAN)]]}
+  }
+  if mk_has(s, "explain") {
+    return {"columns": [mk_tr_col("Query Plan", "varchar")], "data": [["Fragment 0 [SINGLE]\n    Output[columnNames = [region, total]]\n        TableScan[table = hive:sales:orders]"]]}
+  }
+  if mk_has(s, "information_schema.columns") {
+    return {"columns": [mk_tr_col("name", "varchar"), mk_tr_col("type", "varchar"), mk_tr_col("nullable", "varchar")],
+      "data": [["order_id", "bigint", "NO"], ["amount", "decimal(10,2)", "YES"], ["region", "varchar", "YES"], ["shipped", "boolean", "YES"], ["created_at", "timestamp(3)", "YES"]]}
+  }
+  if mk_has(s, "information_schema.tables") {
+    return {"columns": [mk_tr_col("schema", "varchar"), mk_tr_col("name", "varchar"), mk_tr_col("kind", "varchar")],
+      "data": [["sales", "customers", "base table"], ["sales", "daily_revenue", "view"], ["sales", "orders", "base table"]]}
+  }
+  if mk_has(s, "system.jdbc.tables") {
+    return {"columns": [mk_tr_col("schema", "varchar"), mk_tr_col("name", "varchar"), mk_tr_col("kind", "varchar")],
+      "data": [["hive.sales", "orders", "table"], ["iceberg.web", "events", "table"]]}
+  }
+  if mk_has(s, "current_user") {
+    return {"columns": [mk_tr_col("login", "varchar"), mk_tr_col("version", "varchar")], "data": [["analyst", "435"]]}
+  }
+  if mk_has(s, "from orders") || mk_has(s, "from \"sales\".\"orders\"") {
+    return {"columns": [mk_tr_col("order_id", "bigint"), mk_tr_col("amount", "decimal(10,2)"), mk_tr_col("region", "varchar"), mk_tr_col("shipped", "boolean"), mk_tr_col("created_at", "timestamp(3)")],
+      "data": mk_tr_orders(2500)}
+  }
+  return {"columns": [mk_tr_col("_col0", "integer")], "data": [[1]]}
+}
+
+fn mk_tr_stats(state, rows) {
+  return {"state": state, "queued": state == "QUEUED", "scheduled": state != "QUEUED", "nodes": 1, "totalSplits": 4, "completedSplits": 4, "cpuTimeMillis": 12, "wallTimeMillis": 20, "elapsedTimeMillis": 37, "processedRows": rows, "processedBytes": rows * 24, "peakMemoryBytes": 4096}
+}
+
+fn mk_tr_handle(req) {
+  p = req["path"]
+  m = req["method"]
+  base = mk_base(req)
+  if m == "POST" && p == "/v1/statement" {
+    MK_TR["last_headers"] = req["headers"]
+    auth = req["headers"]["authorization"]
+    if auth != null && auth == "Basic " + b64_encode("analyst:wrong-password") { return mk_text(401, "Unauthorized") }
+    sql = str(req["body"])
+    push(MK_TR["statements"], sql)
+    MK_TR["n"] = MK_TR["n"] + 1
+    id = "20240301_101500_" + str(10000 + MK_TR["n"]) + "_mocks"
+    MK_TR["queries"][id] = mk_tr_answer(sql)
+    return mk_json(200, {"id": id, "infoUri": base + "/ui/query.html?" + id, "nextUri": base + "/v1/statement/queued/" + id + "/y1/1", "stats": mk_tr_stats("QUEUED", 0), "warnings": []})
+  }
+  if starts_with(p, "/v1/statement/") {
+    parts = split(p, "/")
+    id = parts[4]
+    q = MK_TR["queries"][id]
+    if m == "DELETE" {
+      push(MK_TR["cancels"], id)
+      return {"status": 204, "headers": {}, "body": ""}
+    }
+    if q == null { return mk_text(404, "Query not found") }
+    k = int(parts[len(parts) - 1])
+    info = base + "/ui/query.html?" + id
+    if q["slow"] == true {
+      return mk_json(200, {"id": id, "infoUri": info, "nextUri": base + "/v1/statement/executing/" + id + "/y2/" + str(k + 1), "stats": mk_tr_stats("RUNNING", 0)})
+    }
+    if q["error"] != null {
+      return mk_json(200, {"id": id, "infoUri": info, "stats": mk_tr_stats("FAILED", 0), "error": q["error"]})
+    }
+    data = q["data"]
+    # page 1: columns, no data (still running); page 2..: 1000 rows each.
+    out = {"id": id, "infoUri": info, "columns": q["columns"]}
+    if k == 1 {
+      out["nextUri"] = base + "/v1/statement/executing/" + id + "/y2/2"
+      out["stats"] = mk_tr_stats("RUNNING", 0)
+      return mk_json(200, out)
+    }
+    from = (k - 2) * 1000
+    to = from + 1000
+    if to > len(data) { to = len(data) }
+    out["data"] = slice(data, from, to)
+    if to < len(data) {
+      out["nextUri"] = base + "/v1/statement/executing/" + id + "/y2/" + str(k + 1)
+      out["stats"] = mk_tr_stats("RUNNING", to)
+    } else {
+      out["stats"] = mk_tr_stats("FINISHED", len(data))
+    }
+    return mk_json(200, out)
+  }
+  return mk_text(404, "not found")
+}
