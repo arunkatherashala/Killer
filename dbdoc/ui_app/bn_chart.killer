@@ -1,0 +1,206 @@
+# Perf lab charts: log-scale latency histogram (one run, or A/B overlaid) and the per-second
+# throughput timeline. Plain SVG with grow/draw animations and data-tip tooltips (wow_tip_host).
+
+BN_W = 560
+BN_H = 220
+
+fn bn_svg_root(W, H) {
+    return svg("svg", {"class": "bn-svg", "viewBox": "0 0 " + str(W) + " " + str(H), "preserveAspectRatio": "xMidYMid meet"})
+}
+
+fn bn_r1(x) { return str(round(x * 10) / 10) }
+
+# runs: [{"hist": {"per_decade", "buckets": [{k, lo, hi, n}]}, "cls": "one"|"a"|"b", "name": text,
+#         "marks": {"p50": ms, "p95": ms, "p99": ms} or null}]
+fn bn_hist_svg(runs) {
+    W = BN_W
+    H = BN_H
+    pd = 10
+    kmin = null
+    kmax = null
+    totals = []
+    for r in runs {
+        h = r["hist"]
+        if h != null && h["per_decade"] != null { pd = h["per_decade"] }
+        tot = 0
+        if h != null {
+            for b in h["buckets"] {
+                if kmin == null || b["k"] < kmin { kmin = b["k"] }
+                if kmax == null || b["k"] > kmax { kmax = b["k"] }
+                tot = tot + b["n"]
+            }
+        }
+        push(totals, tot)
+    }
+    if kmin == null { return el("div", {"class": "bn-empty", "text": "no successful runs to draw"}) }
+    # a little room on both sides so single-bucket runs still look like a histogram
+    kmin = kmin - 1
+    kmax = kmax + 1
+    share = len(runs) > 1
+    nb = kmax - kmin + 1
+    ml = 44
+    mr = 12
+    mt = 14
+    mb = 30
+    iw = W - ml - mr
+    ih = H - mt - mb
+    band = iw / nb
+    ymax = 0
+    for ri in range(len(runs)) {
+        h = runs[ri]["hist"]
+        if h != null {
+            for b in h["buckets"] {
+                v = share ? b["n"] * 100 / max(1, totals[ri]) : b["n"]
+                if v > ymax { ymax = v }
+            }
+        }
+    }
+    ticks = wow_nice_ticks(0, max(1, ymax), 4)
+    ytop = ticks[len(ticks) - 1]
+    sy = fn(v) { return mt + ih - v / ytop * ih }
+    root = bn_svg_root(W, H)
+    grid = svg("g", {"class": "grid"})
+    for t in ticks {
+        yy = sy(t)
+        append(grid, [svg("line", {"x1": ml, "x2": W - mr, "y1": yy, "y2": yy}),
+            svg("text", {"x": ml - 6, "y": yy + 3.5, "text-anchor": "end", "class": "tick"}, [share ? str(t) + "%" : wow_short(t)])])
+    }
+    append(root, [grid])
+    # x labels at every decade (and the half-decade when there is room)
+    xa = svg("g", {})
+    for k in range(kmin, kmax + 2) {
+        lab = null
+        km = ((k % pd) + pd) % pd
+        if km == 0 { lab = bn_ms(pow(10, k / pd)) }
+        if lab == null && nb <= 16 && km == pd / 2 { lab = bn_ms(pow(10, k / pd)) }
+        if lab != null {
+            x = ml + (k - kmin) * band
+            append(xa, [svg("line", {"x1": x, "x2": x, "y1": mt + ih, "y2": mt + ih + 4, "class": "axis"}),
+                svg("text", {"x": x, "y": mt + ih + 16, "text-anchor": "middle", "class": "tick"}, [lab])])
+        }
+    }
+    append(root, [xa])
+    bars = svg("g", {})
+    for ri in range(len(runs)) {
+        r = runs[ri]
+        h = r["hist"]
+        if h != null {
+            tot = max(1, totals[ri])
+            for b in h["buckets"] {
+                v = share ? b["n"] * 100 / tot : b["n"]
+                if b["n"] > 0 {
+                    x = ml + (b["k"] - kmin) * band
+                    yv = sy(v)
+                    bw = max(1, band - 2)
+                    if share { bw = max(1, band * 0.62) }
+                    off = share && r["cls"] == "b" ? band * 0.36 : 1
+                    tip = bn_ms(b["lo"]) + " .. " + bn_ms(b["hi"]) + "\n" + (r["name"] ?? "") + (r["name"] == null ? "" : ": ") + str(b["n"]) + " runs (" + str(round(b["n"] * 1000 / tot) / 10) + "%)"
+                    append(bars, [svg("rect", {"x": bn_r1(x + off), "y": bn_r1(yv), "width": bn_r1(bw), "height": bn_r1(max(1, mt + ih - yv)), "rx": "2",
+                        "class": "bar " + r["cls"], "style": "--d:" + str(min(b["k"] - kmin, 40) * 18) + "ms", "data-tip": tip})])
+                }
+            }
+        }
+    }
+    append(root, [bars])
+    # percentile markers of the first run (single-run view)
+    if len(runs) == 1 && runs[0]["marks"] != null {
+        mk = runs[0]["marks"]
+        for p in ["p50", "p95", "p99"] {
+            v = mk[p]
+            if v != null && v > 0 {
+                x = ml + (log10(v) * pd - kmin) * band
+                if x >= ml && x <= W - mr {
+                    append(root, [svg("line", {"x1": bn_r1(x), "x2": bn_r1(x), "y1": mt, "y2": mt + ih, "class": "pline " + p, "data-tip": p + " " + bn_ms(v)}),
+                        svg("text", {"x": bn_r1(x + 3), "y": mt + 9 + (p == "p95" ? 11 : (p == "p99" ? 22 : 0)), "class": "plab " + p}, [p])])
+                }
+            }
+        }
+    }
+    append(root, [svg("line", {"x1": ml, "x2": W - mr, "y1": mt + ih, "y2": mt + ih, "class": "axis"})])
+    return root
+}
+
+# Per-second throughput (area + line), p95 latency (right axis) and errors (red bars).
+fn bn_timeline_svg(tl) {
+    W = BN_W
+    H = BN_H
+    if tl == null || len(tl) == 0 { return el("div", {"class": "bn-empty", "text": "no timeline (the run was too short)"}) }
+    n = len(tl)
+    ml = 44
+    mr = 48
+    mt = 14
+    mb = 30
+    iw = W - ml - mr
+    ih = H - mt - mb
+    qmax = 1
+    lmax = 0
+    for p in tl {
+        if p["qps"] != null && p["qps"] > qmax { qmax = p["qps"] }
+        if p["err"] != null && p["err"] > qmax { qmax = p["err"] }
+        if p["p95"] != null && p["p95"] > lmax { lmax = p["p95"] }
+    }
+    qt = wow_nice_ticks(0, qmax, 4)
+    qtop = qt[len(qt) - 1]
+    lt = wow_nice_ticks(0, max(lmax, 0.001), 4)
+    ltop = lt[len(lt) - 1]
+    step = n > 1 ? iw / (n - 1) : 0
+    sx = fn(i) { return n > 1 ? ml + i * step : ml + iw / 2 }
+    sq = fn(v) { return mt + ih - v / qtop * ih }
+    sl = fn(v) { return mt + ih - v / ltop * ih }
+    root = bn_svg_root(W, H)
+    grid = svg("g", {"class": "grid"})
+    for t in qt {
+        yy = sq(t)
+        append(grid, [svg("line", {"x1": ml, "x2": W - mr, "y1": yy, "y2": yy}),
+            svg("text", {"x": ml - 6, "y": yy + 3.5, "text-anchor": "end", "class": "tick"}, [wow_short(t)])])
+    }
+    for t in lt {
+        append(grid, [svg("text", {"x": W - mr + 6, "y": sl(t) + 3.5, "text-anchor": "start", "class": "tick"}, [bn_ms(t)])])
+    }
+    append(root, [grid])
+    every = max(1, ceil(n / 8))
+    xa = svg("g", {})
+    for i in range(n) {
+        if i % every == 0 || i == n - 1 {
+            append(xa, [svg("text", {"x": bn_r1(sx(i)), "y": mt + ih + 16, "text-anchor": "middle", "class": "tick"}, [str(tl[i]["s"]) + "s"])])
+        }
+    }
+    append(root, [xa])
+    bw = max(2, min(18, (n > 1 ? step : iw) * 0.5))
+    errs = svg("g", {})
+    for i in range(n) {
+        e = tl[i]["err"] ?? 0
+        if e > 0 {
+            y = sq(e)
+            append(errs, [svg("rect", {"x": bn_r1(sx(i) - bw / 2), "y": bn_r1(y), "width": bn_r1(bw), "height": bn_r1(max(1, mt + ih - y)), "class": "errbar bar", "style": "--d:" + str(min(i, 40) * 15) + "ms"})])
+        }
+    }
+    append(root, [errs])
+    pts = []
+    lpts = []
+    for i in range(n) {
+        push(pts, [sx(i), sq(tl[i]["qps"] ?? 0)])
+        if tl[i]["p95"] != null { push(lpts, [sx(i), sl(tl[i]["p95"])]) }
+    }
+    if n == 1 {
+        # one second only: draw it as a flat segment so there is something to see
+        pts = [[ml, pts[0][1]], [ml + iw, pts[0][1]]]
+        if len(lpts) == 1 { lpts = [[ml, lpts[0][1]], [ml + iw, lpts[0][1]]] }
+    }
+    d = wow_chart_smooth(pts)
+    base = mt + ih
+    ad = d + " L" + bn_r1(pts[len(pts) - 1][0]) + " " + bn_r1(base) + " L" + bn_r1(pts[0][0]) + " " + bn_r1(base) + " Z"
+    append(root, [svg("path", {"d": ad, "class": "area"}), svg("path", {"d": d, "class": "line qps", "pathLength": "1"})])
+    if len(lpts) > 1 { append(root, [svg("path", {"d": wow_chart_smooth(lpts), "class": "line lat", "pathLength": "1"})]) }
+    hits = svg("g", {})
+    hw = n > 1 ? step : iw
+    for i in range(n) {
+        p = tl[i]
+        tip = "second " + str(p["s"]) + "\n" + app_fmt_num(p["qps"]) + " queries/s\n" + str(p["ok"]) + " ok, " + str(p["err"] ?? 0) + " errors"
+        if p["p50"] != null { tip = tip + "\np50 " + bn_ms(p["p50"]) + ", p95 " + bn_ms(p["p95"]) }
+        append(hits, [svg("rect", {"x": bn_r1(sx(i) - hw / 2), "y": mt, "width": bn_r1(max(2, hw)), "height": ih, "class": "hit", "data-tip": tip})])
+    }
+    append(root, [hits])
+    append(root, [svg("line", {"x1": ml, "x2": W - mr, "y1": mt + ih, "y2": mt + ih, "class": "axis"})])
+    return root
+}

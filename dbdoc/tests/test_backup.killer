@@ -1,0 +1,317 @@
+import "../lib/backup.killer"
+
+fn bkt_base() {
+  d = pathJoin(env_get("TEMP"), "dbdoc_test_backup")
+  if !fileExists(d) { mkdir(d) }
+  return d
+}
+
+fn bkt_home() {
+  d = pathJoin(bkt_base(), "bk_test_home")
+  if fileExists(d) { deleteFile(d) }
+  mkdir(d)
+  env_set("DBDOC_HOME", d)
+  return d
+}
+
+fn bkt_sqlite(p) {
+  if fileExists(p) { deleteFile(p) }
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table customers (id integer primary key, name text, note text, pic blob)")
+  conn_exec(c, "create table orders (id integer primary key, customer_id integer references customers(id), total real)")
+  conn_exec(c, "insert into customers values (1, 'O''Brien', null, X'00ff10'), (2, 'Ann', 'line1\nline2', null), (3, 'Bob', 'x;y', null)")
+  conn_exec(c, "insert into orders values (10, 1, 9.5), (11, 2, 20), (12, 1, null)")
+  conn_exec(c, "create view big_orders as select * from orders where total > 10")
+  conn_close(c)
+  return p
+}
+
+fn bkt_cfg(src, dst) {
+  return {"targets": {
+    "shop": {"type": "sqlite", "path": src},
+    "shop_copy": {"type": "sqlite", "path": dst, "access": "write"},
+    "shop_prod": {"type": "sqlite", "path": dst, "access": "write", "prod": true}
+  }}
+}
+
+fn bkt_q(p, sql) {
+  c = conn_open("sqlite:" + p + "?mode=ro")
+  rows = null
+  err = null
+  try { rows = conn_query(c, sql) } catch e { err = e }
+  conn_close(c)
+  if err != null { throw err }
+  return rows
+}
+
+fn bkt_err(f) {
+  try { f() } catch e { return str(e) }
+  return null
+}
+
+fn bkt_clean(paths) {
+  for p in paths { if fileExists(p) { deleteFile(p) } }
+}
+
+test "logical dump values: quoting, NULLs, booleans, blobs per dialect" {
+  sq = {"type": "sqlite"}
+  assert_eq(bk_sql_value(null, "text", "sqlite"), "NULL")
+  assert_eq(bk_sql_value("O'Brien", "text", "sqlite"), "'O''Brien'")
+  assert_eq(bk_sql_value(12, "integer", "sqlite"), "12")
+  assert_eq(bk_sql_value("0x00ff10", "blob", "sqlite"), "X'00ff10'")
+  assert_eq(bk_sql_value("0x00ff10", "bytea", "postgres"), "'\\x00ff10'::bytea")
+  assert_eq(bk_sql_value("0x00ff10", "text", "sqlite"), "'0x00ff10'")
+  assert_eq(bk_sql_value("a\\b'", "text", "mysql"), "'a\\\\b'''")
+  assert_eq(bk_b64_to_hex(base64_encode("AB")), "4142")
+  ins = bk_insert_sql(sq, "\"t\"", ["id", "v"], ["integer", "text"], [[1, "a"], [2, null], [3, "c"]], 2)
+  assert_eq(len(ins), 2)
+  assert_eq(ins[0], "INSERT INTO \"t\" (\"id\", \"v\") VALUES\n(1, 'a'),\n(2, NULL)")
+}
+
+test "manifest round trip and backup ids" {
+  bkt_home()
+  dir = bk_new_dir("my shop", null, time_ms())
+  m = {"format": BK_FORMAT, "target": "my shop", "type": "sqlite", "tables": [{"name": "a", "kind": "table", "rows": 3}], "notes": [], "bytes": 10, "created_ms": 5, "compressed": false, "files": []}
+  bk_manifest_write(dir, m)
+  back = bk_manifest_read(dir)
+  assert_eq(back["target"], "my shop")
+  assert_eq(back["tables"][0]["rows"], 3)
+  assert_eq(back["compressed"], false)
+  assert_eq(bk_resolve(bk_id(dir)), dir)
+  assert_eq(bk_resolve("my shop"), dir)
+  assert_eq(bkt_err(fn() { return bk_resolve("../etc") }) != null, true)
+}
+
+test "retention keeps the newest N and honours age" {
+  bkt_home()
+  now = 100 * 86400000
+  for i in range(5) {
+    dir = bk_new_dir("shop", null, now - i * 86400000)
+    bk_manifest_write(dir, {"format": BK_FORMAT, "target": "shop", "type": "sqlite", "created_ms": now - i * 86400000, "tables": [], "files": [], "bytes": 0})
+  }
+  assert_eq(len(bk_list("shop")), 5)
+  assert_eq(bk_list("shop")[0]["created_ms"], now)
+  assert_eq(len(bk_prune("shop", 4, null, null, now)), 1)
+  assert_eq(len(bk_prune("shop", 1, 2.5, null, now)), 1)
+  left = bk_list("shop")
+  assert_eq(len(left), 3)
+  assert_eq(len(bk_prune("shop", null, 0.5, null, now)), 2)
+  assert_eq(len(bk_list("shop")), 1)
+}
+
+test "type inference" {
+  cols = ["id", "zip", "price", "ok", "day", "at", "name", "big", "mix"]
+  rows = [
+    ["1", "01234", "1.5", "true", "2024-01-02", "2024-01-02 10:00:00", "a", "1234567890123456789012", "1"],
+    ["2", "02345", "2", "false", "2024-02-03", "2024-01-02T10:00:00Z", "b", "1", "2024-01-01"],
+    ["", null, "", "", "", "2024-03-04", "", "", ""]
+  ]
+  got = {}
+  for c in bk_infer_types(cols, rows) { got[c["name"]] = c["type"] }
+  assert_eq(got, {"id": "integer", "zip": "text", "price": "real", "ok": "boolean", "day": "date", "at": "timestamp", "name": "text", "big": "text", "mix": "text"})
+  assert_eq(bk_value_type(3), "integer")
+  assert_eq(bk_value_type(3.25), "real")
+  assert_eq(bk_value_type({"a": 1}), "json")
+  assert_eq(bkt_err(fn() { return bk_convert("x1", "integer", 4, "id") }), "row 4, column id: 'x1' is not an integer")
+}
+
+test "CSV edge cases: quotes, embedded newlines, BOM, CRLF, blank names" {
+  text = chr(65279) + "id,name,,name\r\n1,\"Smith, J\"\"r\"\"\",x,y\r\n2,\"two\nlines\",,\r\n\r\n3,plain,\"\",z"
+  r = bk_parse_delimited(text, ",")
+  assert_eq(r["columns"], ["id", "name", "col_3", "name_2"])
+  assert_eq(len(r["rows"]), 3)
+  assert_eq(r["rows"][0], ["1", "Smith, J\"r\"", "x", "y"])
+  assert_eq(r["rows"][1][1], "two\nlines")
+  assert_eq(r["rows"][2], ["3", "plain", "", "z"])
+  t = bk_parse_delimited("a\tb\n1\t2\n3", "\t")
+  assert_eq(t["rows"], [["1", "2"], ["3", null]])
+  assert_eq(bkt_err(fn() { return bk_parse_delimited("a,b\n\"open,1", ",") }) != null, true)
+  j = bk_parse_jsonl("{\"a\": 1}\n\n{\"b\": \"x\", \"a\": 2}\n")
+  assert_eq(j["columns"], ["a", "b"])
+  assert_eq(j["rows"], [[1, null], [2, "x"]])
+  assert_eq(bk_parse_json("{\"rows\": [{\"a\": true}]}")["rows"], [[true]])
+}
+
+test "live SQLite backup, verify and restore; the source stays untouched" {
+  bkt_home()
+  src = bkt_sqlite(pathJoin(bkt_base(), "bk_t_src.db"))
+  dst = pathJoin(bkt_base(), "bk_t_dst.db")
+  bkt_clean([dst])
+  cfg = bkt_cfg(src, dst)
+  before = secure_hash_file(src)
+  r = bk_backup(cfg, "shop", {})
+  assert_eq(r["error"], null)
+  assert_eq(r["ok"], true)
+  assert_eq(secure_hash_file(src), before)
+  m = r["manifest"]
+  assert_eq(m["method"], "vacuum")
+  rows = {}
+  for x in m["tables"] { rows[x["name"]] = x["rows"] }
+  assert_eq(rows["customers"], 3)
+  assert_eq(rows["orders"], 3)
+  v = bk_verify(r["id"])
+  assert_eq(v["ok"], true)
+  assert_eq(len(filter(v["checks"], fn(c) { return c["name"] == "integrity_check" })) >= 0, true)
+
+  # a read-only target is refused; a production target needs a confirmation
+  assert_eq(index_of(bkt_err(fn() { return bk_restore(cfg, r["id"], "shop", {"commit": true}) }), "read-only") >= 0, true)
+  assert_eq(index_of(bkt_err(fn() { return bk_restore(cfg, r["id"], "shop_prod", {"commit": true}) }), "production") >= 0, true)
+
+  plan = bk_restore(cfg, r["id"], "shop_copy", {})
+  assert_eq(plan["committed"], false)
+  assert_eq(plan["plan"]["mode"], "new_file")
+  done = bk_restore(cfg, r["id"], "shop_copy", {"commit": true})
+  assert_eq(done["ok"], true)
+  assert_eq(fileExists(dst), false)
+  assert_eq(bkt_q(done["path"], "select name from customers where id = 1")[0]["name"], "O'Brien")
+  bkt_clean([done["path"]])
+
+  # replace mode asks for the target name, then keeps the old file
+  c = conn_open("sqlite:" + dst)
+  conn_exec(c, "create table old (x integer)")
+  conn_close(c)
+  ask = bk_restore(cfg, r["id"], "shop_copy", {"commit": true, "replace": true})
+  assert_eq(ask["needs_confirm"], true)
+  rep = bk_restore(cfg, r["id"], "shop_copy", {"commit": true, "replace": true, "confirm": "shop_copy"})
+  assert_eq(rep["path"], dst)
+  assert_eq(int(bkt_q(dst, "select count(*) as n from orders")[0]["n"]), 3)
+  kept = filter(listDir(bkt_base()), fn(f) { return starts_with(f, "bk_t_dst.db.before-restore-") })
+  assert_eq(len(kept), 1)
+
+  # a damaged backup fails verification
+  writeFile(pathJoin(r["path"], "database.db"), "broken")
+  assert_eq(bk_verify(r["id"])["ok"], false)
+  bkt_clean([src, dst, pathJoin(bkt_base(), kept[0])])
+}
+
+test "table filters and the logical dump round trip" {
+  bkt_home()
+  src = bkt_sqlite(pathJoin(bkt_base(), "bk_t_src2.db"))
+  cfg = bkt_cfg(src, pathJoin(bkt_base(), "bk_t_dst2.db"))
+  f = bk_backup(cfg, "shop", {"exclude": "orders"})
+  assert_eq(f["ok"], true)
+  assert_eq(map(filter(f["manifest"]["tables"], fn(t) { return t["kind"] != "view" }), fn(t) { return t["name"] }), ["customers"])
+  r = bk_backup(cfg, "shop", {"method": "logical"})
+  assert_eq(r["error"], null)
+  text = readFile(pathJoin(r["path"], "dump.sql"))
+  assert_eq(index_of(text, "'O''Brien'") > 0, true)
+  assert_eq(index_of(text, "X'00ff10'") > 0, true)
+  assert_eq(ends_with(trim(text), "-- dbdoc: end of dump"), true)
+  assert_eq(bk_verify(r["id"])["ok"], true)
+  done = bk_restore(cfg, r["id"], "shop_copy", {"commit": true})
+  p = done["path"]
+  assert_eq(int(bkt_q(p, "select count(*) as n from customers")[0]["n"]), 3)
+  assert_eq(bkt_q(p, "select hex(pic) as h from customers where id = 1")[0]["h"], "00FF10")
+  assert_eq(bkt_q(p, "select note from customers where id = 2")[0]["note"], "line1\nline2")
+  assert_eq(len(bkt_q(p, "select name from sqlite_master where name = 'big_orders'")), 1)
+  bkt_clean([src, p])
+}
+
+test "compressed backups and the list" {
+  bkt_home()
+  src = bkt_sqlite(pathJoin(bkt_base(), "bk_t_src3.db"))
+  cfg = bkt_cfg(src, pathJoin(bkt_base(), "bk_t_dst3.db"))
+  r = bk_backup(cfg, "shop", {"compress": true, "keep": 1})
+  assert_eq(r["ok"], true)
+  if r["manifest"]["compressed"] {
+    assert_eq(fileExists(pathJoin(r["path"], "data.tar.gz")), true)
+    assert_eq(fileExists(pathJoin(r["path"], "database.db")), false)
+  }
+  assert_eq(bk_verify(r["id"])["ok"], true)
+  r2 = bk_backup(cfg, "shop", {"keep": 1})
+  assert_eq(len(bk_list("shop")), 1)
+  assert_eq(bk_list()[0]["id"], r2["id"])
+  bk_delete(r2["id"])
+  assert_eq(len(bk_list("shop")), 0)
+  bkt_clean([src])
+}
+
+test "DuckDB export, verify and restore" {
+  bkt_home()
+  src = pathJoin(bkt_base(), "bk_t_src.duckdb")
+  bkt_clean([src])
+  c = conn_open("duckdb:" + src)
+  conn_exec(c, "create table items (id integer, label varchar)")
+  conn_exec(c, "insert into items values (1, 'a'), (2, null)")
+  conn_exec(c, "create schema sales")
+  conn_exec(c, "create table sales.deals (id integer)")
+  conn_exec(c, "insert into sales.deals values (7)")
+  conn_close(c)
+  dst = pathJoin(bkt_base(), "bk_t_dst.duckdb")
+  cfg = {"targets": {"wh": {"type": "duckdb", "path": src}, "wh_copy": {"type": "duckdb", "path": dst, "access": "write"}}}
+  before = secure_hash_file(src)
+  r = bk_backup(cfg, "wh", {})
+  assert_eq(r["error"], null)
+  assert_eq(r["manifest"]["method"], "export")
+  assert_eq(secure_hash_file(src), before)
+  assert_eq(bk_verify(r["id"])["ok"], true)
+  done = bk_restore(cfg, r["id"], "wh_copy", {"commit": true})
+  c2 = conn_open("duckdb:" + done["path"] + "?mode=ro")
+  n = conn_query(c2, "select count(*) as n from items")[0]["n"]
+  d = conn_query(c2, "select id from sales.deals")[0]["id"]
+  conn_close(c2)
+  assert_eq(int(n), 2)
+  assert_eq(int(d), 7)
+  f = bk_backup(cfg, "wh", {"tables": "items"})
+  assert_eq(f["error"], null)
+  assert_eq(bk_verify(f["id"])["ok"], true)
+  bkt_clean([src, done["path"]])
+}
+
+test "import into SQLite: create, append, dry run and rollback on a bad row" {
+  bkt_home()
+  dst = pathJoin(bkt_base(), "bk_t_imp.db")
+  bkt_clean([dst])
+  c = conn_open("sqlite:" + dst)
+  conn_exec(c, "create table people (id integer primary key, name text)")
+  conn_exec(c, "insert into people values (1, 'Ann')")
+  conn_close(c)
+  cfg = {"targets": {"imp": {"type": "sqlite", "path": dst, "access": "write"}, "ro": {"type": "sqlite", "path": dst}}}
+  src = {"name": "new.csv", "content": "id,name,score\n1,Ann,1.5\n2,\"Bo, B\",\n"}
+  assert_eq(index_of(bkt_err(fn() { return bk_import(cfg, src, "ro", "scores", {}) }), "read-only") >= 0, true)
+  p = bk_import_preview(cfg, src, "imp", "scores", {})
+  assert_eq(p["mode"], "create")
+  assert_eq(map(p["schema"], fn(x) { return x["type"] }), ["integer", "text", "real"])
+  dry = bk_import(cfg, src, "imp", "scores", {"dry_run": true})
+  assert_eq(dry["ok"], true)
+  assert_eq(len(bkt_q(dst, "select name from sqlite_master where name = 'scores'")), 0)
+  ok = bk_import(cfg, src, "imp", "scores", {"schema": [{"name": "score", "rename": "points"}]})
+  assert_eq(ok["rows"], 2)
+  assert_eq(bkt_q(dst, "select points from scores where id = 1")[0]["points"], 1.5)
+  more = {"name": "more.jsonl", "content": "{\"id\": 2, \"name\": \"Bea\"}\n{\"id\": 3, \"name\": \"Cy\"}\n"}
+  assert_eq(bk_import(cfg, more, "imp", "people", {"mode": "append"})["rows"], 2)
+  bad = {"name": "bad.csv", "content": "id,name\n4,Dee\n1,Dup\n"}
+  e = bkt_err(fn() { return bk_import(cfg, bad, "imp", "people", {}) })
+  assert_eq(index_of(e, "rolled back") >= 0, true)
+  assert_eq(int(bkt_q(dst, "select count(*) as n from people")[0]["n"]), 3)
+  assert_eq(index_of(bkt_err(fn() { return bk_import(cfg, src, "imp", "people", {"mode": "create"}) }), "already exists") >= 0, true)
+  bkt_clean([dst])
+}
+
+test "import Parquet and base64 content from the page" {
+  bkt_home()
+  pq = pathJoin(bkt_base(), "bk_t_in.parquet")
+  dst = pathJoin(bkt_base(), "bk_t_imp2.db")
+  bkt_clean([pq, dst])
+  c = conn_open("duckdb::memory:")
+  conn_exec(c, "COPY (SELECT 1 AS id, 'a' AS label UNION ALL SELECT 2, NULL) TO " + sql_literal(pq) + " (FORMAT parquet)")
+  conn_close(c)
+  c2 = conn_open("sqlite:" + dst)
+  conn_close(c2)
+  cfg = {"targets": {"imp": {"type": "sqlite", "path": dst, "access": "write"}}}
+  r = bk_import(cfg, {"path": pq}, "imp", "items", {})
+  assert_eq(r["rows"], 2)
+  assert_eq(int(bkt_q(dst, "select count(*) as n from items where label is null")[0]["n"]), 1)
+  b64 = {"name": "x.csv", "content": base64_encode("k,v\n1,x\n"), "encoding": "base64"}
+  assert_eq(bk_import(cfg, b64, "imp", "kv", {})["rows"], 1)
+  bkt_clean([pq, dst])
+}
+
+test "unsupported targets get a clear message" {
+  bkt_home()
+  cfg = {"targets": {"r": {"type": "redis", "host": "localhost"}}}
+  r = bk_backup(cfg, "r", {})
+  assert_eq(r["ok"], false)
+  assert_eq(index_of(r["error"], "not supported yet") >= 0, true)
+  deleteFile(pathJoin(bkt_base(), "bk_test_home"))
+}

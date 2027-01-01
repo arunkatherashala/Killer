@@ -1,0 +1,235 @@
+# CLI of `dbdoc watch`, `dbdoc alerts` and `dbdoc jobs` (see lib/watch.killer for the config).
+#
+#   dbdoc watch [--once] [--interval 30s] [--no-jobs] [--force] [--json]
+#   dbdoc alerts [list] [--json]            rules with their state
+#   dbdoc alerts test <rule> [--notify]     check one rule now without changing anything; --notify
+#                                           also sends a test message to the rule's channels
+#   dbdoc alerts history [--rule R] [--limit N] [--json]
+#   dbdoc alerts notify-test [<channel>]    send a test message (to all channels without a name)
+#   dbdoc alerts check                      validate the watch section
+#   dbdoc jobs [list] [--json]              jobs with their next and last run
+#   dbdoc jobs run <job>                    run one job now
+#   dbdoc jobs history [--job J] [--limit N] [--json]
+
+WT_CLI_CMDS = ["watch", "alerts", "jobs"]
+
+fn wt_cli_parse(argv) {
+  o = {"config": null, "json": false, "once": false, "no_jobs": false, "force": false, "notify": false, "interval": null, "limit": 50, "rule": null, "job": null, "pos": []}
+  takes = ["--config", "--interval", "--limit", "--rule", "--job"]
+  i = 0
+  n = len(argv)
+  while i < n {
+    a = argv[i]
+    if a in takes {
+      if i + 1 >= n { throw a + " needs a value" }
+      v = argv[i + 1]
+      i = i + 2
+      if a == "--interval" {
+        o["interval"] = wt_duration_s(v)
+        if o["interval"] < 5 { throw "--interval must be at least 5s" }
+      } else if a == "--limit" {
+        o["limit"] = wt_int(v, null)
+        if o["limit"] == null { throw "--limit needs a positive number" }
+      } else {
+        o[replace(a, "--", "")] = v
+      }
+    } else {
+      i = i + 1
+      if a == "--json" { o["json"] = true } else if a == "--once" { o["once"] = true } else if a == "--no-jobs" { o["no_jobs"] = true } else if a == "--force" { o["force"] = true } else if a == "--notify" { o["notify"] = true } else if starts_with(a, "--") { throw "unknown option " + a } else { push(o["pos"], a) }
+    }
+  }
+  return o
+}
+
+# Returns an exit code, or null when argv is not a watch/alerts/jobs command.
+fn wt_cli(argv) {
+  cmd = null
+  i = 0
+  while i < len(argv) && cmd == null {
+    a = argv[i]
+    if a == "--config" { i = i + 2 } else if starts_with(a, "--") { i = i + 1 } else { cmd = a }
+  }
+  if !(cmd in WT_CLI_CMDS) { return null }
+  o = wt_cli_parse(argv)
+  pos = slice(o["pos"], 1, len(o["pos"]))
+  sub = len(pos) > 0 ? pos[0] : "list"
+  if cmd == "watch" { return wt_cli_watch(o) }
+  loaded = load_config(o["config"])
+  cfg = loaded["config"]
+  if cmd == "alerts" {
+    if sub == "list" { return wt_cli_alerts(cfg, o) }
+    if sub == "test" {
+      if len(pos) < 2 { throw "usage: dbdoc alerts test <rule> [--notify]" }
+      return wt_cli_test(cfg, pos[1], o)
+    }
+    if sub == "history" { return wt_cli_history(cfg, o) }
+    if sub == "notify-test" { return wt_cli_notify_test(cfg, len(pos) > 1 ? pos[1] : null) }
+    if sub == "check" {
+      probs = wt_problems(cfg)
+      if len(probs) == 0 {
+        w = wt_conf(cfg)
+        println(f"watch section OK ({len(w['rules'])} rules, {len(w['jobs'])} jobs, {len(keys(wt_channels(w)))} notify channels) in {wt_config_file(loaded)}")
+        return 0
+      }
+      for p in probs { println("  problem: " + p) }
+      return 1
+    }
+    throw f"unknown alerts command '{sub}' (list, test, history, notify-test, check)"
+  }
+  if sub == "list" { return wt_cli_jobs(cfg, o) }
+  if sub == "run" {
+    if len(pos) < 2 { throw "usage: dbdoc jobs run <job>" }
+    r = wt_job_run(cfg, pos[1], {"manual": true})
+    if o["json"] { println(json_pretty(r)) } else {
+      println(wt_run_line(r))
+      if r["path"] != null { println("  saved: " + r["path"]) }
+      for x in (r["sent"] ?? []) { println("  notify " + x["channel"] + ": " + (x["ok"] ? "sent" : "failed: " + str(x["error"]))) }
+    }
+    return r["status"] == "error" ? 1 : 0
+  }
+  if sub == "history" {
+    runs = wt_runs(o["limit"], o["job"])
+    if o["json"] { println(json_pretty(runs)) } else {
+      off = wt_cli_off(cfg)
+      rows = []
+      for r in runs { push(rows, {"when": wt_time_text(r["ts"], off), "job": r["job"], "kind": r["kind"], "status": r["status"], "ms": r["ms"], "note": r["error"] ?? r["note"]}) }
+      println(format_table(["when", "job", "kind", "status", "ms", "note"], rows))
+    }
+    return 0
+  }
+  throw f"unknown jobs command '{sub}' (list, run, history)"
+}
+
+fn wt_cli_off(cfg) {
+  try { return wt_tz_offset(wt_conf(cfg)["timezone"]) } catch e { return 0 }
+}
+
+fn wt_cli_watch(o) {
+  loaded = load_config(o["config"])
+  cfg = loaded["config"]
+  w = wt_conf(cfg)
+  probs = wt_problems(cfg)
+  for p in probs { eprintln("  problem: " + p + " (skipped)") }
+  if len(w["rules"]) == 0 && len(w["jobs"]) == 0 {
+    println("dbdoc watch: the config has no watch rules or jobs yet. Add a \"watch\" section (see `dbdoc help` and README), or use dbdoc ui > Alerts.")
+    return 0
+  }
+  if o["once"] {
+    r = wt_runner()
+    if r != null && r["alive"] && !r["mine"] && !o["force"] {
+      throw "another dbdoc watch is running (" + str(r["mode"]) + " on " + str(r["host"]) + "); it owns the alert states. Use --force to run a cycle anyway"
+    }
+    s = wt_rules_cycle(cfg, {})
+    runs = []
+    if !o["no_jobs"] { runs = wt_jobs_tick(cfg, {}) }
+    if o["json"] {
+      s["jobs"] = runs
+      println(json_pretty(s))
+    } else {
+      rows = []
+      for x in s["rules"] { push(rows, {"rule": x["name"], "state": x["state"], "value": x["value"] == null ? "" : wt_fmt(x["value"]), "detail": x["error"] ?? x["text"] ?? ""}) }
+      if len(rows) > 0 { println(format_table(["rule", "state", "value", "detail"], rows, 90)) }
+      wt_say_cycle(wt_println, s)
+      for r2 in runs { println(wt_run_line(r2)) }
+      println(f"checked {len(s['rules'])} rules in {s['ms']} ms: {s['firing']} firing, {s['pending']} pending, {s['errors']} errors; {len(runs)} jobs ran")
+    }
+    return s["firing"] > 0 ? 1 : 0
+  }
+  iv = o["interval"] ?? w["interval_s"]
+  println(f"dbdoc watch - config {loaded['path']}")
+  println(f"  {len(w['rules'])} rules every {wt_duration_text(iv)}, {len(w['jobs'])} jobs" + (o["no_jobs"] ? " (not run: --no-jobs)" : "") + f", {len(keys(wt_channels(w)))} notify channels. Ctrl+C stops.")
+  wt_loop(o["config"], {"mode": "cli", "interval": o["interval"], "no_jobs": o["no_jobs"], "force": o["force"], "say": wt_cli_say}, null)
+  return 0
+}
+
+fn wt_println(line) {
+  println(line)
+}
+
+fn wt_cli_say(line) {
+  c = wt_civil(time_ms(), WT_TZ_CACHE["off"] ?? 0)
+  println(wt_pad2(c["hour"]) + ":" + wt_pad2(c["minute"]) + " " + trim(line))
+}
+
+fn wt_cli_alerts(cfg, o) {
+  s = wt_status(cfg)
+  if o["json"] {
+    println(json_pretty(s))
+    return 0
+  }
+  r = s["runner"]
+  if r != null && r["alive"] { println(f"runner: {r['mode']} on {r['host']}, last beat {r['age_s']}s ago") } else { println("runner: none (start one with `dbdoc watch` or `dbdoc ui --watch`)") }
+  if s["last_cycle"] != null {
+    off = wt_cli_off(cfg)
+    println("last check: " + wt_time_text(s["last_cycle"]["ts"], off) + " (" + str(s["last_cycle"]["ms"]) + " ms)")
+  }
+  rows = []
+  for x in s["rules"] {
+    push(rows, {"rule": x["name"], "kind": x["kind"], "severity": x["severity"], "target": x["target"], "state": x["state"],
+      "value": x["value"] == null ? "" : wt_fmt(x["value"]), "detail": x["error"] ?? x["text"] ?? ""})
+  }
+  if len(rows) == 0 { println("no rules configured (watch.rules)") } else { println(format_table(["rule", "kind", "severity", "target", "state", "value", "detail"], rows, 70)) }
+  for p in s["problems"] { println("  problem: " + p) }
+  return 0
+}
+
+fn wt_cli_test(cfg, name, o) {
+  r = wt_rule_test(cfg, name)
+  if o["json"] { println(json_pretty(r)) } else {
+    println(f"{r['rule']}: {r['verdict']} (now {r['state']}, {r['ms']} ms)")
+    if r["error"] != null { println("  error: " + r["error"]) } else if r["text"] != null { println("  " + r["text"]) }
+  }
+  if o["notify"] {
+    for x in wt_notify_test(cfg, null, name) { println("  notify " + x["channel"] + ": " + (x["ok"] ? "sent (" + str(x["note"]) + ")" : "failed: " + str(x["error"]))) }
+  }
+  if r["error"] != null { return 2 }
+  return r["cond"] == true ? 1 : 0
+}
+
+fn wt_cli_history(cfg, o) {
+  ev = wt_history(o["limit"], o["rule"])
+  if o["json"] {
+    println(json_pretty(ev))
+    return 0
+  }
+  off = wt_cli_off(cfg)
+  rows = []
+  for e in ev {
+    sent = []
+    for x in (e["sent"] ?? []) { push(sent, x["channel"] + (x["ok"] ? "" : " (failed)")) }
+    push(rows, {"when": wt_time_text(e["ts"], off), "event": e["event"], "rule": e["rule"], "severity": e["severity"], "value": e["value"] == null ? "" : wt_fmt(e["value"]),
+      "sent": e["suppressed"] != null ? "not sent: " + e["suppressed"] : join(sent, ", ")})
+  }
+  println(format_table(["when", "event", "rule", "severity", "value", "sent"], rows, 60))
+  return 0
+}
+
+fn wt_cli_notify_test(cfg, channel) {
+  res = wt_notify_test(cfg, channel, null)
+  bad = 0
+  for x in res {
+    println(x["channel"] + " (" + x["type"] + "): " + (x["ok"] ? "sent (" + str(x["note"]) + ")" : "failed: " + str(x["error"])))
+    if !x["ok"] { bad = bad + 1 }
+  }
+  if len(res) == 0 { println("no channel took the test message (check enabled and min_severity)") }
+  return bad > 0 ? 1 : 0
+}
+
+fn wt_cli_jobs(cfg, o) {
+  jobs = wt_jobs_list(cfg)
+  if o["json"] {
+    println(json_pretty(jobs))
+    return 0
+  }
+  rows = []
+  for j in jobs {
+    last = j["last_text"]
+    if j["last_status"] != null { last = last + " " + j["last_status"] }
+    push(rows, {"job": j["name"], "kind": j["kind"], "target": j["target"], "schedule": j["schedule"], "next": j["enabled"] ? j["next_text"] : "disabled", "last": last,
+      "note": len(j["problems"]) > 0 ? "problem: " + j["problems"][0] : (j["last_error"] ?? j["last_note"] ?? "")})
+  }
+  if len(rows) == 0 { println("no jobs configured (watch.jobs)") } else { println(format_table(["job", "kind", "target", "schedule", "next", "last", "note"], rows, 60)) }
+  missing = wt_missing_kinds()
+  if len(missing) > 0 { println("  not available in this build: " + join(missing, ", ") + " jobs") }
+  return 0
+}

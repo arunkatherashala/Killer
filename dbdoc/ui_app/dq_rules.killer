@@ -1,0 +1,193 @@
+# Quality rule editor: the rules of targets.<name>.quality in the config, edit as JSON, remove one,
+# and one-click accept of rules suggested from a profile of a table. Saving keeps a .bak.
+
+async fn dq_go_rules() {
+    dq_fill_targets()
+    name = dq_st["target"]
+    if name == null {
+        app_toast("err", "Choose a target first")
+        return null
+    }
+    try {
+        r = await app_api("GET", "/api/quality/rules" + app_qs({"target": name}), null)
+        dq_st["rules"] = map(r["rules"], fn(x) { return dq_rule_clean(x) })
+        dq_st["auto"] = r["auto"]
+        dq_st["rinfo"] = r
+        dq_st["sug"] = null
+        dq_rules_drawer()
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+}
+
+fn dq_rule_clean(x) {
+    c = {}
+    for k in keys(x) {
+        if k != "id" && x[k] != null { c[k] = x[k] }
+    }
+    return c
+}
+
+fn dq_rules_drawer() {
+    r = dq_st["rinfo"]
+    body = app_drawer("Quality rules: " + dq_st["target"], {"wide": true, "action": "Save rules", "on_action": fn() { dq_rules_save_click() }})
+    kids = [el("div", {"class": "muted", "text": "Saved to " + str(r["path"]) + " (the old file is kept as .bak). Checks only read; severity error makes dbdoc quality exit 1."})]
+    for p in r["problems"] { push(kids, el("div", {"class": "msg err", "text": p})) }
+    push(kids, el("div", {"id": "dqRuleList"}))
+    push(kids, el("div", {"class": "dq-sec", "text": "Edit as JSON (checks: not_null, unique, accepted_values, range, regex, like, exists_in, row_count, freshness, custom_sql)"}))
+    push(kids, el("textarea", {"id": "dqRulesText", "class": "dq-edit", "spellcheck": "false"}))
+    push(kids, el("div", {"class": "dq-sec", "text": "Suggestions from a profile of a table"}))
+    sug = el("input", {"id": "dqSugTable", "placeholder": "table", "value": dq_table_value()})
+    push(kids, el("div", {"class": "bar"}, [sug, el("button", {"id": "dqSugBtn", "text": "Suggest rules", "onclick": fn(e) { dq_suggest_now() }})]))
+    push(kids, el("div", {"id": "dqSugList"}))
+    append(body, kids)
+    dq_rules_refresh()
+}
+
+fn dq_rule_label(r) {
+    col = r["column"] != null ? "." + str(r["column"]) : (r["columns"] != null ? "." + join(r["columns"], "+") : "")
+    s = str(r["check"]) + " " + str(r["table"]) + col
+    if r["name"] != null { s = str(r["name"]) + " (" + s + ")" }
+    return s
+}
+
+fn dq_rules_refresh() {
+    list = by_id("dqRuleList")
+    if list == null { return null }
+    clear_children(list)
+    rules = dq_st["rules"]
+    if len(rules) == 0 { append(list, [el("div", {"class": "muted", "text": "No rules yet: accept some suggestions below or write them as JSON."})]) }
+    i = 0
+    for r in rules {
+        append(list, [dq_rule_row(r, i)])
+        i = i + 1
+    }
+    by_id("dqRulesText").value = json_stringify({"rules": rules, "auto": dq_st["auto"]}, 2)
+}
+
+fn dq_rule_row(r, i) {
+    sev = r["severity"] == null ? "error" : r["severity"]
+    return el("div", {"class": "dq-rule"}, [
+        el("span", {"class": "dq-chip " + (sev == "warn" ? "dq-warn" : "dq-fail"), "text": sev}),
+        el("span", {"class": "grow", "text": dq_rule_label(r)}),
+        el("button", {"text": "Remove", "title": "Remove this rule and save", "onclick": fn(e) { dq_rule_remove(i) }})
+    ])
+}
+
+# Reads the JSON box back into the state; false (with a toast) when it does not parse.
+fn dq_rules_from_text() {
+    t = by_id("dqRulesText")
+    if t == null { return true }
+    d = null
+    try {
+        d = json_parse(t.value)
+    } catch (e) {
+        app_toast("err", "The rules JSON does not parse: " + str(e))
+        return false
+    }
+    if type(d) != "dict" || d["rules"] == null {
+        app_toast("err", "The JSON needs a rules list: {rules: [...], auto: true}")
+        return false
+    }
+    dq_st["rules"] = d["rules"]
+    dq_st["auto"] = d["auto"]
+    return true
+}
+
+async fn dq_rules_save() {
+    name = dq_st["target"]
+    try {
+        s = await app_api("POST", "/api/quality/rules", {"target": name, "rules": dq_st["rules"], "auto": dq_st["auto"]})
+        app_toast("ok", "Saved " + str(s["rules"]) + " rule(s) to " + str(s["path"]))
+        r = await app_api("GET", "/api/quality/rules" + app_qs({"target": name}), null)
+        dq_st["rules"] = map(r["rules"], fn(x) { return dq_rule_clean(x) })
+        dq_st["rinfo"] = r
+        dq_rules_refresh()
+        dq_sug_render()
+        return true
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+    return false
+}
+
+async fn dq_rules_save_click() {
+    if !dq_rules_from_text() { return null }
+    await dq_rules_save()
+}
+
+async fn dq_rule_remove(i) {
+    if !dq_rules_from_text() { return null }
+    rules = []
+    j = 0
+    for r in dq_st["rules"] {
+        if j != i { push(rules, r) }
+        j = j + 1
+    }
+    dq_st["rules"] = rules
+    await dq_rules_save()
+}
+
+async fn dq_suggest_now() {
+    name = dq_st["target"]
+    table = trim(by_id("dqSugTable").value)
+    if table == "" {
+        app_toast("err", "Type a table name to profile")
+        return null
+    }
+    if !dq_prod_ok() { return null }
+    btn = by_id("dqSugBtn")
+    app_busy(btn, true, "Profiling...")
+    try {
+        dq_st["sug"] = await app_api("POST", "/api/quality/suggest", {"target": name, "table": table, "confirm_prod": dq_prod_checked()})
+        dq_sug_render()
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn dq_same_rule(a, b) {
+    return a["check"] == b["check"] && a["table"] == b["table"] && a["column"] == b["column"] && json_stringify(a["columns"]) == json_stringify(b["columns"])
+}
+
+fn dq_has(rule) {
+    for r in dq_st["rules"] { if dq_same_rule(r, rule) { return true } }
+    return false
+}
+
+fn dq_sug_render() {
+    box = by_id("dqSugList")
+    s = dq_st["sug"]
+    if box == null || s == null { return null }
+    clear_children(box)
+    append(box, [el("div", {"class": "muted", "text": app_fmt_num(s["rows"]) + " rows, " + app_fmt_num(s["sampled"]) + " profiled"})])
+    fresh = 0
+    for x in s["suggestions"] {
+        if !dq_has(x["rule"]) { fresh = fresh + 1 }
+        append(box, [dq_sug_row(x)])
+    }
+    if fresh > 1 { append(box, [el("button", {"id": "dqAcceptAll", "class": "primary", "text": "Accept all " + str(fresh) + " new", "onclick": fn(e) { dq_accept_all() }})]) }
+}
+
+fn dq_sug_row(x) {
+    have = dq_has(x["rule"])
+    btn = el("button", {"class": "dq-accept", "text": have ? "in config" : "Accept", "onclick": fn(e) { dq_accept(x["rule"]) }})
+    btn.disabled = have
+    return el("div", {"class": "dq-rule"}, [btn, el("span", {"class": "grow", "text": dq_rule_label(x["rule"])}), el("span", {"class": "muted", "text": str(x["reason"])})])
+}
+
+async fn dq_accept(rule) {
+    if !dq_rules_from_text() { return null }
+    if dq_has(rule) { return null }
+    push(dq_st["rules"], rule)
+    await dq_rules_save()
+}
+
+async fn dq_accept_all() {
+    if !dq_rules_from_text() { return null }
+    for x in dq_st["sug"]["suggestions"] {
+        if !dq_has(x["rule"]) { push(dq_st["rules"], x["rule"]) }
+    }
+    await dq_rules_save()
+}

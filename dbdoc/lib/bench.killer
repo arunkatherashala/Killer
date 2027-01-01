@@ -283,6 +283,14 @@ fn bench_compare(a, b, opts=null) {
   verdict = "no real change"
   why = ""
   p50c = ch["p50"]
+  if len(xs) > 0 && len(ys) > 0 {
+    # from the raw latencies: the rounded p50s can be 0 for very fast queries
+    raw = bench_change(bench_median(xs), bench_median(ys))
+    if raw != null {
+      p50c = raw
+      ch["p50"] = raw
+    }
+  }
   if len(xs) < 5 || len(ys) < 5 {
     why = "too few successful runs to tell (need at least 5 on each side)"
   } else if mw["p"] < alpha && p50c != null && abs(p50c) >= min_pct {
@@ -834,6 +842,8 @@ fn bench_run(cfg, name, opts) {
     if bench_opt(opts, "host", true) != false {
       try { host_before = bench_host_sample(cfg, name, target) } catch e { push(out["notes"], "host stats: " + bench_err_text(e)) }
     }
+    plan["t_start"] = time_now()
+    mutex_set(ctl["printed"], time_now())
     ch = chan_new()
     mode = "sequential"
     if c > 1 {
@@ -1156,6 +1166,13 @@ fn bench_cli(argv) {
     if a == "--config" { i = i + 2 } else if starts_with(a, "--") { i = i + 1 } else { cmd = a }
   }
   if cmd != "bench" { return null }
+  try { return bench_cli_main(argv) } catch e {
+    eprintln("error: " + str(e))
+    return 2
+  }
+}
+
+fn bench_cli_main(argv) {
   rest = []
   skipped = false
   for a in argv {

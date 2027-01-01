@@ -1,0 +1,463 @@
+# Quality view: health cards per table, results with pass/warn/fail chips, failure details with
+# sample rows and the SQL, drift bars (baseline vs now) and trend sparklines from the run history.
+
+dq_st = {"target": null, "side": null, "focus": null, "run": null, "hist": null, "rules": null, "auto": true, "sug": null}
+
+fn dq_build(box) {
+    box.classList.add("scroll")
+    sel = el("select", {"id": "dqTarget", "title": "Target"})
+    sel.addEventListener("change", fn(e) { dq_pick(sel.value) })
+    tbl = el("input", {"id": "dqTable", "placeholder": "table (empty: all)", "title": "Limit the run (and Save baseline) to one table"})
+    prod = el("label", {"id": "dqProdBox", "style": "display:none"}, [el("input", {"type": "checkbox", "id": "dqProd"}), " I know this is production"])
+    append(box, [
+        el("div", {"class": "bar"}, [
+            el("b", {"text": "Data quality"}), sel, tbl,
+            el("button", {"id": "dqRun", "class": "primary", "text": "Run checks", "onclick": fn(e) { dq_run_now() }}),
+            el("button", {"id": "dqRulesBtn", "text": "Rules and suggestions", "onclick": fn(e) { dq_go_rules() }}),
+            el("button", {"id": "dqBase", "text": "Save baseline", "title": "Store the profile of the table as the drift baseline", "onclick": fn(e) { dq_save_baseline() }}),
+            el("span", {"class": "grow"}), prod
+        ]),
+        el("div", {"id": "dqInfo", "class": "muted"}),
+        el("div", {"id": "dqCards", "class": "dq-cards"}),
+        el("div", {"id": "dqResults"})
+    ])
+}
+
+fn dq_show() {
+    dq_fill_targets()
+    dq_load_history()
+}
+
+fn dq_side_target(t) {
+    if t == null { return null }
+    dq_st["side"] = t["name"]
+}
+
+fn dq_fill_targets() {
+    sel = by_id("dqTarget")
+    if sel == null { return null }
+    ts = app_state["targets"]
+    if dq_st["target"] != null && app_target(dq_st["target"]) == null { dq_st["target"] = null }
+    if dq_st["target"] == null && dq_st["side"] != null { dq_st["target"] = dq_st["side"] }
+    if dq_st["target"] == null && len(ts) > 0 { dq_st["target"] = ts[0]["name"] }
+    clear_children(sel)
+    for t in ts { append(sel, [el("option", {"value": t["name"], "text": t["name"] + " (" + str(t["type"]) + ")"})]) }
+    if dq_st["target"] != null { sel.value = dq_st["target"] }
+    dq_prod_box()
+}
+
+fn dq_pick(name) {
+    dq_st["target"] = name
+    dq_st["run"] = null
+    dq_st["hist"] = null
+    dq_st["focus"] = null
+    dq_prod_box()
+    dq_render()
+    dq_load_history()
+}
+
+fn dq_prod_box() {
+    b = by_id("dqProdBox")
+    if b == null { return null }
+    t = app_target(dq_st["target"])
+    b.style.display = t != null && t["prod"] ? "" : "none"
+}
+
+fn dq_prod_checked() {
+    c = by_id("dqProd")
+    return c != null && c.checked
+}
+
+fn dq_prod_ok() {
+    t = app_target(dq_st["target"])
+    if t != null && t["prod"] && !dq_prod_checked() {
+        app_toast("err", "This is a production target: tick I know this is production first")
+        return false
+    }
+    return true
+}
+
+fn dq_table_value() {
+    i = by_id("dqTable")
+    if i == null { return "" }
+    return trim(i.value)
+}
+
+# Palette / sidebar entry: switch to the view and run (optionally for one table).
+async fn dq_go_run(table) {
+    if table != null && dq_st["side"] != null && dq_st["side"] != dq_st["target"] {
+        dq_st["target"] = dq_st["side"]
+        dq_st["run"] = null
+        dq_st["hist"] = null
+    }
+    app_show_view("quality")
+    dq_fill_targets()
+    if table != null { by_id("dqTable").value = table }
+    await dq_run_now()
+}
+
+async fn dq_run_now() {
+    name = dq_st["target"]
+    if name == null {
+        app_toast("err", "Choose a target first")
+        return null
+    }
+    if !dq_prod_ok() { return null }
+    table = dq_table_value()
+    btn = by_id("dqRun")
+    app_busy(btn, true, "Running...")
+    set_text(by_id("dqInfo"), "running checks on " + name + (table == "" ? "" : " / " + table) + " ...")
+    try {
+        r = await app_api("POST", "/api/quality/run", {"target": name, "table": table == "" ? null : table, "confirm_prod": dq_prod_checked()})
+        dq_st["run"] = r
+        dq_st["focus"] = table == "" ? null : table
+        try { dq_st["hist"] = await app_api("GET", "/api/quality/history" + app_qs({"target": name}), null) } catch (e2) { dq_st["hist"] = null }
+        dq_render()
+        kind = "ok"
+        if r["warned"] > 0 { kind = "warn" }
+        if r["failed"] > 0 { kind = "err" }
+        app_toast(kind, name + ": " + str(r["passed"]) + " passed, " + str(r["warned"]) + " warned, " + str(r["failed"]) + " failed")
+    } catch (e) {
+        set_text(by_id("dqInfo"), "")
+        app_toast("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+async fn dq_load_history() {
+    name = dq_st["target"]
+    if name == null {
+        dq_render()
+        return null
+    }
+    try {
+        h = await app_api("GET", "/api/quality/history" + app_qs({"target": name}), null)
+        if name == dq_st["target"] {
+            dq_st["hist"] = h
+            dq_render()
+        }
+    } catch (e) {
+        set_text(by_id("dqInfo"), str(e))
+    }
+}
+
+async fn dq_save_baseline() {
+    name = dq_st["target"]
+    table = dq_table_value()
+    if name == null || table == "" {
+        app_toast("err", "Type the table to baseline in the table box first")
+        return null
+    }
+    if !dq_prod_ok() { return null }
+    btn = by_id("dqBase")
+    app_busy(btn, true, "Profiling...")
+    try {
+        b = await app_api("POST", "/api/quality/baseline", {"target": name, "table": table, "confirm_prod": dq_prod_checked()})
+        app_toast("ok", "Baseline saved for " + table + ": " + app_fmt_num(b["rows"]) + " rows. The next run compares against it.")
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn dq_when(ts) {
+    if ts == null { return "" }
+    d = new Date(ts)
+    if d.getTime() != d.getTime() { return str(ts) }
+    return d.toLocaleString()
+}
+
+fn dq_last_hist() {
+    h = dq_st["hist"]
+    if h == null || h["target"] != dq_st["target"] || len(h["runs"]) == 0 { return null }
+    return h["runs"][len(h["runs"]) - 1]
+}
+
+# What to show: the live run (full results with samples and SQL) or the last run from history.
+fn dq_current() {
+    last = dq_last_hist()
+    tables = last == null ? null : last["tables"]
+    r = dq_st["run"]
+    if r != null && r["target"] == dq_st["target"] {
+        return {"results": r["results"], "full": true, "tables": tables, "label": "run " + dq_when(r["ts"]) + ": " + str(r["passed"]) + " passed, " + str(r["warned"]) + " warned, " + str(r["failed"]) + " failed in " + str(r["ms"]) + " ms"}
+    }
+    if last == null { return null }
+    return {"results": last["results"], "full": false, "tables": tables, "label": "last run " + dq_when(last["ts"]) + " (from history; run again for sample rows and SQL): " + str(last["passed"]) + " passed, " + str(last["warned"]) + " warned, " + str(last["failed"]) + " failed"}
+}
+
+fn dq_render() {
+    cards = by_id("dqCards")
+    res = by_id("dqResults")
+    if cards == null { return null }
+    clear_children(cards)
+    clear_children(res)
+    cur = dq_current()
+    if cur == null {
+        set_text(by_id("dqInfo"), dq_st["target"] == null ? "" : "no runs yet for " + dq_st["target"])
+        append(res, [el("div", {"class": "empty", "text": "No quality runs for this target yet. Press Run checks: duplicates, outliers, drift and row-count checks need no setup. Add your own rules under Rules and suggestions."})])
+        return null
+    }
+    set_text(by_id("dqInfo"), cur["label"])
+    results = cur["results"]
+    for t in dq_tables(results) { append(cards, [dq_card(t, results, cur)]) }
+    shown = []
+    for r in results {
+        if dq_st["focus"] == null || r["table"] == dq_st["focus"] { push(shown, r) }
+    }
+    shown = sorted(shown, fn(x) { return dq_rank(x["status"]) })
+    if dq_st["focus"] != null { append(res, [el("div", {"class": "bar"}, [el("span", {"class": "muted", "text": "only " + dq_st["focus"]}), el("button", {"text": "Show all tables", "onclick": fn(e) { dq_focus(null) }})])]) }
+    append(res, [dq_results_table(shown, cur["full"])])
+}
+
+fn dq_focus(table) {
+    dq_st["focus"] = dq_st["focus"] == table ? null : table
+    dq_render()
+}
+
+fn dq_rank(s) {
+    if s == "fail" || s == "error" { return 0 }
+    if s == "warn" { return 1 }
+    if s == "skip" { return 2 }
+    return 3
+}
+
+fn dq_tables(results) {
+    out = []
+    for r in results {
+        if r["table"] != null && !(r["table"] in out) { push(out, r["table"]) }
+    }
+    return out
+}
+
+fn dq_counts(results, table) {
+    c = {"pass": 0, "warn": 0, "fail": 0}
+    for r in results {
+        if r["table"] == table {
+            if r["status"] == "pass" { c["pass"] = c["pass"] + 1 }
+            if r["status"] == "warn" { c["warn"] = c["warn"] + 1 }
+            if r["status"] == "fail" || r["status"] == "error" { c["fail"] = c["fail"] + 1 }
+        }
+    }
+    return c
+}
+
+fn dq_chip(status) { return el("span", {"class": "dq-chip dq-" + str(status), "text": str(status)}) }
+
+fn dq_chip_n(status, n) { return el("span", {"class": "dq-chip dq-" + status, "text": str(n) + " " + status}) }
+
+fn dq_pct(n, total) {
+    if total == 0 { return 0 }
+    return round(n * 1000 / total) / 10
+}
+
+fn dq_health(c, total) {
+    return el("div", {"class": "dq-health", "title": "pass / warn / fail"}, [
+        el("span", {"style": "background:var(--ok);width:" + str(dq_pct(c["pass"], total)) + "%"}),
+        el("span", {"style": "background:var(--warn);width:" + str(dq_pct(c["warn"], total)) + "%"})
+    ])
+}
+
+fn dq_card(table, results, cur) {
+    c = dq_counts(results, table)
+    total = c["pass"] + c["warn"] + c["fail"]
+    score = total == 0 ? 100 : round(c["pass"] * 100 / total)
+    rows = null
+    if cur["tables"] != null { rows = cur["tables"][table] }
+    card = el("div", {"class": "dq-card" + (dq_st["focus"] == table ? " on" : ""), "title": "Click to show only " + table}, [
+        el("div", {"class": "dq-name", "text": table}),
+        el("div", {"class": "dq-score", "text": str(score) + "%"}),
+        dq_health(c, total),
+        el("div", {"class": "dq-chips"}, [dq_chip_n("pass", c["pass"]), dq_chip_n("warn", c["warn"]), dq_chip_n("fail", c["fail"])]),
+        el("div", {"class": "muted", "text": rows == null ? "" : app_fmt_num(rows) + " rows"}),
+        dq_table_spark(table)
+    ])
+    card.addEventListener("click", fn(e) { dq_focus(table) })
+    return card
+}
+
+# ---- sparklines ----------------------------------------------------------------------------
+
+fn dq_worst(a, b) { return dq_rank(b) < dq_rank(a) ? b : a }
+
+fn dq_table_spark(table) {
+    h = dq_st["hist"]
+    pts = []
+    if h != null && h["target"] == dq_st["target"] {
+        for run in h["runs"] {
+            st = null
+            bad = 0
+            for r in run["results"] {
+                if r["table"] == table {
+                    st = st == null ? r["status"] : dq_worst(st, r["status"])
+                    if r["status"] != "pass" && r["status"] != "skip" { bad += 1 }
+                }
+            }
+            if st != null { push(pts, {"status": st, "value": bad}) }
+        }
+    }
+    return dq_spark(pts, "runs: worst status, height = checks not passing")
+}
+
+fn dq_check_spark(id) {
+    h = dq_st["hist"]
+    if h == null || h["target"] != dq_st["target"] || h["trend"][id] == null { return dq_spark([], "") }
+    return dq_spark(h["trend"][id], "trend over the last runs (height = value)")
+}
+
+fn dq_spark(pts, title) {
+    if len(pts) > 30 { pts = slice(pts, len(pts) - 30, len(pts)) }
+    top = 0
+    for p in pts {
+        if type(p["value"]) == "number" && abs(p["value"]) > top { top = abs(p["value"]) }
+    }
+    kids = []
+    for p in pts {
+        v = type(p["value"]) == "number" ? abs(p["value"]) : 0
+        hpx = top == 0 ? 3 : 3 + round(15 * v / top)
+        push(kids, el("span", {"class": "s-" + str(p["status"]), "style": "height:" + str(hpx) + "px", "title": str(p["status"]) + " " + str(p["value"]) + (p["ts"] == null ? "" : " at " + dq_when(p["ts"]))}))
+    }
+    return el("div", {"class": "dq-spark", "title": title}, kids)
+}
+
+# ---- results and details -------------------------------------------------------------------
+
+fn dq_col_label(r) {
+    if r["column"] != null { return str(r["column"]) }
+    if r["columns"] != null { return join(r["columns"], "+") }
+    return ""
+}
+
+fn dq_results_table(rows, full) {
+    head = el("tr", {}, map(["status", "check", "table", "column", "value", "expected", "note", "ms", "trend"], fn(h) { return el("th", {"text": h}) }))
+    body = []
+    for r in rows { push(body, dq_result_row(r, full)) }
+    if len(rows) == 0 { push(body, el("tr", {}, [el("td", {"colspan": 9, "class": "muted", "text": "no checks"})])) }
+    return el("table", {"class": "dq-tbl", "id": "dqResTable"}, [el("thead", {}, [head]), el("tbody", {}, body)])
+}
+
+fn dq_result_row(r, full) {
+    tr = el("tr", {"class": "dq-click", "title": "Details" + (full ? ", sample rows and SQL" : "")}, [
+        el("td", {}, [dq_chip(r["status"])]),
+        el("td", {"text": r["name"] != null ? r["name"] : r["check"]}),
+        el("td", {"text": str(r["table"])}),
+        el("td", {"text": dq_col_label(r)}),
+        el("td", {"text": app_fmt_num(r["value"])}),
+        el("td", {"class": "muted", "text": r["expected"] == null ? "" : str(r["expected"])}),
+        el("td", {"text": r["note"] == null ? "" : str(r["note"])}),
+        el("td", {"class": "muted", "text": r["ms"] == null ? "" : str(r["ms"])}),
+        el("td", {}, [dq_check_spark(r["id"])])
+    ])
+    tr.addEventListener("click", fn(e) { dq_open_result(r, full) })
+    return tr
+}
+
+fn dq_open_sql(name, sql) {
+    app_drawer_close()
+    app_show_view("query")
+    app_emit("open_sql", {"sql": sql, "target": name, "run": false})
+}
+
+fn dq_kv(k, v) { return el("div", {}, [el("span", {"class": "muted", "text": k + ": "}), v == null ? "" : str(v)]) }
+
+fn dq_open_result(r, full) {
+    name = dq_st["target"]
+    sql = r["sql"]
+    opts = {"wide": true}
+    if full && sql != null && sql != "" {
+        opts["action"] = "Open SQL in Query"
+        opts["on_action"] = fn() { dq_open_sql(name, sql) }
+    }
+    body = app_drawer(r["id"], opts)
+    kids = [el("div", {"class": "dq-chips"}, [dq_chip(r["status"]), el("span", {"class": "muted", "text": r["severity"] == null ? "" : "severity " + str(r["severity"])})])]
+    push(kids, dq_kv("value", r["value"]))
+    if r["expected"] != null { push(kids, dq_kv("expected", r["expected"])) }
+    if r["note"] != null && r["note"] != "" { push(kids, el("div", {"class": "msg " + (r["status"] == "pass" ? "ok" : "warn"), "text": str(r["note"])})) }
+    if !full {
+        push(kids, el("div", {"class": "muted", "text": "This result comes from the history file. Run the checks again to see sample rows and the SQL."}))
+    }
+    samples = r["sample_rows"]
+    if full && samples != null && len(samples) > 0 {
+        push(kids, el("div", {"class": "dq-sec", "text": "Sample failing rows (up to 5)"}))
+        push(kids, el("div", {"class": "dq-wrap"}, [dq_rows_table(samples)]))
+    }
+    d = r["details"]
+    if d != null && r["check"] == "auto.drift" { push(kids, dq_drift_view(d)) }
+    if d != null && r["check"] == "auto.row_count_change" {
+        push(kids, dq_kv("rows at last run", d["before"]))
+        push(kids, dq_kv("rows now", d["after"]))
+        push(kids, dq_kv("change %", d["pct"]))
+    }
+    if d != null && r["check"] == "auto.null_spike" && len(d["columns"]) > 0 {
+        push(kids, el("div", {"class": "dq-sec", "text": "Null % vs baseline"}))
+        for s in d["columns"] { push(kids, dq_bar_row(s["column"], s["base"], s["now"], 100, "%")) }
+    }
+    if full && sql != null && sql != "" {
+        push(kids, el("div", {"class": "dq-sec", "text": "SQL"}))
+        push(kids, el("pre", {"class": "dq-sql", "text": str(sql)}))
+        push(kids, el("div", {}, [el("button", {"id": "dqOpenSql", "text": "Open SQL in Query", "onclick": fn(e) { dq_open_sql(name, sql) }})]))
+    }
+    append(body, kids)
+}
+
+fn dq_cell(v) {
+    if v == null { return "NULL" }
+    if type(v) == "dict" || type(v) == "array" || type(v) == "list" { return json_stringify(v) }
+    return str(v)
+}
+
+fn dq_rows_table(rows) {
+    cols = keys(rows[0])
+    head = el("tr", {}, map(cols, fn(c) { return el("th", {"text": c}) }))
+    body = []
+    for row in rows { push(body, el("tr", {}, map(cols, fn(c) { return el("td", {"text": dq_cell(row[c])}) }))) }
+    return el("table", {"class": "dq-tbl"}, [el("thead", {}, [head]), el("tbody", {}, body)])
+}
+
+# ---- drift: baseline vs now ----------------------------------------------------------------
+
+fn dq_num(v) { return type(v) == "number" ? v : 0 }
+
+fn dq_bar_row(label, base, now, top, unit) {
+    wb = top <= 0 ? 0 : min(100, dq_num(base) * 100 / top)
+    wn = top <= 0 ? 0 : min(100, dq_num(now) * 100 / top)
+    return el("div", {"class": "dq-brow", "title": label + ": baseline " + dq_cell(base) + unit + ", now " + dq_cell(now) + unit}, [
+        el("span", {"text": label}),
+        el("div", {}, [
+            el("div", {"class": "dq-bar"}, [el("span", {"class": "b-base", "style": "width:" + str(wb) + "%"})]),
+            el("div", {"class": "dq-bar", "style": "margin-top:2px"}, [el("span", {"class": "b-now", "style": "width:" + str(wn) + "%"})])
+        ]),
+        el("span", {"class": "muted", "text": app_fmt_num(base) + " / " + app_fmt_num(now)})
+    ])
+}
+
+fn dq_top_pct(top, value) {
+    if top == null { return 0 }
+    for t in top { if t["value"] == value { return t["pct"] } }
+    return 0
+}
+
+fn dq_drift_col(c) {
+    b = c["base"]
+    n = c["now"]
+    kids = [el("div", {}, [el("b", {"text": c["column"]}), el("span", {"class": "muted", "text": c["psi"] == null ? "" : "  PSI " + str(c["psi"])})])]
+    for why in c["reasons"] { push(kids, el("div", {"class": "bad-t", "text": why})) }
+    push(kids, dq_bar_row("null %", b["null_pct"], n["null_pct"], 100, "%"))
+    push(kids, dq_bar_row("distinct %", b["distinct_pct"], n["distinct_pct"], 100, "%"))
+    if b["mean"] != null && n["mean"] != null {
+        push(kids, dq_bar_row("mean", b["mean"], n["mean"], max(abs(dq_num(b["mean"])), abs(dq_num(n["mean"]))), ""))
+    }
+    vals = []
+    for t in (b["top"] == null ? [] : b["top"]) { if !(t["value"] in vals) { push(vals, t["value"]) } }
+    for t in (n["top"] == null ? [] : n["top"]) { if !(t["value"] in vals) { push(vals, t["value"]) } }
+    if len(vals) > 0 {
+        push(kids, el("div", {"class": "muted", "text": "top values, % of rows (grey = baseline, blue = now)"}))
+        for v in slice(vals, 0, 8) { push(kids, dq_bar_row(v, dq_top_pct(b["top"], v), dq_top_pct(n["top"], v), 100, "%")) }
+    }
+    return el("div", {"class": "dq-dcol" + (c["drifted"] ? " bad" : "")}, kids)
+}
+
+fn dq_drift_view(d) {
+    kids = [el("div", {"class": "dq-sec", "text": "Drift: baseline " + dq_when(d["baseline"]) + " (" + app_fmt_num(d["base_rows"]) + " rows) vs now (" + app_fmt_num(d["rows"]) + " rows)"})]
+    for c in d["columns"] { push(kids, dq_drift_col(c)) }
+    return el("div", {"class": "dq-drift", "id": "dqDrift"}, kids)
+}

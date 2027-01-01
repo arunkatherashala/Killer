@@ -13,6 +13,14 @@ import "lib/pii.killer"
 import "lib/replay.killer"
 import "lib/platform.killer"
 import "lib/hostmetrics.killer"
+import "lib/quality.killer"
+import "lib/bench.killer"
+import "lib/watch.killer"
+import "lib/wt_cli.killer"
+import "lib/wt_bind_backup.killer"
+import "lib/wt_bind_quality.killer"
+import "lib/wt_bind_bench.killer"
+import "lib/backup.killer"
 
 USAGE = "dbdoc " + DBDOC_VERSION + """ - database connections without the runbook
 
@@ -45,6 +53,7 @@ Commands:
                                 target, compares its last snapshot with now. --sql prints the statements
                                 that make a match b. Exits 1 when they differ (for CI drift checks)
   ui [--port N] [--no-open]     open the web page: targets, tables, queries, export, doctor
+     [--watch]                   --watch also runs the alert rules and jobs while it is open
   ask <target> <question>       ask the AI assistant (config "ai" section); it sees only the schema and
       [--write] [--execute]      answers with a query checked against it. --execute runs a read-only answer
       [--explain] [--error TEXT] --explain: <question> is a query to explain and speed up;
@@ -65,6 +74,25 @@ Commands:
         [--from T] [--days N]      timings (p50/p95, regressions); --from picks queries recorded on T
   top <target> [--interval N]   live host + database dashboard: CPU, memory, disks, IO, network (this
         [--once --json] [--no-db]  computer, CloudWatch, kubectl top); q + Enter quits
+  bench <target> "<sql>"        perf lab: run a read-only query N times (or for a duration) on C
+        [-n 100] [-c 4]            connections; p50/p95/p99, QPS, histogram. --save NAME keeps the run;
+        [--duration 30s]           --baseline NAME --fail-if-slower 10% exits 1 on a real slowdown (CI).
+        [--warmup 5]               Also: bench --workload file.kore, bench compare <a> <b>, bench list
+  quality <target>              data quality: run the rules in the target's "quality" config section plus
+        [--table T] [--json]       automatic checks (duplicates, outliers, drift, null spikes, row count);
+        [--no-auto]                exits 1 when an error-severity check fails
+  quality suggest <t> <table>   profile a table and propose rules to paste into the config
+  quality baseline <t> <table>  store the table's profile as the drift baseline
+  quality history <target>      past runs and the trend per check
+  watch [--once] [--no-jobs]    alert engine + scheduler: checks the "watch" rules (thresholds, anomalies,
+        [--interval 30s]           queries, target down) and runs the scheduled jobs; notifies webhook,
+        [--force] [--json]         Slack, Teams, desktop, command or email. --once: one cycle (exit 1 if
+                                   any rule fires). `dbdoc ui --watch` runs it inside the web page
+  alerts [list|history]         alert rules and their state / the alert history [--rule R] [--limit N]
+  alerts test <rule> [--notify] check one rule now (changes nothing); --notify sends a test message
+  alerts notify-test [channel]  send a test message; alerts check validates the watch section
+  jobs [list|history]           scheduled jobs: next run, last status / past runs [--job J]
+  jobs run <job>                run one job now
   version                       print the version
   version --check [--url URL]   compare with the latest release (config "update": {"url": ...})
   update [--yes] [--rollback]   download the latest release, verify its SHA256 and switch to it (asks
@@ -74,6 +102,14 @@ Commands:
   saved add <name> <text>       save a query: [--file F] [--target T] [--type T] [--folder F]
                                 [--tags a,b] [--description D] [--mine: dbdoc.queries.local.kore]
   saved rm <name> [--mine]      delete a saved query (the old file is kept as .bak)
+  backup <target>               back up a target into ~/.dbdoc/backups/<target>/<time>/ (source read-only):
+       [--tables a,b] [--exclude c] [--out DIR] [--compress] [--keep N] [--days D] [--method logical]
+  backups [target] [--json]     list backups; backups rm <backup>; backups prune <target> --keep N|--days D
+  verify <backup>               re-read a backup: manifest, sizes, SHA256, row counts, integrity check
+  restore <backup> --to <target> [--replace] [--yes]   restore into a write target (file targets: a new
+                                file next to it unless --replace); shows what is created/replaced first
+  import <file> --to <target> --table <name> [--create|--append] [--dry-run] [--format F]
+                                load CSV/TSV/JSON/JSONL/Parquet/KORE into a write target in one transaction
 
 Config lookup: --config, $DBDOC_CONFIG, ./dbdoc.json, ~/.dbdoc/config.json
 (a sibling *.local.json is merged on top for personal settings)."""
@@ -627,9 +663,18 @@ fn cmd_estimate(opts, pos) {
   return 0
 }
 fn main(argv) {
+  argv = wt_argv(argv)
   pf = pf_cli(argv)
   if pf != null { return pf }
+  wt = wt_cli(argv)
+  if wt != null { return wt }
+  dq = dq_cli(argv)
+  if dq != null { return dq }
   if hm_is_top(argv) { return hm_cmd_top(argv) }
+  bn = bench_cli(argv)
+  if bn != null { return bn }
+  bk = bk_cli(argv)
+  if bk != null { return bk }
   parsed = parse_args(argv)
   opts = parsed["opts"]
   pos = parsed["pos"]

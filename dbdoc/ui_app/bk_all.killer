@@ -1,0 +1,106 @@
+# Local operations (prefix bk_): "Backup & restore" and "Import data" tools, both in a wide drawer.
+# Server side: lib\backup.killer (/api/backup*, /api/restore, /api/import*).
+
+import "bk_backup.killer"
+import "bk_import.killer"
+
+fn bk_style() {
+    add_style(css({
+        ".bk-form": {"display": "grid", "grid-template-columns": "repeat(auto-fill, minmax(230px, 1fr))", "gap": "8px 14px", "margin-bottom": "10px"},
+        ".bk-field": {"display": "flex", "flex-direction": "column", "gap": "3px"},
+        ".bk-field > span": {"font-size": "11px", "color": "var(--muted)", "text-transform": "uppercase", "letter-spacing": ".03em"},
+        ".bk-field input, .bk-field select": {"padding": "5px 8px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--bg)", "color": "var(--text)"},
+        ".bk-row": {"display": "flex", "gap": "8px", "align-items": "center", "flex-wrap": "wrap", "margin": "8px 0"},
+        ".bk-sec": {"margin": "16px 0 6px", "font-weight": "600"},
+        ".bk-prog": {"height": "6px", "border-radius": "3px", "background": "var(--line)", "overflow": "hidden", "margin": "6px 0"},
+        ".bk-prog i": {"display": "block", "height": "100%", "width": "0", "background": "var(--accent)", "transition": "width .2s"},
+        ".bk-wrap": {"overflow": "auto", "max-height": "340px", "border": "1px solid var(--line)", "border-radius": "6px"},
+        ".bk-wrap table.grid": {"width": "100%"},
+        ".bk-acts": {"display": "flex", "gap": "4px"},
+        ".bk-acts button": {"padding": "2px 8px", "font-size": "12px"},
+        ".bk-panel": {"border": "1px solid var(--line)", "border-radius": "6px", "padding": "10px 12px", "margin": "8px 0", "display": "flex", "flex-direction": "column", "gap": "6px"},
+        ".bk-plan li.replace": {"color": "var(--warn)"},
+        ".bk-drop": {"border": "2px dashed var(--line)", "border-radius": "8px", "padding": "22px", "text-align": "center", "color": "var(--muted)", "cursor": "pointer"},
+        ".bk-drop.over": {"border-color": "var(--accent)", "background": "var(--accent-soft)"},
+        ".bk-schema input[type=text], .bk-schema select": {"padding": "2px 6px", "border": "1px solid var(--line)", "border-radius": "4px", "background": "var(--bg)", "color": "var(--text)", "font-family": "var(--mono)", "font-size": "12px"},
+        ".bk-sql": {"font-family": "var(--mono)", "font-size": "12px", "white-space": "pre-wrap", "max-height": "120px", "overflow": "auto", "color": "var(--muted)"}
+    }), "bk")
+}
+
+fn bk_init() {
+    bk_style()
+    app_tool("backup", "Backup & restore", "Back up a target, verify backups, restore into a write target", fn() { bk_open_backup() })
+    app_tool("import", "Import data", "Load CSV, TSV, JSON, JSON lines, Parquet or KORE into a table of a write target", fn() { bk_open_import() })
+    app_command("bk.backup_current", "Back up the current target", "Tools", fn() { bk_open_backup() }, null)
+    app_command("bk.backups", "List backups", "Tools", fn() { bk_open_backup() }, null)
+}
+
+# ---- shared helpers ----
+
+fn bk_msg(kind, text) { return el("div", {"class": "msg " + kind, "text": text}) }
+
+fn bk_put(box, nodes) {
+    clear_children(box)
+    append(box, nodes)
+}
+
+fn bk_field(label, node) {
+    return el("label", {"class": "bk-field"}, [el("span", {"text": label}), node])
+}
+
+fn bk_input(id, placeholder, value) {
+    i = el("input", {"id": id, "type": "text", "placeholder": placeholder})
+    if value != null { i.value = value }
+    return i
+}
+
+fn bk_check(id, label, on) {
+    cb = el("input", {"type": "checkbox", "id": id})
+    cb.checked = on == true
+    return el("label", {"class": "bk-check"}, [cb, el("span", {"text": " " + label})])
+}
+
+fn bk_checked(id) {
+    x = by_id(id)
+    return x != null && x.checked
+}
+
+fn bk_val(id) {
+    x = by_id(id)
+    if x == null { return "" }
+    return trim(str(x.value))
+}
+
+# A select of targets; keep(t) picks which. Selects `cur` (or the current target) when present.
+fn bk_target_select(id, keep, cur) {
+    s = el("select", {"id": id})
+    if cur == null && app_state["target"] != null { cur = app_state["target"]["name"] }
+    n = 0
+    for t in app_state["targets"] {
+        if keep(t) {
+            label = t["name"] + "  (" + str(t["type"]) + ")" + (t["prod"] ? "  PROD" : "")
+            o = el("option", {"value": t["name"], "text": label})
+            append(s, [o])
+            n += 1
+        }
+    }
+    if n == 0 { append(s, [el("option", {"value": "", "text": "(no matching targets)"})]) }
+    if cur != null {
+        s.value = cur
+        if s.value != cur && s.options.length > 0 { s.selectedIndex = 0 }
+    }
+    return s
+}
+
+fn bk_size(n) {
+    if n == null { return "" }
+    if n >= 1073741824 { return str(round(n / 107374182.4) / 10) + " GB" }
+    if n >= 1048576 { return str(round(n / 104857.6) / 10) + " MB" }
+    if n >= 1024 { return str(round(n / 102.4) / 10) + " KB" }
+    return str(n) + " B"
+}
+
+fn bk_is_prod(name) {
+    t = app_target(name)
+    return t != null && t["prod"] == true
+}

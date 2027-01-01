@@ -328,3 +328,1572 @@ fn sec_file_fix(path, writable) {
   }
   return "chmod 600 '" + str(path) + "'"
 }
+
+# ---- engine models (pure: catalog rows in, {principals, grants, settings, ...} out) ---------------
+
+fn sec_rows(raw, key) {
+  v = raw[key]
+  if type(v) != "array" { return [] }
+  return v
+}
+
+fn sec_find_principal(list, name) {
+  for p in list { if p["name"] == name { return p } }
+  return null
+}
+
+fn sec_columns_of(raw) {
+  out = []
+  for r in sec_rows(raw, "columns") {
+    sch = sec_str(r, "table_schema")
+    if sch == "" { sch = sec_str(r, "schema") }
+    tb = sec_str(r, "table_name")
+    if tb == "" { tb = sec_str(r, "table") }
+    col = sec_str(r, "column_name")
+    if col == "" { col = sec_str(r, "column") }
+    ty = sec_str(r, "data_type")
+    if ty == "" { ty = sec_str(r, "type") }
+    push(out, {"schema": sch, "table": tb, "column": col, "type": ty})
+  }
+  return out
+}
+
+fn sec_pg_builtin(n) {
+  s = lower(n)
+  return starts_with(s, "pg_") || s in ["rdsadmin", "rds_superuser", "rds_replication", "rds_password", "rds_iam", "rdsrepladmin", "azure_pg_admin", "azuresu", "azure_superuser", "cloudsqladmin", "cloudsqlsuperuser", "cloudsqlagent", "cloudsqlreplica", "alloydbadmin"]
+}
+
+fn sec_pg_model(raw) {
+  m = sec_model("postgres")
+  for r in sec_rows(raw, "roles") {
+    p = sec_principal(sec_str(r, "rolname"), sec_truthy(sec_get(r, "rolcanlogin")) ? "user" : "role")
+    p["login"] = sec_truthy(sec_get(r, "rolcanlogin"))
+    p["superuser"] = sec_truthy(sec_get(r, "rolsuper"))
+    p["admin"] = sec_truthy(sec_get(r, "rolcreaterole")) || sec_truthy(sec_get(r, "rolbypassrls")) || sec_truthy(sec_get(r, "rolreplication"))
+    vu = sec_str(r, "rolvaliduntil")
+    p["expires"] = vu == "" || lower(vu) == "infinity" ? null : vu
+    p["builtin"] = sec_pg_builtin(p["name"])
+    p["bypass_rls"] = sec_truthy(sec_get(r, "rolbypassrls"))
+    push(m["principals"], p)
+  }
+  for r in sec_rows(raw, "members") {
+    p = sec_find_principal(m["principals"], sec_str(r, "member"))
+    role = sec_str(r, "role")
+    if p != null {
+      push(p["member_of"], role)
+      if lower(role) in ["rds_superuser", "azure_pg_admin", "cloudsqlsuperuser", "alloydbsuperuser"] { p["admin"] = true }
+    }
+  }
+  for r in sec_rows(raw, "table_grants") {
+    g = sec_str(r, "grantee")
+    if g == "" || g == "-" || g == "0" { g = "PUBLIC" }
+    if lower(g) == "public" { g = "PUBLIC" }
+    push(m["grants"], sec_grant(g, sec_str(r, "schema") + "." + sec_str(r, "table"), "table", sec_str(r, "privilege"), sec_truthy(sec_get(r, "grantable")), "direct"))
+  }
+  for r in sec_rows(raw, "schema_grants") {
+    g = sec_str(r, "grantee")
+    if g == "" || g == "-" || lower(g) == "public" { g = "PUBLIC" }
+    push(m["grants"], sec_grant(g, sec_str(r, "schema"), "schema", sec_str(r, "privilege"), sec_truthy(sec_get(r, "grantable")), "direct"))
+  }
+  for r in sec_rows(raw, "db_grants") {
+    g = sec_str(r, "grantee")
+    if g == "" || g == "-" || lower(g) == "public" { g = "PUBLIC" }
+    push(m["grants"], sec_grant(g, sec_str(r, "db"), "database", sec_str(r, "privilege"), sec_truthy(sec_get(r, "grantable")), "direct"))
+  }
+  for r in sec_rows(raw, "default_acl") {
+    g = sec_str(r, "grantee")
+    if g == "" || g == "-" || lower(g) == "public" { g = "PUBLIC" }
+    sch = sec_str(r, "schema")
+    push(m["grants"], sec_grant(g, (sch == "" ? "*" : sch) + ".(future " + sec_str(r, "objtype") + ")", "default", sec_str(r, "privilege"), false, "default privileges of " + sec_str(r, "owner")))
+  }
+  for r in sec_rows(raw, "settings") { m["settings"][sec_str(r, "name")] = sec_str(r, "setting") }
+  for r in sec_rows(raw, "hba") {
+    push(m["hba"], {"type": sec_str(r, "type"), "database": sec_str(r, "database"), "user": sec_str(r, "user_name"), "address": sec_str(r, "address"), "method": lower(sec_str(r, "auth_method")), "line": sec_str(r, "line_number")})
+  }
+  for r in sec_rows(raw, "rls_tables") {
+    push(m["rls"], {"table": sec_str(r, "schema") + "." + sec_str(r, "table"), "enabled": sec_truthy(sec_get(r, "rls_enabled")), "policies": sec_num(sec_get(r, "policies"))})
+  }
+  for r in sec_rows(raw, "sessions") {
+    push(m["sessions"], {"user": sec_str(r, "usename"), "app": sec_str(r, "application_name"), "client": sec_str(r, "client_addr"), "state": sec_str(r, "state"), "ssl": sec_get(r, "ssl") == null ? null : sec_truthy(sec_get(r, "ssl")), "xact_age_s": sec_num(sec_get(r, "xact_age_s")), "pid": sec_str(r, "pid")})
+  }
+  m["columns"] = sec_columns_of(raw)
+  return m
+}
+
+# 'user'@'host' -> {user, host}
+fn sec_mysql_account(s) {
+  t = trim(str(s))
+  at = index_of(t, "'@'")
+  if at < 0 {
+    a = index_of(t, "@")
+    if a < 0 { return {"user": replace(t, "'", ""), "host": "%"} }
+    return {"user": replace(slice(t, 0, a), "'", ""), "host": replace(replace(slice(t, a + 1, len(t)), "'", ""), "`", "")}
+  }
+  return {"user": slice(t, 1, at), "host": replace(slice(t, at + 3, len(t)), "'", "")}
+}
+
+fn sec_mysql_builtin(u) {
+  return lower(u) in ["mysql.sys", "mysql.session", "mysql.infoschema", "mariadb.sys", "rdsadmin", "azure_superuser", "cloudsqlreplica", "cloudsqlimport", "cloudsqlexport", "cloudsqloneshot"]
+}
+
+fn sec_mysql_model(raw) {
+  m = sec_model("mysql")
+  vars = {}
+  for r in sec_rows(raw, "variables") { vars[lower(sec_str(r, "variable_name"))] = sec_str(r, "value") }
+  m["settings"] = vars
+  deflife = sec_num(vars["default_password_lifetime"])
+  for r in sec_rows(raw, "users") {
+    u = sec_str(r, "user")
+    h = sec_str(r, "host")
+    p = sec_principal(u + "@" + h, "user")
+    p["user"] = u
+    p["host"] = h
+    p["auth"] = sec_str(r, "plugin")
+    p["locked"] = sec_truthy(sec_get(r, "account_locked"))
+    p["superuser"] = sec_truthy(sec_get(r, "super_priv"))
+    p["admin"] = sec_truthy(sec_get(r, "grant_priv")) || sec_truthy(sec_get(r, "create_user_priv"))
+    p["empty_password"] = sec_truthy(sec_get(r, "empty_password"))
+    life = sec_num(sec_get(r, "password_lifetime"))
+    if sec_truthy(sec_get(r, "password_expired")) { p["expires"] = "expired" } else if life > 0 { p["expires"] = str(life) + " days" } else if sec_str(r, "password_lifetime") == "" && deflife > 0 { p["expires"] = str(deflife) + " days" }
+    p["builtin"] = sec_mysql_builtin(u)
+    push(m["principals"], p)
+  }
+  for r in sec_rows(raw, "role_edges") {
+    p = sec_find_principal(m["principals"], sec_str(r, "to_user") + "@" + sec_str(r, "to_host"))
+    if p != null { push(p["member_of"], sec_str(r, "from_user") + "@" + sec_str(r, "from_host")) }
+  }
+  for r in sec_rows(raw, "user_privs") {
+    a = sec_mysql_account(sec_str(r, "grantee"))
+    pr = sec_str(r, "privilege_type")
+    push(m["grants"], sec_grant(a["user"] + "@" + a["host"], "*.*", "global", pr, sec_truthy(sec_get(r, "is_grantable")), "global"))
+    p = sec_find_principal(m["principals"], a["user"] + "@" + a["host"])
+    if p != null {
+      if upper(pr) == "SUPER" { p["superuser"] = true }
+      if upper(pr) in ["CREATE USER", "GRANT OPTION"] || sec_truthy(sec_get(r, "is_grantable")) { p["admin"] = true }
+    }
+  }
+  for r in sec_rows(raw, "schema_privs") {
+    a = sec_mysql_account(sec_str(r, "grantee"))
+    push(m["grants"], sec_grant(a["user"] + "@" + a["host"], sec_str(r, "table_schema") + ".*", "schema", sec_str(r, "privilege_type"), sec_truthy(sec_get(r, "is_grantable")), "schema"))
+  }
+  for r in sec_rows(raw, "table_privs") {
+    a = sec_mysql_account(sec_str(r, "grantee"))
+    push(m["grants"], sec_grant(a["user"] + "@" + a["host"], sec_str(r, "table_schema") + "." + sec_str(r, "table_name"), "table", sec_str(r, "privilege_type"), sec_truthy(sec_get(r, "is_grantable")), "direct"))
+  }
+  m["plugins"] = []
+  for r in sec_rows(raw, "plugins") { push(m["plugins"], {"name": sec_str(r, "plugin_name"), "status": sec_str(r, "plugin_status")}) }
+  for r in sec_rows(raw, "sessions") {
+    h = sec_str(r, "host")
+    c = index_of(h, ":")
+    if c > 0 { h = slice(h, 0, c) }
+    push(m["sessions"], {"user": sec_str(r, "user"), "app": sec_str(r, "program"), "client": h, "state": lower(sec_str(r, "command")), "ssl": null, "xact_age_s": sec_num(sec_get(r, "trx_age_s")), "pid": sec_str(r, "id")})
+  }
+  m["columns"] = sec_columns_of(raw)
+  return m
+}
+
+fn sec_ms_builtin(n) {
+  s = lower(n)
+  return starts_with(s, "##") || starts_with(s, "nt service\\") || starts_with(s, "nt authority\\") || s in ["public", "sys", "information_schema", "dbo", "guest"]
+}
+
+fn sec_mssql_model(raw) {
+  m = sec_model("sqlserver")
+  for r in sec_rows(raw, "server_principals") {
+    ty = lower(sec_str(r, "type_desc"))
+    p = sec_principal(sec_str(r, "name"), ty == "server_role" ? "role" : "login")
+    p["login"] = ty != "server_role"
+    p["locked"] = sec_truthy(sec_get(r, "is_disabled"))
+    p["auth"] = ty == "sql_login" ? "sql" : (ty == "windows_login" || ty == "windows_group" ? "windows" : ty)
+    p["sql_login"] = ty == "sql_login"
+    if ty == "sql_login" {
+      p["expires"] = sec_truthy(sec_get(r, "is_expiration_checked")) ? "policy" : null
+      p["policy"] = sec_truthy(sec_get(r, "is_policy_checked"))
+    } else { p["expires"] = "windows" }
+    p["builtin"] = sec_ms_builtin(p["name"])
+    push(m["principals"], p)
+  }
+  for r in sec_rows(raw, "server_role_members") {
+    p = sec_find_principal(m["principals"], sec_str(r, "member"))
+    role = lower(sec_str(r, "role"))
+    if p != null {
+      push(p["member_of"], sec_str(r, "role"))
+      if role == "sysadmin" { p["superuser"] = true }
+      if role in ["securityadmin", "serveradmin", "setupadmin"] { p["admin"] = true }
+    }
+  }
+  for r in sec_rows(raw, "server_perms") {
+    if upper(sec_str(r, "state_desc")) in ["DENY", "REVOKE"] { continue }
+    g = sec_str(r, "grantee")
+    pr = sec_str(r, "permission_name")
+    push(m["grants"], sec_grant(g, "server", "server", pr, index_of(upper(sec_str(r, "state_desc")), "WITH_GRANT") >= 0, "server"))
+    p = sec_find_principal(m["principals"], g)
+    if p != null && upper(pr) == "CONTROL SERVER" { p["superuser"] = true }
+    if p != null && upper(pr) in ["ALTER ANY LOGIN", "IMPERSONATE ANY LOGIN"] { p["admin"] = true }
+  }
+  dbp = []
+  for r in sec_rows(raw, "db_principals") {
+    ty = lower(sec_str(r, "type_desc"))
+    p = sec_principal("db:" + sec_str(r, "name"), ty == "database_role" ? "db role" : "db user")
+    p["login"] = false
+    p["builtin"] = sec_ms_builtin(sec_str(r, "name")) || sec_truthy(sec_get(r, "is_fixed_role"))
+    push(dbp, p)
+  }
+  for r in sec_rows(raw, "db_role_members") {
+    p = sec_find_principal(dbp, "db:" + sec_str(r, "member"))
+    role = lower(sec_str(r, "role"))
+    if p != null {
+      push(p["member_of"], "db:" + sec_str(r, "role"))
+      if role == "db_owner" || role == "db_securityadmin" { p["admin"] = true }
+    }
+  }
+  for p in dbp { push(m["principals"], p) }
+  for r in sec_rows(raw, "db_perms") {
+    if upper(sec_str(r, "state_desc")) in ["DENY", "REVOKE"] { continue }
+    g = sec_str(r, "grantee")
+    if lower(g) == "public" { g = "PUBLIC" } else { g = "db:" + g }
+    cls = lower(sec_str(r, "class_desc"))
+    obj = "database"
+    ot = "database"
+    if cls == "schema" {
+      obj = sec_str(r, "schema_name")
+      ot = "schema"
+    } else if index_of(cls, "object") >= 0 {
+      obj = sec_str(r, "schema_name") + "." + sec_str(r, "object_name")
+      ot = "table"
+    }
+    push(m["grants"], sec_grant(g, obj, ot, sec_str(r, "permission_name"), index_of(upper(sec_str(r, "state_desc")), "WITH_GRANT") >= 0, "direct"))
+  }
+  for r in sec_rows(raw, "props") {
+    for k in keys(r) { m["settings"][lower(k)] = str(r[k]) }
+  }
+  m["audits"] = []
+  for r in sec_rows(raw, "audits") { push(m["audits"], {"name": sec_str(r, "name"), "enabled": sec_truthy(sec_get(r, "is_state_enabled"))}) }
+  enc = {}
+  for r in sec_rows(raw, "conns") { enc[sec_str(r, "session_id")] = sec_truthy(sec_get(r, "encrypt_option")) }
+  for r in sec_rows(raw, "sessions") {
+    sid = sec_str(r, "session_id")
+    tx = sec_num(sec_get(r, "open_transaction_count")) > 0
+    push(m["sessions"], {"user": sec_str(r, "login_name"), "app": sec_str(r, "program_name"), "client": sec_str(r, "client"), "state": lower(sec_str(r, "status")) == "sleeping" && tx ? "idle in transaction" : lower(sec_str(r, "status")), "ssl": contains(enc, sid) ? enc[sid] : null, "xact_age_s": tx ? sec_num(sec_get(r, "idle_s")) : 0, "pid": sid})
+  }
+  m["columns"] = sec_columns_of(raw)
+  return m
+}
+
+fn sec_mongo_model(raw) {
+  m = sec_model("mongodb")
+  for u in sec_rows(raw, "users") {
+    p = sec_principal(str(u["user"]) + "@" + str(u["db"]), "user")
+    mech = u["mechanisms"]
+    p["auth"] = type(mech) == "array" ? join(mech, ",") : ""
+    for r in (type(u["roles"]) == "array" ? u["roles"] : []) {
+      rn = str(r["role"])
+      rdb = str(r["db"])
+      push(p["member_of"], rn + "@" + rdb)
+      push(m["grants"], sec_grant(p["name"], rdb == "admin" && rn in ["readAnyDatabase", "readWriteAnyDatabase", "dbAdminAnyDatabase", "userAdminAnyDatabase", "root", "clusterAdmin"] ? "*" : rdb, "database", rn, false, "role"))
+      if rn == "root" || rn == "__system" { p["superuser"] = true }
+      if rn in ["userAdminAnyDatabase", "userAdmin", "clusterAdmin", "dbOwner", "dbAdminAnyDatabase"] { p["admin"] = true }
+    }
+    p["builtin"] = str(u["db"]) == "local"
+    push(m["principals"], p)
+  }
+  opts = raw["cmdline"]
+  parsed = type(opts) == "dict" && type(opts["parsed"]) == "dict" ? opts["parsed"] : {}
+  sec_ = type(parsed["security"]) == "dict" ? parsed["security"] : {}
+  net = type(parsed["net"]) == "dict" ? parsed["net"] : {}
+  tls = type(net["tls"]) == "dict" ? net["tls"] : (type(net["ssl"]) == "dict" ? net["ssl"] : {})
+  m["settings"] = {"authorization": sec_["authorization"] == null ? (opts == null ? "unknown" : "disabled") : str(sec_["authorization"]), "tls_mode": tls["mode"] == null ? (opts == null ? "unknown" : "disabled") : str(tls["mode"]), "bind_ip": net["bindIp"] == null ? "" : str(net["bindIp"]), "audit_log": type(parsed["auditLog"]) == "dict" ? "enabled" : (opts == null ? "unknown" : "disabled")}
+  if raw["users_error"] != null { m["settings"]["users_error"] = str(raw["users_error"]) }
+  return m
+}
+
+# One `ACL LIST` line: user <name> on|off [nopass] [#hash|>pass] ~keys &channels +@cmds
+fn sec_redis_acl_line(line) {
+  words = []
+  for w in split(trim(str(line)), " ") { if w != "" { push(words, w) } }
+  if len(words) < 2 || words[0] != "user" { return null }
+  p = sec_principal(words[1], "user")
+  p["builtin"] = false
+  shown = []
+  for w in slice(words, 2, len(words)) {
+    if starts_with(w, "#") || starts_with(w, ">") { push(shown, "(password)") } else { push(shown, w) }
+  }
+  p["acl"] = join(shown, " ")
+  p["locked"] = "off" in words
+  p["empty_password"] = "nopass" in words
+  has_pw = false
+  all_keys = false
+  all_cmds = false
+  for w in words {
+    if starts_with(w, "#") || starts_with(w, ">") { has_pw = true }
+    if w == "~*" || w == "allkeys" || w == "%RW~*" { all_keys = true }
+    if w == "+@all" || w == "allcommands" { all_cmds = true }
+  }
+  p["auth"] = p["empty_password"] ? "nopass" : (has_pw ? "password" : "none")
+  p["superuser"] = all_keys && all_cmds
+  p["admin"] = all_cmds || index_of(p["acl"], "+@admin") >= 0 || index_of(p["acl"], "+acl") >= 0
+  return p
+}
+
+fn sec_redis_model(raw) {
+  m = sec_model("redis")
+  for line in sec_rows(raw, "acl") {
+    p = sec_redis_acl_line(line)
+    if p == null { continue }
+    push(m["principals"], p)
+    push(m["grants"], sec_grant(p["name"], "keys", "keyspace", p["superuser"] ? "ALL" : "ACL", false, p["acl"]))
+  }
+  for k in keys(raw) {
+    if starts_with(k, "config:") { m["settings"][slice(k, 7, len(k))] = str(raw[k]) }
+  }
+  m["acl_log"] = sec_rows(raw, "acl_log")
+  return m
+}
+
+fn sec_ch_model(raw) {
+  m = sec_model("clickhouse")
+  for r in sec_rows(raw, "users") {
+    p = sec_principal(sec_str(r, "name"), "user")
+    p["auth"] = replace(replace(replace(lower(sec_str(r, "auth_type")), "[", ""), "]", ""), "'", "")
+    p["empty_password"] = p["auth"] == "no_password"
+    hosts = sec_str(r, "host_ip") + " " + sec_str(r, "host_names") + " " + sec_str(r, "host_names_like") + " " + sec_str(r, "host_names_regexp")
+    p["host"] = trim(hosts)
+    if index_of(hosts, "::/0") >= 0 || index_of(hosts, "0.0.0.0/0") >= 0 || index_of(hosts, "'%'") >= 0 { p["host"] = "%" }
+    if p["host"] == "[]   []" || p["host"] == "" { p["host"] = "%" }
+    push(m["principals"], p)
+  }
+  for r in sec_rows(raw, "role_grants") {
+    p = sec_find_principal(m["principals"], sec_str(r, "user_name"))
+    if p != null { push(p["member_of"], sec_str(r, "granted_role_name")) }
+  }
+  for r in sec_rows(raw, "grants") {
+    who = sec_str(r, "user_name")
+    if who == "" { who = sec_str(r, "role_name") }
+    if sec_truthy(sec_get(r, "is_partial_revoke")) { continue }
+    db = sec_str(r, "database")
+    tb = sec_str(r, "table")
+    obj = (db == "" ? "*" : db) + "." + (tb == "" ? "*" : tb)
+    pr = sec_str(r, "access_type")
+    push(m["grants"], sec_grant(who, obj, tb == "" ? (db == "" ? "global" : "schema") : "table", pr, sec_truthy(sec_get(r, "grant_option")), "direct"))
+    p = sec_find_principal(m["principals"], who)
+    if p != null && db == "" && upper(pr) in ["ALL", "ALL PRIVILEGES"] { p["superuser"] = true }
+    if p != null && (upper(pr) in ["ACCESS MANAGEMENT", "CREATE USER", "ROLE ADMIN"] || sec_truthy(sec_get(r, "grant_option"))) { p["admin"] = true }
+  }
+  for r in sec_rows(raw, "sessions") {
+    push(m["sessions"], {"user": sec_str(r, "user"), "app": sec_str(r, "client_name"), "client": sec_str(r, "address"), "state": "active", "ssl": null, "xact_age_s": 0, "pid": sec_str(r, "query_id")})
+  }
+  m["columns"] = sec_columns_of(raw)
+  return m
+}
+
+# Snowflake / Databricks / Trino expose table privileges through information_schema.
+fn sec_wh_model(engine, raw) {
+  m = sec_model(engine)
+  seen = {}
+  for r in sec_rows(raw, "table_privs") {
+    g = sec_str(r, "grantee")
+    if lower(g) == "public" { g = "PUBLIC" }
+    push(m["grants"], sec_grant(g, sec_str(r, "table_schema") + "." + sec_str(r, "table_name"), "table", sec_str(r, "privilege_type"), sec_truthy(sec_get(r, "is_grantable")), "direct"))
+    if !contains(seen, g) && g != "PUBLIC" {
+      seen[g] = true
+      p = sec_principal(g, "role")
+      p["login"] = false
+      push(m["principals"], p)
+    }
+  }
+  m["columns"] = sec_columns_of(raw)
+  return m
+}
+
+fn sec_file_model(engine, raw) {
+  m = sec_model(engine)
+  m["file"] = raw["file"]
+  m["columns"] = sec_columns_of(raw)
+  return m
+}
+
+fn sec_build_model(engine, raw) {
+  if engine == "postgres" { return sec_pg_model(raw) }
+  if engine == "mysql" { return sec_mysql_model(raw) }
+  if engine == "sqlserver" { return sec_mssql_model(raw) }
+  if engine == "mongodb" { return sec_mongo_model(raw) }
+  if engine == "redis" { return sec_redis_model(raw) }
+  if engine == "clickhouse" { return sec_ch_model(raw) }
+  if engine in ["sqlite", "duckdb", "kore"] { return sec_file_model(engine, raw) }
+  return sec_wh_model(engine, raw)
+}
+
+# ---- effective access ----------------------------------------------------------------------------
+
+# Every role a principal belongs to (transitively), with the path that leads there.
+fn sec_role_paths(model, name) {
+  paths = {}
+  paths[name] = [name]
+  queue = [name]
+  i = 0
+  while i < len(queue) {
+    cur = queue[i]
+    i = i + 1
+    p = sec_find_principal(model["principals"], cur)
+    if p == null { continue }
+    for r in p["member_of"] {
+      if !contains(paths, r) {
+        np = []
+        for x in paths[cur] { push(np, x) }
+        push(np, r)
+        paths[r] = np
+        push(queue, r)
+      }
+    }
+  }
+  if model["engine"] in ["postgres", "sqlserver", "snowflake", "databricks", "trino"] && !contains(paths, "PUBLIC") { paths["PUBLIC"] = [name, "PUBLIC"] }
+  return paths
+}
+
+fn sec_covers(gobj, obj) {
+  if gobj == obj || gobj == "*" || gobj == "*.*" { return true }
+  if ends_with(gobj, ".*") && starts_with(obj, slice(gobj, 0, len(gobj) - 1)) { return true }
+  return false
+}
+
+fn sec_level(priv) {
+  p = upper(str(priv))
+  if p in ["ALL", "ALL PRIVILEGES", "CONTROL", "OWNERSHIP", "ROOT", "DBOWNER", "READWRITEANYDATABASE"] { return 3 }
+  if sec_write_priv(p) || index_of(p, "WRITE") >= 0 || index_of(p, "ADMIN") >= 0 { return 2 }
+  return 1
+}
+
+# Grants that reach one principal, each with the role chain it comes through.
+fn sec_effective(model, name) {
+  out = []
+  paths = sec_role_paths(model, name)
+  p = sec_find_principal(model["principals"], name)
+  if p != null && p["superuser"] { push(out, {"object": "*", "object_type": "all", "privilege": "SUPERUSER", "level": 3, "chain": [name], "source": "superuser"}) }
+  for g in model["grants"] {
+    if contains(paths, g["grantee"]) {
+      push(out, {"object": g["object"], "object_type": g["object_type"], "privilege": g["privilege"], "level": sec_level(g["privilege"]), "chain": paths[g["grantee"]], "source": g["source"], "grantable": g["grantable"]})
+    }
+  }
+  return out
+}
+
+# Principals x objects grid. cell level: 0 none, 1 read, 2 write, 3 all/owner.
+fn sec_access_matrix(model, opts={}) {
+  max_rows = opts["max_rows"] == null ? 60 : opts["max_rows"]
+  max_cols = opts["max_cols"] == null ? 40 : opts["max_cols"]
+  counts = {}
+  for g in model["grants"] {
+    if g["object_type"] in ["table", "schema", "database", "keyspace", "global"] {
+      counts[g["object"]] = (counts[g["object"]] == null ? 0 : counts[g["object"]]) + 1
+    }
+  }
+  objs = []
+  for o in keys(counts) {
+    if opts["table"] == null || index_of(lower(o), lower(opts["table"])) >= 0 { push(objs, o) }
+  }
+  objs = sorted(objs, fn(o) { return o })
+  if len(objs) > max_cols { objs = slice(objs, 0, max_cols) }
+  names = []
+  for p in model["principals"] {
+    if p["builtin"] { continue }
+    if opts["user"] != null && index_of(lower(p["name"]), lower(opts["user"])) < 0 { continue }
+    push(names, p["name"])
+  }
+  has_public = false
+  for g in model["grants"] { if g["grantee"] == "PUBLIC" { has_public = true } }
+  if has_public && opts["user"] == null { push(names, "PUBLIC") }
+  if len(names) > max_rows { names = slice(names, 0, max_rows) }
+  rows = []
+  for n in names {
+    eff = n == "PUBLIC" ? sec_public_effective(model) : sec_effective(model, n)
+    cells = []
+    for o in objs {
+      lv = 0
+      privs = []
+      for e in eff {
+        if sec_covers(e["object"], o) {
+          if e["level"] > lv { lv = e["level"] }
+          if !(e["privilege"] in privs) { push(privs, e["privilege"]) }
+        }
+      }
+      push(cells, {"level": lv, "privs": privs})
+    }
+    p = sec_find_principal(model["principals"], n)
+    push(rows, {"principal": n, "superuser": p != null && p["superuser"], "login": p == null ? false : p["login"], "cells": cells})
+  }
+  return {"objects": objs, "rows": rows}
+}
+
+fn sec_public_effective(model) {
+  out = []
+  for g in model["grants"] {
+    if g["grantee"] == "PUBLIC" { push(out, {"object": g["object"], "object_type": g["object_type"], "privilege": g["privilege"], "level": sec_level(g["privilege"]), "chain": ["PUBLIC"], "source": g["source"]}) }
+  }
+  return out
+}
+
+# How principal `name` reaches `object`: [{privilege, chain, source}].
+fn sec_grant_chain(model, name, object) {
+  out = []
+  eff = name == "PUBLIC" ? sec_public_effective(model) : sec_effective(model, name)
+  for e in eff {
+    if sec_covers(e["object"], object) { push(out, {"privilege": e["privilege"], "object": e["object"], "chain": e["chain"], "source": e["source"], "level": e["level"]}) }
+  }
+  return out
+}
+
+fn sec_member_counts(model) {
+  c = {}
+  for p in model["principals"] {
+    for r in p["member_of"] { c[r] = (c[r] == null ? 0 : c[r]) + 1 }
+  }
+  return c
+}
+
+# ---- checks --------------------------------------------------------------------------------------
+
+fn sec_names(list, n=8) {
+  names = []
+  for p in list { push(names, p["name"]) }
+  more = len(names) > n ? f" (+{len(names) - n} more)" : ""
+  if len(names) > n { names = slice(names, 0, n) }
+  return join(names, ", ") + more
+}
+
+fn sec_ident(engine, p) {
+  if engine == "mysql" { return "'" + replace(str(p["user"]), "'", "''") + "'@'" + replace(str(p["host"]), "'", "''") + "'" }
+  if engine == "sqlserver" { return "[" + replace(str(p["name"]), "]", "]]") + "]" }
+  if engine == "clickhouse" { return "`" + replace(str(p["name"]), "`", "") + "`" }
+  return sec_quote_ident(p["name"])
+}
+
+fn sec_fix_sql_each(list, f) {
+  out = []
+  for p in list { push(out, f(p)) }
+  return join(out, "\n")
+}
+
+fn sec_live(list) {
+  out = []
+  for p in list { if !p["builtin"] && !p["locked"] { push(out, p) } }
+  return out
+}
+
+fn sec_check_principals(m, out) {
+  e = m["engine"]
+  alive = sec_live(m["principals"])
+  su = []
+  adm = []
+  noexp = []
+  anyhost = []
+  dflt = []
+  empty = []
+  for p in alive {
+    if p["superuser"] && p["login"] { push(su, p) }
+    if p["admin"] && !p["superuser"] && p["login"] { push(adm, p) }
+    if p["login"] && p["expires"] == null && e in ["postgres", "mysql", "sqlserver"] && p["auth"] != "windows" { push(noexp, p) }
+    if e in ["mysql", "clickhouse"] && (p["host"] == "%" || p["host"] == "") { push(anyhost, p) }
+    nm = p["user"] == null ? p["name"] : p["user"]
+    if p["login"] && sec_is_default_name(nm) && !p["empty_password"] { push(dflt, p) }
+    if p["empty_password"] { push(empty, p) }
+  }
+  if len(su) > SEC_MAX_SUPERUSERS {
+    fix = e == "postgres" ? sec_fix_sql_each(su, fn(p) { return "ALTER ROLE " + sec_ident("postgres", p) + " NOSUPERUSER;" }) : (e == "sqlserver" ? sec_fix_sql_each(su, fn(p) { return "ALTER SERVER ROLE sysadmin DROP MEMBER " + sec_ident("sqlserver", p) + ";" }) : (e == "mysql" ? sec_fix_sql_each(su, fn(p) { return "REVOKE SUPER ON *.* FROM " + sec_ident("mysql", p) + ";" }) : null))
+    push(out, sec_finding("too_many_superusers", "high", "principals", f"{len(su)} login accounts have superuser rights (keep it to {SEC_MAX_SUPERUSERS} or fewer)", sec_names(su), "Give people and apps only the roles they need; keep one break-glass superuser.", fix))
+  }
+  if len(adm) > SEC_MAX_ADMINS {
+    push(out, sec_finding("too_many_admins", "medium", "principals", f"{len(adm)} accounts can manage users, roles or security", sec_names(adm), "Remove role-management rights (CREATEROLE / GRANT OPTION / securityadmin) from accounts that do not administer the database."))
+  }
+  if len(noexp) > 0 {
+    fix = null
+    if e == "postgres" { fix = sec_fix_sql_each(noexp, fn(p) { return "ALTER ROLE " + sec_ident("postgres", p) + " VALID UNTIL '2030-01-01';" }) }
+    if e == "mysql" { fix = sec_fix_sql_each(noexp, fn(p) { return "ALTER USER " + sec_ident("mysql", p) + " PASSWORD EXPIRE INTERVAL 180 DAY;" }) }
+    if e == "sqlserver" { fix = sec_fix_sql_each(noexp, fn(p) { return "ALTER LOGIN " + sec_ident("sqlserver", p) + " WITH CHECK_EXPIRATION = ON, CHECK_POLICY = ON;" }) }
+    push(out, sec_finding("login_no_expiry", "low", "principals", f"{len(noexp)} logins have passwords that never expire", sec_names(noexp), "Set a password lifetime (or move people to SSO / IAM auth) and rotate app passwords from a secret store.", fix))
+  }
+  for p in anyhost {
+    sev = p["superuser"] ? "high" : "medium"
+    fix = e == "mysql" ? "-- recreate the account for the app subnet only, e.g.\nRENAME USER " + sec_ident("mysql", p) + " TO '" + replace(str(p["user"]), "'", "''") + "'@'10.0.%';" : null
+    push(out, sec_finding("any_host", sev, "principals", f"Account {p['name']} may connect from any host", "host: " + str(p["host"]) + (p["superuser"] ? ", superuser" : ""), "Limit the account to the hosts or subnet that need it.", fix))
+  }
+  for p in alive {
+    if e == "mysql" && p["user"] == "" {
+      push(out, sec_finding("anonymous_user", "high", "principals", "An anonymous MySQL account exists", "account ''@" + str(p["host"]), "Drop it (mysql_secure_installation does this).", "DROP USER ''@'" + replace(str(p["host"]), "'", "''") + "';"))
+    }
+  }
+  if len(dflt) > 0 {
+    push(out, sec_finding("default_accounts", "medium", "principals", f"{len(dflt)} default or test accounts can log in", sec_names(dflt), "Drop or lock accounts named test/demo/guest/admin/... and give people named accounts."))
+  }
+  for p in empty {
+    push(out, sec_finding("empty_password", "critical", "authentication", f"Account {p['name']} has no password", "auth: " + str(p["auth"]), e == "redis" ? "Set a password: ACL SETUSER " + p["name"] + " on >(long random password) resetpass, or turn the user off." : "Set a strong password or lock the account."))
+  }
+  if e == "sqlserver" {
+    sa = sec_find_principal(m["principals"], "sa")
+    if sa != null && !sa["locked"] {
+      push(out, sec_finding("sa_enabled", "medium", "principals", "The built-in sa login is enabled", "sa: enabled", "Disable sa and use named sysadmin logins.", "ALTER LOGIN [sa] DISABLE;"))
+    }
+  }
+}
+
+fn sec_system_object(o) {
+  s = lower(str(o))
+  return starts_with(s, "pg_catalog") || starts_with(s, "information_schema") || starts_with(s, "sys.") || s == "sys" || starts_with(s, "pg_toast") || s == "database" || s == "server"
+}
+
+fn sec_check_public(m, out) {
+  e = m["engine"]
+  tab = []
+  wr = []
+  sch = []
+  for g in m["grants"] {
+    if g["grantee"] != "PUBLIC" || sec_system_object(g["object"]) { continue }
+    if g["object_type"] in ["table", "default"] {
+      push(tab, g)
+      if sec_write_priv(g["privilege"]) { push(wr, g) }
+    }
+    if g["object_type"] == "schema" && upper(g["privilege"]) == "CREATE" { push(sch, g) }
+  }
+  if len(tab) > 0 {
+    ev = []
+    fixes = []
+    for g in slice(tab, 0, len(tab) > 8 ? 8 : len(tab)) {
+      push(ev, g["privilege"] + " on " + g["object"])
+      if g["object_type"] == "table" {
+        if e == "sqlserver" { push(fixes, "REVOKE " + g["privilege"] + " ON " + g["object"] + " FROM public;") } else { push(fixes, "REVOKE " + g["privilege"] + " ON " + g["object"] + " FROM PUBLIC;") }
+      }
+    }
+    sev = len(wr) > 0 ? "high" : "medium"
+    push(out, sec_finding("public_grants", sev, "privileges", f"{len(tab)} privileges on tables are granted to PUBLIC (every account)" + (len(wr) > 0 ? f", {len(wr)} of them allow writes" : ""), join(ev, "; ") + (len(tab) > 8 ? " ..." : ""), "Revoke from PUBLIC and grant to a named role instead.", join(fixes, "\n")))
+  }
+  for g in sch {
+    push(out, sec_finding("public_schema_create", "medium", "privileges", f"Every account may create objects in schema {g['object']}", "CREATE on schema " + g["object"] + " granted to PUBLIC", "Revoke CREATE from PUBLIC (the default since PostgreSQL 15).", "REVOKE CREATE ON SCHEMA " + sec_quote_ident(g["object"]) + " FROM PUBLIC;"))
+  }
+  if e == "sqlserver" {
+    for g in m["grants"] {
+      if lower(g["grantee"]) == "db:guest" && upper(g["privilege"]) == "CONNECT" {
+        push(out, sec_finding("guest_enabled", "medium", "privileges", "The guest user can connect to the database", "guest has CONNECT", "Revoke CONNECT from guest in user databases.", "REVOKE CONNECT FROM guest;"))
+      }
+    }
+  }
+}
+
+fn sec_check_tls(m, out) {
+  e = m["engine"]
+  s = m["settings"]
+  if e == "postgres" && lower(str(s["ssl"])) == "off" {
+    push(out, sec_finding("tls_off", "high", "encryption", "The server does not accept TLS connections", "ssl = off", "Turn on ssl (ssl = on with a certificate) and use hostssl lines in pg_hba.conf."))
+  }
+  if e == "mysql" {
+    if upper(str(s["have_ssl"])) == "DISABLED" {
+      push(out, sec_finding("tls_off", "high", "encryption", "The server has TLS disabled", "have_ssl = DISABLED", "Configure ssl_cert / ssl_key and restart the server."))
+    } else if upper(str(s["require_secure_transport"])) == "OFF" {
+      push(out, sec_finding("tls_not_required", "medium", "encryption", "The server accepts unencrypted connections", "require_secure_transport = OFF", "Set require_secure_transport=ON in the server config."))
+    }
+  }
+  if e == "mongodb" && s["tls_mode"] == "disabled" {
+    push(out, sec_finding("tls_off", "high", "encryption", "MongoDB is not configured for TLS", "net.tls.mode not set", "Set net.tls.mode: requireTLS with a certificate."))
+  }
+  if e == "redis" && contains(s, "tls-port") && trim(str(s["tls-port"])) == "0" {
+    push(out, sec_finding("tls_off", "medium", "encryption", "Redis has no TLS port", "tls-port 0", "Configure tls-port and certificates, or reach Redis only through a private network or tunnel."))
+  }
+  plain = []
+  for x in m["sessions"] {
+    if x["ssl"] == false && !sec_is_local_host(x["client"]) { push(plain, x) }
+  }
+  if len(plain) > 0 {
+    who = []
+    for x in slice(plain, 0, len(plain) > 6 ? 6 : len(plain)) { push(who, x["user"] + " from " + x["client"]) }
+    push(out, sec_finding("plain_sessions", "medium", "encryption", f"{len(plain)} live sessions from other hosts are not encrypted", join(who, "; "), e == "sqlserver" ? "Set Force Encryption on the server and Encrypt=True in clients." : "Require TLS on the server (hostssl / require_secure_transport) and sslmode=require in clients."))
+  }
+}
+
+fn sec_check_auth(m, out) {
+  e = m["engine"]
+  s = m["settings"]
+  if e == "postgres" {
+    if lower(str(s["password_encryption"])) == "md5" {
+      push(out, sec_finding("md5_passwords", "medium", "authentication", "New passwords are stored as MD5", "password_encryption = md5", "Set password_encryption = 'scram-sha-256', then reset each password.", "-- in postgresql.conf: password_encryption = 'scram-sha-256'"))
+    }
+    for h in m["hba"] {
+      local_ = h["type"] == "local" || sec_is_local_host(h["address"]) || h["address"] == "127.0.0.1/32" || h["address"] == "::1/128"
+      if h["method"] == "trust" {
+        push(out, sec_finding("hba_trust", local_ ? "low" : "critical", "authentication", local_ ? "Local connections are trusted without a password" : "pg_hba.conf trusts connections from other hosts without a password", f"line {h['line']}: {h['type']} {h['database']} {h['user']} {h['address']} trust", "Change the method to scram-sha-256 and reload."))
+      } else if h["method"] == "password" {
+        push(out, sec_finding("hba_cleartext", "high", "authentication", "pg_hba.conf sends passwords in clear text", f"line {h['line']}: {h['type']} {h['address']} password", "Use scram-sha-256 instead of password."))
+      } else if h["method"] == "md5" {
+        push(out, sec_finding("hba_md5", "medium", "authentication", "pg_hba.conf uses md5 authentication", f"line {h['line']}: {h['type']} {h['database']} {h['user']} {h['address']} md5", "Use scram-sha-256 once passwords are stored as SCRAM."))
+      }
+    }
+  }
+  if e == "mysql" {
+    old = []
+    nat = []
+    for p in sec_live(m["principals"]) {
+      a = lower(str(p["auth"]))
+      if a == "mysql_old_password" { push(old, p) }
+      if a == "mysql_native_password" { push(nat, p) }
+    }
+    if len(old) > 0 { push(out, sec_finding("old_password", "high", "authentication", f"{len(old)} accounts use the broken pre-4.1 password hash", sec_names(old), "Reset their passwords with caching_sha2_password.")) }
+    if len(nat) > 0 {
+      push(out, sec_finding("native_password", "low", "authentication", f"{len(nat)} accounts use mysql_native_password (SHA-1)", sec_names(nat), "Move them to caching_sha2_password.", sec_fix_sql_each(nat, fn(p) { return "ALTER USER " + sec_ident("mysql", p) + " IDENTIFIED WITH caching_sha2_password BY '<new password>';" })))
+    }
+  }
+  if e == "sqlserver" {
+    if contains(s, "integrated_only") && !sec_truthy(s["integrated_only"]) {
+      nopol = []
+      for p in sec_live(m["principals"]) { if p["sql_login"] == true && p["policy"] == false { push(nopol, p) } }
+      if len(nopol) > 0 {
+        push(out, sec_finding("no_password_policy", "medium", "authentication", f"{len(nopol)} SQL logins skip the Windows password policy", sec_names(nopol), "Turn CHECK_POLICY on for SQL logins.", sec_fix_sql_each(nopol, fn(p) { return "ALTER LOGIN " + sec_ident("sqlserver", p) + " WITH CHECK_POLICY = ON;" })))
+      }
+    }
+  }
+  if e == "clickhouse" {
+    pl = []
+    for p in sec_live(m["principals"]) { if p["auth"] == "plaintext_password" { push(pl, p) } }
+    if len(pl) > 0 { push(out, sec_finding("plaintext_password", "high", "authentication", f"{len(pl)} ClickHouse users store their password in plain text", sec_names(pl), "Use sha256_password or double_sha1_password.", sec_fix_sql_each(pl, fn(p) { return "ALTER USER " + sec_ident("clickhouse", p) + " IDENTIFIED WITH sha256_password BY '<new password>';" }))) }
+  }
+  if e == "mongodb" && s["authorization"] == "disabled" {
+    push(out, sec_finding("mongo_noauth", "critical", "authentication", "MongoDB runs without access control", "security.authorization not enabled" + (blank(s["bind_ip"]) ? "" : ", bindIp " + s["bind_ip"]), "Create an admin user, then set security.authorization: enabled and restart."))
+  }
+  if e == "redis" && lower(str(s["protected-mode"])) == "no" {
+    push(out, sec_finding("redis_unprotected", "medium", "authentication", "Redis protected mode is off", "protected-mode no", "Turn protected-mode on or make sure every user has a password and Redis binds to a private address."))
+  }
+}
+
+fn sec_check_audit(m, out) {
+  e = m["engine"]
+  s = m["settings"]
+  if e == "postgres" && len(keys(s)) > 0 {
+    pre = lower(str(s["shared_preload_libraries"]))
+    if index_of(pre, "pgaudit") < 0 && lower(str(s["log_connections"])) != "on" {
+      push(out, sec_finding("audit_off", "low", "audit", "Neither pgaudit nor connection logging is on", "log_connections = " + str(s["log_connections"]) + ", log_statement = " + str(s["log_statement"]) + ", shared_preload_libraries = '" + str(s["shared_preload_libraries"]) + "'", "Set log_connections = on and log_disconnections = on; add pgaudit for statement-level audit."))
+    }
+  }
+  if e == "mysql" && len(keys(s)) > 0 {
+    active = false
+    for p in (m["plugins"] == null ? [] : m["plugins"]) { if upper(p["status"]) == "ACTIVE" { active = true } }
+    if !active && upper(str(s["general_log"])) != "ON" {
+      push(out, sec_finding("audit_off", "low", "audit", "No audit plugin is active and the general log is off", "audit plugins: none active, general_log = " + str(s["general_log"]), "Install an audit plugin (audit_log, server_audit) or enable the cloud provider's audit logging."))
+    }
+  }
+  if e == "sqlserver" && m["audits"] != null {
+    on = 0
+    for a in m["audits"] { if a["enabled"] { on = on + 1 } }
+    if on == 0 { push(out, sec_finding("audit_off", "low", "audit", "No SQL Server audit is enabled", f"{len(m['audits'])} server audits, none enabled", "Create a SERVER AUDIT with a specification for logins and permission changes.")) }
+  }
+  if e == "mongodb" && s["audit_log"] == "disabled" {
+    push(out, sec_finding("audit_off", "low", "audit", "MongoDB audit log is off", "auditLog not configured", "Configure auditLog (Enterprise / Atlas) or ship the mongod log to a central place."))
+  }
+}
+
+fn sec_check_sessions(m, ctx, out) {
+  known = ctx["known_apps"] == null ? [] : ctx["known_apps"]
+  for x in m["sessions"] {
+    st = lower(str(x["state"]))
+    if x["xact_age_s"] > SEC_IDLE_TX_S && (index_of(st, "idle in transaction") >= 0 || st == "sleep" || st == "sleeping") {
+      unknown = blank(x["app"]) || (len(known) > 0 && !(x["app"] in known))
+      fix = m["engine"] == "postgres" && !blank(x["pid"]) ? "SELECT pg_terminate_backend(" + x["pid"] + ");  -- after checking with the owner" : null
+      push(out, sec_finding("idle_in_tx", unknown ? "medium" : "low", "sessions", f"Session of {x['user']} holds an open transaction while idle" + (unknown ? " (unknown app)" : ""), f"app '{x['app']}', client {x['client']}, open {round(x['xact_age_s'])}s", "Find the client and make it commit or roll back; set idle_in_transaction_session_timeout (PostgreSQL) or wait_timeout (MySQL).", fix))
+    }
+  }
+}
+
+fn sec_pii_tables(m) {
+  out = {}
+  for c in m["columns"] {
+    r = null
+    try { r = pii_classify_column(c["column"], c["type"], []) } catch e { r = null }
+    if r != null && r["kind"] != null && r["confidence"] >= PII_MIN_CONFIDENCE {
+      t = c["schema"] == "" ? c["table"] : c["schema"] + "." + c["table"]
+      if out[t] == null { out[t] = [] }
+      push(out[t], c["column"] + " (" + str(r["kind"]) + ")")
+    }
+  }
+  return out
+}
+
+fn sec_check_pii(m, out) {
+  pt = sec_pii_tables(m)
+  if len(keys(pt)) == 0 { return pt }
+  members = sec_member_counts(m)
+  n = 0
+  for t in sorted(keys(pt), fn(x) { return x }) {
+    broad = []
+    readers = {}
+    for g in m["grants"] {
+      if !sec_covers(g["object"], t) { continue }
+      if g["grantee"] == "PUBLIC" { push(broad, "PUBLIC (" + g["privilege"] + ")") } else if members[g["grantee"]] != null && members[g["grantee"]] >= SEC_BROAD_MEMBERS { push(broad, g["grantee"] + " (" + str(members[g["grantee"]]) + " members, " + g["privilege"] + ")") } else { readers[g["grantee"]] = true }
+    }
+    if len(broad) == 0 && len(keys(readers)) >= SEC_BROAD_MEMBERS * 2 { push(broad, str(len(keys(readers))) + " separate accounts") }
+    if len(broad) > 0 {
+      n = n + 1
+      if n <= 5 {
+        push(out, sec_finding("pii_broad", "high", "data", f"Table {t} holds personal data and is readable by a broad group", "PII: " + join(slice(pt[t], 0, len(pt[t]) > 4 ? 4 : len(pt[t])), ", ") + "; readable by " + join(broad, ", "), "Revoke the broad grant and give a narrow role SELECT (or expose a masked view).", "REVOKE SELECT ON " + t + " FROM PUBLIC;"))
+      }
+    }
+  }
+  if n > 5 { push(out, sec_finding("pii_broad_more", "high", "data", f"{n - 5} more PII tables are broadly readable", "see dbdoc pii and dbdoc access", "Review grants on all PII tables.")) }
+  return pt
+}
+
+fn sec_check_file(m, pii, out) {
+  f = m["file"]
+  if f == null { return }
+  if !f["exists"] {
+    push(out, sec_finding("file_missing", "info", "file", "The database file was not found", str(f["path"]), "Check the path in the target config."))
+    return
+  }
+  if f["world_write"] {
+    push(out, sec_finding("file_world_write", "critical", "file", "Every local user can modify the database file", join(f["world"], ", ") + " on " + str(f["path"]), "Restrict the file to its owner.", sec_file_fix(f["path"], true)))
+  } else if f["world_read"] {
+    push(out, sec_finding("file_world_read", "high", "file", "Every local user can read the database file", join(f["world"], ", ") + " on " + str(f["path"]), "Restrict the file to its owner.", sec_file_fix(f["path"], false)))
+  }
+  if f["note"] != null { push(out, sec_finding("file_perm_unknown", "info", "file", "File permissions could not be read", f["note"], "Check the file permissions by hand.")) }
+  haspii = pii != null && len(keys(pii)) > 0
+  push(out, sec_finding("file_no_encryption", haspii ? "low" : "info", "encryption", "The database file is not encrypted at rest" + (haspii ? " and holds personal data" : ""), (m["engine"] == "duckdb" ? "DuckDB" : "SQLite") + " file " + str(f["path"]) + " (owner " + str(f["owner"]) + ")", "Keep it on an encrypted disk (BitLocker / FileVault / LUKS) or use an encrypted build (SQLCipher, DuckDB ATTACH ... ENCRYPTION_KEY)."))
+}
+
+# All checks for a collected model. ctx: {known_apps}.
+fn sec_checks(model, ctx={}) {
+  out = []
+  sec_check_principals(model, out)
+  sec_check_public(model, out)
+  sec_check_tls(model, out)
+  sec_check_auth(model, out)
+  sec_check_audit(model, out)
+  sec_check_sessions(model, ctx, out)
+  pii = sec_check_pii(model, out)
+  sec_check_file(model, pii, out)
+  return sec_rank_findings(out)
+}
+
+# ---- collecting catalog rows (read-only) ---------------------------------------------------------
+
+SEC_PG_SQL = {
+  "roles": "select rolname, rolsuper, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolvaliduntil::text as rolvaliduntil from pg_roles",
+  "members": "select r.rolname as role, m.rolname as member, am.admin_option from pg_auth_members am join pg_roles r on r.oid = am.roleid join pg_roles m on m.oid = am.member",
+  "table_grants": "select n.nspname as schema, c.relname as table_name, coalesce(g.rolname, 'PUBLIC') as grantee, a.privilege_type as privilege, a.is_grantable as grantable from pg_class c join pg_namespace n on n.oid = c.relnamespace cross join lateral aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a left join pg_roles g on g.oid = a.grantee where c.relkind in ('r', 'v', 'm', 'p', 'f') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%' limit 20000",
+  "schema_grants": "select n.nspname as schema, coalesce(g.rolname, 'PUBLIC') as grantee, a.privilege_type as privilege, a.is_grantable as grantable from pg_namespace n cross join lateral aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a left join pg_roles g on g.oid = a.grantee where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\\_%'",
+  "db_grants": "select d.datname as db, coalesce(g.rolname, 'PUBLIC') as grantee, a.privilege_type as privilege, a.is_grantable as grantable from pg_database d cross join lateral aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a left join pg_roles g on g.oid = a.grantee where d.datname = current_database()",
+  "default_acl": "select o.rolname as owner, n.nspname as schema, d.defaclobjtype as objtype, coalesce(g.rolname, 'PUBLIC') as grantee, a.privilege_type as privilege from pg_default_acl d join pg_roles o on o.oid = d.defaclrole left join pg_namespace n on n.oid = d.defaclnamespace cross join lateral aclexplode(d.defaclacl) a left join pg_roles g on g.oid = a.grantee",
+  "rls_tables": "select n.nspname as schema, c.relname as table_name, c.relrowsecurity as rls_enabled, (select count(*) from pg_policies p where p.schemaname = n.nspname and p.tablename = c.relname) as policies from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and c.relrowsecurity",
+  "settings": "select name, setting from pg_settings where name in ('ssl', 'password_encryption', 'log_connections', 'log_disconnections', 'log_statement', 'shared_preload_libraries', 'listen_addresses', 'pgaudit.log', 'idle_in_transaction_session_timeout')",
+  "hba": "select type, array_to_string(database, ',') as database, array_to_string(user_name, ',') as user_name, coalesce(address, '') as address, auth_method, line_number from pg_hba_file_rules where error is null",
+  "sessions": "select a.pid, a.usename, a.application_name, host(a.client_addr) as client_addr, a.state, s.ssl, extract(epoch from now() - a.xact_start)::int as xact_age_s from pg_stat_activity a left join pg_stat_ssl s on s.pid = a.pid where a.backend_type = 'client backend' and a.pid <> pg_backend_pid()",
+  "columns": "select table_schema, table_name, column_name, data_type from information_schema.columns where table_schema not in ('pg_catalog', 'information_schema') limit 20000"
+}
+
+SEC_MY_SQL = {
+  "users": "select user, host, plugin, account_locked, password_expired, password_lifetime, super_priv, grant_priv, create_user_priv, (authentication_string = '') as empty_password from mysql.user",
+  "user_privs": "select grantee, privilege_type, is_grantable from information_schema.user_privileges",
+  "schema_privs": "select grantee, table_schema, privilege_type, is_grantable from information_schema.schema_privileges",
+  "table_privs": "select grantee, table_schema, table_name, privilege_type, is_grantable from information_schema.table_privileges limit 20000",
+  "role_edges": "select from_user, from_host, to_user, to_host from mysql.role_edges",
+  "variables": "show global variables where variable_name in ('have_ssl', 'require_secure_transport', 'default_password_lifetime', 'general_log', 'version')",
+  "plugins": "select plugin_name, plugin_status from information_schema.plugins where plugin_name like '%audit%'",
+  "sessions": "select p.id, p.user, p.host, p.db, p.command, p.time, timestampdiff(second, t.trx_started, now()) as trx_age_s from information_schema.processlist p left join information_schema.innodb_trx t on t.trx_mysql_thread_id = p.id where p.command <> 'Daemon'",
+  "programs": "select processlist_id as id, attr_value as program from performance_schema.session_connect_attrs where attr_name = 'program_name'",
+  "columns": "select table_schema, table_name, column_name, data_type from information_schema.columns where table_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys') limit 20000"
+}
+SEC_MY_FALLBACK = {"users": "select user, host, plugin, super_priv, grant_priv from mysql.user"}
+
+SEC_MS_SQL = {
+  "server_principals": "select sp.name, sp.type_desc, sp.is_disabled, sl.is_policy_checked, sl.is_expiration_checked from sys.server_principals sp left join sys.sql_logins sl on sl.principal_id = sp.principal_id where sp.type in ('S', 'U', 'G', 'R')",
+  "server_role_members": "select r.name as role, m.name as member from sys.server_role_members rm join sys.server_principals r on r.principal_id = rm.role_principal_id join sys.server_principals m on m.principal_id = rm.member_principal_id",
+  "server_perms": "select p.name as grantee, sp.permission_name, sp.state_desc from sys.server_permissions sp join sys.server_principals p on p.principal_id = sp.grantee_principal_id where sp.permission_name not in ('CONNECT SQL', 'VIEW ANY DATABASE') and p.name not like '##%'",
+  "db_principals": "select name, type_desc, is_fixed_role from sys.database_principals where type in ('S', 'U', 'G', 'R', 'E', 'X')",
+  "db_role_members": "select r.name as role, m.name as member from sys.database_role_members rm join sys.database_principals r on r.principal_id = rm.role_principal_id join sys.database_principals m on m.principal_id = rm.member_principal_id",
+  "db_perms": "select pr.name as grantee, pe.permission_name, pe.state_desc, pe.class_desc, coalesce(schema_name(o.schema_id), s.name) as schema_name, o.name as object_name from sys.database_permissions pe join sys.database_principals pr on pr.principal_id = pe.grantee_principal_id left join sys.objects o on pe.class = 1 and o.object_id = pe.major_id left join sys.schemas s on pe.class = 3 and s.schema_id = pe.major_id where (o.object_id is null or o.is_ms_shipped = 0)",
+  "props": "select cast(serverproperty('IsIntegratedSecurityOnly') as int) as integrated_only",
+  "conns": "select session_id, encrypt_option, client_net_address from sys.dm_exec_connections",
+  "audits": "select name, is_state_enabled from sys.server_audits",
+  "sessions": "select s.session_id, s.login_name, s.program_name, c.client_net_address as client, s.status, s.open_transaction_count, datediff(second, s.last_request_end_time, getdate()) as idle_s from sys.dm_exec_sessions s left join sys.dm_exec_connections c on c.session_id = s.session_id where s.is_user_process = 1",
+  "columns": "select table_schema, table_name, column_name, data_type from information_schema.columns"
+}
+
+SEC_CH_SQL = {
+  "users": "select name, toString(auth_type) as auth_type, toString(host_ip) as host_ip, toString(host_names) as host_names, toString(host_names_like) as host_names_like, toString(host_names_regexp) as host_names_regexp from system.users",
+  "grants": "select user_name, role_name, access_type, database, `table`, `column`, is_partial_revoke, grant_option from system.grants",
+  "role_grants": "select user_name, granted_role_name from system.role_grants",
+  "sessions": "select user, address, client_name, query_id, elapsed from system.processes",
+  "columns": "select database as table_schema, `table` as table_name, name as column_name, type as data_type from system.columns where database not in ('system', 'INFORMATION_SCHEMA', 'information_schema') limit 20000"
+}
+
+SEC_WH_SQL = {
+  "table_privs": "select grantee, table_schema, table_name, privilege_type, is_grantable from information_schema.table_privileges",
+  "columns": "select table_schema, table_name, column_name, data_type from information_schema.columns where table_schema not in ('information_schema', 'INFORMATION_SCHEMA')"
+}
+
+fn sec_note(notes, key, e) {
+  msg = str(e)
+  if len(msg) > 240 { msg = slice(msg, 0, 240) + "..." }
+  push(notes, key + ": " + msg)
+}
+
+fn sec_collect_pg(cfg, name, t, raw, notes, opts) {
+  conn = pg_open(cfg, name, t)
+  try {
+    for k in keys(SEC_PG_SQL) {
+      if k == "columns" && opts["pii"] == false { continue }
+      try { raw[k] = pg_read_only_query(conn, SEC_PG_SQL[k])["rows"] } catch e { sec_note(notes, k, e) }
+    }
+  } catch e0 { sec_note(notes, "postgres", e0) }
+  try { pg_close(conn) } catch e2 { }
+}
+
+fn sec_collect_mysql(cfg, name, t, raw, notes, opts) {
+  c = mysql_open(cfg, name, t)
+  try {
+    mysql_exec(c, "START TRANSACTION READ ONLY")
+    for k in keys(SEC_MY_SQL) {
+      if k == "columns" && opts["pii"] == false { continue }
+      try { raw[k] = mysql_query(c, SEC_MY_SQL[k]) } catch e {
+        if SEC_MY_FALLBACK[k] != null {
+          try { raw[k] = mysql_query(c, SEC_MY_FALLBACK[k]) } catch e1 { sec_note(notes, k, e1) }
+        } else if k != "role_edges" && k != "programs" { sec_note(notes, k, e) }
+      }
+    }
+  } catch e0 { sec_note(notes, "mysql", e0) }
+  try { mysql_exec(c, "ROLLBACK") } catch e2 { }
+  try { mysql_close(c) } catch e3 { }
+  prog = {}
+  for r in sec_rows(raw, "programs") { prog[sec_str(r, "id")] = sec_str(r, "program") }
+  for r in sec_rows(raw, "sessions") { r["program"] = prog[sec_str(r, "id")] }
+}
+
+fn sec_collect_sql(cfg, name, t, queries, raw, notes, opts, timeout_s) {
+  for k in keys(queries) {
+    if k == "columns" && opts["pii"] == false { continue }
+    try { raw[k] = run_query(cfg, name, t, queries[k], 20000, timeout_s)["rows"] } catch e { sec_note(notes, k, e) }
+  }
+}
+
+fn sec_collect_mongo(cfg, name, t, raw, notes) {
+  mongo_with(cfg, name, t, fn(c) {
+    try { raw["users"] = mongo_command(c, "admin", "usersInfo", {"forAllDBs": true})["users"] } catch e {
+      raw["users_error"] = str(e)
+      sec_note(notes, "usersInfo", e)
+    }
+    try { raw["cmdline"] = mongo_command(c, "admin", "getCmdLineOpts", 1) } catch e2 { sec_note(notes, "getCmdLineOpts", e2) }
+    return null
+  })
+}
+
+fn sec_collect_redis(cfg, name, t, raw, notes) {
+  c = redis_open(cfg, name, t)
+  try {
+    try { raw["acl"] = redis_cmd(c, ["ACL", "LIST"]) } catch e { sec_note(notes, "ACL LIST", e) }
+    try {
+      log = []
+      for x in redis_cmd(c, ["ACL", "LOG", "20"]) { push(log, redis_cell(x)) }
+      raw["acl_log"] = log
+    } catch e1 { }
+    for key in ["protected-mode", "tls-port", "bind"] {
+      try {
+        r = redis_cmd(c, ["CONFIG", "GET", key])
+        if type(r) == "array" && len(r) >= 2 { raw["config:" + key] = r[1] }
+      } catch e2 { sec_note(notes, "CONFIG GET " + key, e2) }
+    }
+  } catch e0 { sec_note(notes, "redis", e0) }
+  try { redis_close(c) } catch e3 { }
+}
+
+fn sec_collect_file(cfg, name, t, raw, notes, opts, timeout_s) {
+  p = t["path"]
+  if blank(p) {
+    push(notes, "no database file (in-memory DuckDB views); file checks skipped")
+  } else {
+    raw["file"] = sec_file_info(expand_home(p))
+  }
+  if opts["pii"] == false { return }
+  sql = "select table_schema, table_name, column_name, data_type from information_schema.columns where table_schema not in ('information_schema', 'pg_catalog')"
+  if t["type"] == "sqlite" { sql = "select '' as table_schema, m.name as table_name, p.name as column_name, p.type as data_type from sqlite_master m join pragma_table_info(m.name) p where m.type = 'table' and m.name not like 'sqlite_%'" }
+  if t["type"] == "kore" { return }
+  try { raw["columns"] = run_query(cfg, name, t, sql, 20000, timeout_s)["rows"] } catch e { sec_note(notes, "columns", e) }
+}
+
+fn sec_engine(t) {
+  ty = t["type"]
+  if ty == "sqlserver" { return "sqlserver" }
+  return ty
+}
+
+# Catalog rows for one target: {raw, notes}. Each query that fails (missing rights, old version) becomes a note.
+fn sec_collect(cfg, name, t, opts) {
+  raw = {}
+  notes = []
+  to = opts["timeout_s"] == null ? 60 : opts["timeout_s"]
+  ty = t["type"]
+  done = true
+  if ty == "postgres" { sec_collect_pg(cfg, name, t, raw, notes, opts) } else if ty == "mysql" { sec_collect_mysql(cfg, name, t, raw, notes, opts) } else if ty == "sqlserver" { sec_collect_sql(cfg, name, t, SEC_MS_SQL, raw, notes, opts, to) } else if ty == "clickhouse" { sec_collect_sql(cfg, name, t, SEC_CH_SQL, raw, notes, opts, to) } else { done = false }
+  if !done {
+    if ty == "mongodb" { sec_collect_mongo(cfg, name, t, raw, notes) } else if ty == "redis" { sec_collect_redis(cfg, name, t, raw, notes) } else if ty in ["sqlite", "duckdb", "kore"] { sec_collect_file(cfg, name, t, raw, notes, opts, to) } else if ty in ["snowflake", "databricks", "trino"] { sec_collect_sql(cfg, name, t, SEC_WH_SQL, raw, notes, opts, to) } else if ty == "bigquery" { push(notes, "BigQuery access is managed in Cloud IAM; only the dbdoc config is checked") } else { push(notes, f"{ty}: no access catalog is read for this type; only the dbdoc config is checked") }
+  }
+  return {"raw": raw, "notes": notes}
+}
+
+# ---- scan ----------------------------------------------------------------------------------------
+
+fn sec_safe_name(n) {
+  s = str(n)
+  for ch in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"] { s = replace(s, ch, "_") }
+  return s
+}
+
+fn sec_dir() {
+  d = pathJoin(dbdoc_dir(), "security")
+  if !fileExists(d) { mkdir(d) }
+  return d
+}
+
+fn sec_known_apps(cfg, opts) {
+  if opts != null && type(opts["known_apps"]) == "array" { return opts["known_apps"] }
+  a = section(cfg, "security")["known_apps"]
+  if type(a) == "array" { return a }
+  return []
+}
+
+# Groups live sessions by user / app / client.
+fn sec_sessions_by(sessions) {
+  groups = {}
+  order = []
+  for x in sessions {
+    k = str(x["user"]) + "\t" + str(x["app"]) + "\t" + str(x["client"])
+    if groups[k] == null {
+      groups[k] = {"user": x["user"], "app": x["app"], "client": x["client"], "count": 0, "idle_in_tx": 0, "unencrypted": 0, "oldest_tx_s": 0}
+      push(order, k)
+    }
+    g = groups[k]
+    g["count"] = g["count"] + 1
+    st = lower(str(x["state"]))
+    if index_of(st, "idle in transaction") >= 0 { g["idle_in_tx"] = g["idle_in_tx"] + 1 }
+    if x["ssl"] == false { g["unencrypted"] = g["unencrypted"] + 1 }
+    if x["xact_age_s"] > g["oldest_tx_s"] { g["oldest_tx_s"] = x["xact_age_s"] }
+  }
+  out = []
+  for k in order { push(out, groups[k]) }
+  return sorted(out, fn(g) { return 0 - g["count"] })
+}
+
+fn sec_model_for(cfg, name, opts) {
+  t = get_target(cfg, name)
+  c = null
+  err = null
+  try { c = sec_collect(cfg, name, t, opts) } catch e { err = e }
+  raw = c == null ? {} : c["raw"]
+  notes = c == null ? [] : c["notes"]
+  m = sec_build_model(sec_engine(t), raw)
+  m["notes"] = notes
+  m["error"] = err == null ? null : str(err)
+  m["target_type"] = t["type"]
+  return m
+}
+
+# Full scan of one target. opts: timeout_s, pii (default true), loaded (load_config result), known_apps.
+fn sec_scan(cfg, name, opts={}) {
+  t0 = time_ms()
+  m = sec_model_for(cfg, name, opts)
+  findings = sec_checks(m, {"known_apps": sec_known_apps(cfg, opts)})
+  for f in sec_config_checks(cfg, opts["loaded"], name) { push(findings, f) }
+  partial = m["error"] != null
+  if partial {
+    push(findings, sec_finding("scan_incomplete", "info", "scan", "The database could not be read; only the dbdoc config was checked", m["error"], "Check that the target is reachable (dbdoc check " + name + ") and scan again."))
+  }
+  findings = sec_rank_findings(findings)
+  score = sec_score(findings)
+  pii = sec_pii_tables(m)
+  out = {
+    "target": name, "type": m["target_type"], "engine": m["engine"], "score": score, "grade": sec_grade(score),
+    "counts": sec_counts(findings), "findings": findings, "principals": m["principals"],
+    "grants": len(m["grants"]) > 5000 ? slice(m["grants"], 0, 5000) : m["grants"], "grants_total": len(m["grants"]),
+    "settings": m["settings"], "sessions": m["sessions"], "session_groups": sec_sessions_by(m["sessions"]),
+    "hba": m["hba"], "rls": m["rls"], "file": m["file"], "pii_tables": len(keys(pii)),
+    "partial": partial, "notes": m["notes"], "ms": time_ms() - t0
+  }
+  try { sec_save_score(out) } catch e { push(out["notes"], "could not save the score: " + str(e)) }
+  return out
+}
+
+fn sec_save_score(r) {
+  rec = {"target": r["target"], "type": r["type"], "score": r["score"], "grade": r["grade"], "counts": r["counts"], "partial": r["partial"], "at": time_ms(), "ms": r["ms"]}
+  writeFile(pathJoin(sec_dir(), sec_safe_name(r["target"]) + ".json"), json_stringify(rec))
+  return rec
+}
+
+# Last saved score per target (targets never scanned are left out).
+fn sec_scores(cfg) {
+  out = []
+  d = pathJoin(dbdoc_dir(), "security")
+  for n in target_names(cfg) {
+    p = pathJoin(d, sec_safe_name(n) + ".json")
+    if fileExists(p) {
+      try { push(out, json_parse(readFile(p))) } catch e { }
+    }
+  }
+  return out
+}
+
+fn sec_principals(cfg, name) {
+  return sec_model_for(cfg, name, {"pii": false})["principals"]
+}
+
+fn sec_grants(cfg, name) {
+  return sec_model_for(cfg, name, {"pii": false})["grants"]
+}
+
+# Access explorer. opts: user (principal filter), table (object filter), timeout_s.
+fn sec_access(cfg, name, opts={}) {
+  t0 = time_ms()
+  o = {"pii": false, "timeout_s": opts["timeout_s"]}
+  m = sec_model_for(cfg, name, o)
+  mx = sec_access_matrix(m, {"user": opts["user"], "table": opts["table"]})
+  out = {"target": name, "type": m["target_type"], "engine": m["engine"], "principals": m["principals"], "matrix": mx, "grants_total": len(m["grants"]), "notes": m["notes"], "error": m["error"]}
+  if !blank(opts["user"]) {
+    who = null
+    for p in m["principals"] { if lower(p["name"]) == lower(opts["user"]) { who = p["name"] } }
+    if who == null { for p in m["principals"] { if who == null && index_of(lower(p["name"]), lower(opts["user"])) >= 0 { who = p["name"] } } }
+    if who == null && upper(opts["user"]) == "PUBLIC" { who = "PUBLIC" }
+    out["user"] = who
+    if who != null {
+      eff = who == "PUBLIC" ? sec_public_effective(m) : sec_effective(m, who)
+      if !blank(opts["table"]) {
+        keep = []
+        for e in eff { if sec_covers(e["object"], opts["table"]) || index_of(lower(e["object"]), lower(opts["table"])) >= 0 || e["object"] == "*" { push(keep, e) } }
+        eff = keep
+      }
+      out["effective"] = eff
+      out["roles"] = sec_role_paths(m, who)
+    }
+  } else if !blank(opts["table"]) {
+    who = []
+    for r in mx["rows"] {
+      best = 0
+      for c in r["cells"] { if c["level"] > best { best = c["level"] } }
+      if best > 0 || r["superuser"] { push(who, {"principal": r["principal"], "level": r["superuser"] ? 3 : best}) }
+    }
+    out["who"] = who
+  }
+  out["ms"] = time_ms() - t0
+  return out
+}
+
+# Grant chain for one cell of the matrix.
+fn sec_chain(cfg, name, user, object) {
+  m = sec_model_for(cfg, name, {"pii": false})
+  return {"user": user, "object": object, "chain": sec_grant_chain(m, user, object), "roles": user == "PUBLIC" ? {} : sec_role_paths(m, user)}
+}
+
+# ---- audit trail ---------------------------------------------------------------------------------
+
+fn sec_days_from_civil(y, m, d) {
+  yy = m <= 2 ? y - 1 : y
+  era = int((yy >= 0 ? yy : yy - 399) / 400)
+  yoe = yy - era * 400
+  mp = m > 2 ? m - 3 : m + 9
+  doy = int((153 * mp + 2) / 5) + d - 1
+  doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+}
+
+# "15m", "24h", "7d", "2w", "YYYY-MM-DD" or unix ms -> unix ms (null when blank or unreadable).
+fn sec_parse_since(s, now_ms=null) {
+  if s == null { return null }
+  if type(s) == "number" { return s }
+  v = lower(trim(str(s)))
+  if v == "" { return null }
+  nowv = now_ms == null ? time_ms() : now_ms
+  if len(v) == 10 && slice(v, 4, 5) == "-" && slice(v, 7, 8) == "-" {
+    try { return sec_days_from_civil(int(slice(v, 0, 4)), int(slice(v, 5, 7)), int(slice(v, 8, 10))) * DAY_MS } catch e { return null }
+  }
+  unit = slice(v, len(v) - 1, len(v))
+  units = {"s": 1000, "m": 60000, "h": 3600000, "d": DAY_MS, "w": DAY_MS * 7}
+  mult = units[unit]
+  if mult != null {
+    n = 0
+    try { n = float(slice(v, 0, len(v) - 1)) } catch e { return null }
+    return nowv - n * mult
+  }
+  try { return float(v) } catch e2 { return null }
+}
+
+fn sec_audit_kind(ev) {
+  a = lower(str(ev["action"]))
+  err = lower(str(ev["error"]))
+  if starts_with(a, "write blocked") || starts_with(err, "refused") || index_of(err, "read-only") >= 0 || index_of(err, "not allowed") >= 0 { return "refused" }
+  if starts_with(a, "write") || starts_with(a, "exec") || starts_with(a, "update") || starts_with(a, "replay") { return "write" }
+  if starts_with(a, "export") { return "export" }
+  if starts_with(a, "restore") { return "restore" }
+  if starts_with(a, "backup") || starts_with(a, "snapshot") { return "backup" }
+  if starts_with(a, "tunnel") || starts_with(a, "discover") { return "access" }
+  if starts_with(a, "security") || starts_with(a, "access") || starts_with(a, "audit") { return "security" }
+  if starts_with(a, "saved") { return "saved" }
+  return null
+}
+
+# Audit-relevant events from the activity log, newest first.
+# f: {since, until (unix ms), target, kind, text}
+fn sec_audit_filter(events, f={}) {
+  out = []
+  for ev in events {
+    k = sec_audit_kind(ev)
+    if k == null { continue }
+    if f["since"] != null && ev["ts"] < f["since"] { continue }
+    if f["until"] != null && ev["ts"] > f["until"] { continue }
+    if !blank(f["target"]) && ev["target"] != f["target"] { continue }
+    if !blank(f["kind"]) && k != f["kind"] { continue }
+    if !blank(f["text"]) {
+      hay = lower(str(ev["text"]) + " " + str(ev["action"]) + " " + str(ev["error"]))
+      if index_of(hay, lower(f["text"])) < 0 { continue }
+    }
+    e = {}
+    for key in keys(ev) { e[key] = ev[key] }
+    e["kind"] = k
+    push(out, e)
+  }
+  return sorted(out, fn(e) { return 0 - e["ts"] })
+}
+
+fn sec_audit_counts(events) {
+  by_kind = {}
+  by_target = {}
+  by_day = {}
+  for e in events {
+    by_kind[e["kind"]] = (by_kind[e["kind"]] == null ? 0 : by_kind[e["kind"]]) + 1
+    tg = blank(e["target"]) ? "(none)" : e["target"]
+    by_target[tg] = (by_target[tg] == null ? 0 : by_target[tg]) + 1
+    d = ms_day(e["ts"])
+    by_day[d] = (by_day[d] == null ? 0 : by_day[d]) + 1
+  }
+  return {"kind": by_kind, "target": by_target, "day": by_day}
+}
+
+fn sec_mask_statement(q) {
+  s = str(q)
+  i = index_of(lower(s), "identified")
+  if i >= 0 { s = slice(s, 0, i) + "IDENTIFIED ***" }
+  i = index_of(lower(s), "password")
+  if i >= 0 { s = slice(s, 0, i) + "PASSWORD ***" }
+  if len(s) > 200 { s = slice(s, 0, 200) + "..." }
+  return s
+}
+
+# The database's own audit setup and, where it can be read, its recent entries.
+fn sec_db_audit(cfg, name) {
+  t = get_target(cfg, name)
+  ty = t["type"]
+  out = {"target": name, "type": ty, "status": "unknown", "detail": [], "entries": [], "notes": []}
+  try {
+    if ty == "postgres" {
+      conn = pg_open(cfg, name, t)
+      try {
+        rows = pg_read_only_query(conn, "select name, setting from pg_settings where name in ('shared_preload_libraries', 'pgaudit.log', 'log_connections', 'log_disconnections', 'log_statement', 'logging_collector', 'log_destination')")["rows"]
+        on = false
+        for r in rows {
+          push(out["detail"], sec_str(r, "name") + " = " + sec_str(r, "setting"))
+          if sec_str(r, "name") == "shared_preload_libraries" && index_of(sec_str(r, "setting"), "pgaudit") >= 0 { on = true }
+        }
+        out["status"] = on ? "pgaudit loaded" : "no pgaudit (server log only)"
+        push(out["notes"], "PostgreSQL writes audit entries to the server log, which dbdoc does not read over SQL")
+      } catch e { push(out["notes"], str(e)) }
+      try { pg_close(conn) } catch e2 { }
+    } else if ty == "mysql" {
+      c = mysql_open(cfg, name, t)
+      try {
+        mysql_exec(c, "START TRANSACTION READ ONLY")
+        pl = mysql_query(c, SEC_MY_SQL["plugins"])
+        active = []
+        for r in pl { if upper(sec_str(r, "plugin_status")) == "ACTIVE" { push(active, sec_str(r, "plugin_name")) } }
+        vars = {}
+        for r in mysql_query(c, "show global variables where variable_name in ('general_log', 'log_output')") { vars[lower(sec_str(r, "variable_name"))] = sec_str(r, "value") }
+        push(out["detail"], "audit plugins active: " + (len(active) == 0 ? "none" : join(active, ", ")))
+        push(out["detail"], "general_log = " + str(vars["general_log"]) + ", log_output = " + str(vars["log_output"]))
+        out["status"] = len(active) > 0 ? "audit plugin active" : (upper(str(vars["general_log"])) == "ON" ? "general log on" : "off")
+        if upper(str(vars["general_log"])) == "ON" && index_of(upper(str(vars["log_output"])), "TABLE") >= 0 {
+          for r in mysql_query(c, "select event_time, user_host, command_type from mysql.general_log order by event_time desc limit 50") {
+            push(out["entries"], {"ts": sec_str(r, "event_time"), "user": sec_str(r, "user_host"), "action": sec_str(r, "command_type"), "text": ""})
+          }
+        }
+      } catch e { push(out["notes"], str(e)) }
+      try { mysql_exec(c, "ROLLBACK") } catch e2 { }
+      try { mysql_close(c) } catch e3 { }
+    } else if ty == "sqlserver" {
+      rows = run_query(cfg, name, t, SEC_MS_SQL["audits"], 100, 60)["rows"]
+      on = []
+      for r in rows {
+        push(out["detail"], sec_str(r, "name") + ": " + (sec_truthy(sec_get(r, "is_state_enabled")) ? "enabled" : "disabled"))
+        if sec_truthy(sec_get(r, "is_state_enabled")) { push(on, sec_str(r, "name")) }
+      }
+      out["status"] = len(on) > 0 ? "server audit enabled" : "no enabled server audit"
+    } else if ty == "clickhouse" {
+      rows = run_query(cfg, name, t, "select toString(event_time) as event_time, user, query_kind, substring(query, 1, 300) as query from system.query_log where type = 'QueryFinish' and query_kind not in ('Select', 'Show', 'Describe', 'Explain', 'Exists', '') order by event_time desc limit 50", 50, 60)["rows"]
+      out["status"] = "system.query_log"
+      for r in rows { push(out["entries"], {"ts": sec_str(r, "event_time"), "user": sec_str(r, "user"), "action": sec_str(r, "query_kind"), "text": sec_mask_statement(sec_str(r, "query"))}) }
+    } else if ty == "redis" {
+      c = redis_open(cfg, name, t)
+      try {
+        for x in redis_cmd(c, ["ACL", "LOG", "50"]) {
+          d = {}
+          if type(x) == "array" {
+            i = 0
+            while i + 1 < len(x) {
+              d[str(x[i])] = x[i + 1]
+              i = i + 2
+            }
+          }
+          push(out["entries"], {"ts": str(d["timestamp-last-updated"] == null ? "" : d["timestamp-last-updated"]), "user": str(d["username"]), "action": str(d["reason"]) + " " + str(d["object"]), "text": str(d["client-info"] == null ? "" : slice(str(d["client-info"]), 0, 120))})
+        }
+        out["status"] = "ACL LOG"
+      } catch e { push(out["notes"], str(e)) }
+      try { redis_close(c) } catch e2 { }
+    } else if ty == "mongodb" {
+      m = sec_model_for(cfg, name, {"pii": false})
+      out["status"] = "auditLog " + str(m["settings"]["audit_log"])
+    } else {
+      out["status"] = "not available"
+      push(out["notes"], f"{ty}: dbdoc reads no audit log for this type")
+    }
+  } catch e0 { push(out["notes"], str(e0)) }
+  return out
+}
+
+# Live sessions of one target, grouped by user / app / client.
+fn sec_live_sessions(cfg, name) {
+  t = get_target(cfg, name)
+  raw = {}
+  notes = []
+  ty = t["type"]
+  try {
+    if ty == "postgres" {
+      conn = pg_open(cfg, name, t)
+      try { raw["sessions"] = pg_read_only_query(conn, SEC_PG_SQL["sessions"])["rows"] } catch e { sec_note(notes, "sessions", e) }
+      try { pg_close(conn) } catch e2 { }
+    } else if ty == "mysql" {
+      sec_collect_mysql(cfg, name, t, raw, notes, {"pii": false})
+    } else if ty == "sqlserver" {
+      sec_collect_sql(cfg, name, t, {"sessions": SEC_MS_SQL["sessions"], "conns": SEC_MS_SQL["conns"]}, raw, notes, {"pii": false}, 60)
+    } else if ty == "clickhouse" {
+      sec_collect_sql(cfg, name, t, {"sessions": SEC_CH_SQL["sessions"]}, raw, notes, {"pii": false}, 60)
+    } else {
+      push(notes, f"{ty}: no session list")
+    }
+  } catch e0 { sec_note(notes, "sessions", e0) }
+  m = sec_build_model(sec_engine(t), raw)
+  return {"sessions": m["sessions"], "groups": sec_sessions_by(m["sessions"]), "notes": notes}
+}
+
+# opts: target, since ("24h" / "7d" / date / ms), kind, text, live (read sessions + DB audit; default true with a target)
+fn sec_audit(cfg, opts={}) {
+  t0 = time_ms()
+  since = sec_parse_since(opts["since"] == null ? "7d" : opts["since"])
+  if since == null { since = time_ms() - 7 * DAY_MS }
+  evs = []
+  try { evs = log_read(since, time_ms()) } catch e { evs = [] }
+  list = sec_audit_filter(evs, {"since": since, "target": opts["target"], "kind": opts["kind"], "text": opts["text"]})
+  out = {"since": since, "target": opts["target"], "total": len(list), "events": len(list) > 1000 ? slice(list, 0, 1000) : list, "counts": sec_audit_counts(list), "sessions": null, "db_audit": null}
+  if !blank(opts["target"]) && opts["live"] != false {
+    try { out["sessions"] = sec_live_sessions(cfg, opts["target"]) } catch e1 { out["sessions"] = {"sessions": [], "groups": [], "notes": [str(e1)]} }
+    try { out["db_audit"] = sec_db_audit(cfg, opts["target"]) } catch e2 { out["db_audit"] = {"status": "unknown", "detail": [], "entries": [], "notes": [str(e2)]} }
+  }
+  out["ms"] = time_ms() - t0
+  return out
+}
+
+# ---- command line --------------------------------------------------------------------------------
+
+SEC_CMDS = ["security", "access", "audit"]
+
+fn sec_time(ms) {
+  if ms == null { return "" }
+  s = int(ms / 1000) % 86400
+  return ms_day(ms) + " " + pad2(int(s / 3600)) + ":" + pad2(int((s % 3600) / 60)) + " UTC"
+}
+
+fn sec_parse_cli(argv) {
+  o = {"config": null, "json": false, "user": null, "table": null, "target": null, "since": null, "timeout": null, "kind": null, "text": null, "all": false, "no_pii": false, "pos": []}
+  takes = {"--config": "config", "--user": "user", "--table": "table", "--target": "target", "--since": "since", "--timeout": "timeout", "--kind": "kind", "--grep": "text"}
+  flags = {"--json": "json", "--all": "all", "--no-pii": "no_pii"}
+  i = 0
+  while i < len(argv) {
+    a = argv[i]
+    if takes[a] != null {
+      if i + 1 >= len(argv) { throw a + " needs a value" }
+      o[takes[a]] = argv[i + 1]
+      i = i + 2
+    } else if flags[a] != null {
+      o[flags[a]] = true
+      i = i + 1
+    } else if starts_with(a, "--") {
+      throw "unknown option " + a + " (see `dbdoc help`)"
+    } else {
+      push(o["pos"], a)
+      i = i + 1
+    }
+  }
+  return o
+}
+
+# `dbdoc security|access|audit ...`; returns an exit code, or null for other commands.
+fn sec_cli(argv) {
+  cmd = null
+  i = 0
+  while i < len(argv) && cmd == null {
+    a = argv[i]
+    if a == "--config" { i = i + 2 } else if starts_with(a, "--") { i = i + 1 } else { cmd = a }
+  }
+  if cmd == null || !(cmd in SEC_CMDS) { return null }
+  o = sec_parse_cli(argv)
+  pos = slice(o["pos"], 1, len(o["pos"]))
+  loaded = load_config(o["config"])
+  cfg = loaded["config"]
+  t0 = time_ms()
+  code = 0
+  err = null
+  tg = len(pos) > 0 ? pos[0] : o["target"]
+  try {
+    if cmd == "security" { code = sec_cli_security(cfg, loaded, pos, o) }
+    if cmd == "access" { code = sec_cli_access(cfg, pos, o) }
+    if cmd == "audit" { code = sec_cli_audit(cfg, o) }
+  } catch e { err = e }
+  try { log_event({"source": "cli", "action": cmd, "target": tg, "type": null, "ok": err == null, "ms": time_ms() - t0, "rows": null, "error": err == null ? null : str(err), "text": join(pos, " ")}) } catch e2 { }
+  if err != null { throw err }
+  return code
+}
+
+fn sec_timeout(o) {
+  if o["timeout"] == null { return 60 }
+  return float(o["timeout"])
+}
+
+fn sec_print_scan(r) {
+  c = r["counts"]
+  println(f"{r['target']} ({r['type']})  score {r['score']}/100  grade {r['grade']}   {c['critical']} critical, {c['high']} high, {c['medium']} medium, {c['low']} low" + (r["partial"] ? "  (partial: database not readable)" : ""))
+  if len(r["findings"]) == 0 { println("  no findings") }
+  for f in r["findings"] {
+    println("")
+    println("  " + upper(f["severity"]) + "  [" + f["area"] + "] " + f["text"])
+    if !blank(f["evidence"]) { println("      evidence: " + str(f["evidence"])) }
+    if !blank(f["fix"]) { println("      fix: " + str(f["fix"])) }
+    if !blank(f["fix_sql"]) {
+      for line in split(str(f["fix_sql"]), "\n") { println("        " + line) }
+    }
+  }
+  if len(r["notes"]) > 0 {
+    println("")
+    println("  notes (catalog reads that were skipped):")
+    for n in r["notes"] { println("    - " + n) }
+  }
+  println("")
+  println(f"  {len(r['principals'])} principals, {r['grants_total']} grants, {len(r['sessions'])} sessions, {r['pii_tables']} tables with PII  ({r['ms']} ms)")
+}
+
+fn sec_cli_security(cfg, loaded, pos, o) {
+  names = []
+  if o["all"] { names = target_names(cfg) } else if len(pos) > 0 { names = [pos[0]] } else { throw "usage: dbdoc security <target> [--json] | dbdoc security --all" }
+  opts = {"timeout_s": sec_timeout(o), "loaded": loaded, "pii": !o["no_pii"]}
+  results = []
+  for n in names { push(results, sec_scan(cfg, n, opts)) }
+  if o["json"] {
+    println(json_stringify(len(results) == 1 ? results[0] : results))
+  } else if len(results) == 1 {
+    sec_print_scan(results[0])
+  } else {
+    rows = []
+    for r in results { push(rows, {"target": r["target"], "type": r["type"], "score": r["score"], "grade": r["grade"], "critical": r["counts"]["critical"], "high": r["counts"]["high"], "medium": r["counts"]["medium"], "low": r["counts"]["low"], "partial": r["partial"] ? "yes" : ""}) }
+    println(format_table(["target", "type", "score", "grade", "critical", "high", "medium", "low", "partial"], rows))
+  }
+  for r in results { if r["counts"]["critical"] > 0 || r["counts"]["high"] > 0 { return 1 } }
+  return 0
+}
+
+SEC_LEVEL_MARK = [".", "r", "w", "A"]
+
+fn sec_cli_access(cfg, pos, o) {
+  if len(pos) == 0 { throw "usage: dbdoc access <target> [--user X] [--table T] [--json]" }
+  r = sec_access(cfg, pos[0], {"user": o["user"], "table": o["table"], "timeout_s": sec_timeout(o)})
+  if o["json"] {
+    println(json_stringify(r))
+    return 0
+  }
+  if r["error"] != null { println("could not read the catalog: " + r["error"]) }
+  if !blank(o["user"]) {
+    if r["user"] == null {
+      println(f"no principal matches '{o['user']}'")
+      return 1
+    }
+    println(f"{r['user']} on {r['target']}:")
+    if len(r["effective"]) == 0 { println("  no privileges found") }
+    for e in r["effective"] {
+      println("  " + rpad_sec(e["privilege"], 12) + " " + rpad_sec(e["object"], 40) + " via " + join(e["chain"], " -> "))
+    }
+    return 0
+  }
+  if !blank(o["table"]) && r["who"] != null {
+    println(f"who can access {o['table']} on {r['target']}:")
+    for w in r["who"] { println("  " + SEC_LEVEL_MARK[w["level"]] + "  " + w["principal"]) }
+    if len(r["who"]) == 0 { println("  nobody (besides owners and superusers not listed)") }
+    println("  r = read, w = write, A = all / superuser   (details: --user NAME --table T)")
+    return 0
+  }
+  mx = r["matrix"]
+  cols = ["principal"]
+  for ob in mx["objects"] { push(cols, ob) }
+  rows = []
+  for row in mx["rows"] {
+    d = {"principal": row["principal"] + (row["superuser"] ? " *" : "")}
+    j = 0
+    for c in row["cells"] {
+      d[mx["objects"][j]] = SEC_LEVEL_MARK[c["level"]]
+      j = j + 1
+    }
+    push(rows, d)
+  }
+  println(format_table(cols, rows, 24))
+  println("r = read, w = write, A = all, * = superuser.  " + str(len(mx["objects"])) + " objects, " + str(r["grants_total"]) + " grants")
+  for n in r["notes"] { println("note: " + n) }
+  return 0
+}
+
+fn rpad_sec(s, w) {
+  t = str(s)
+  while len(t) < w { t = t + " " }
+  return t
+}
+
+fn sec_cli_audit(cfg, o) {
+  tg = o["target"]
+  if tg == null && len(o["pos"]) > 1 { tg = o["pos"][1] }
+  r = sec_audit(cfg, {"target": tg, "since": o["since"], "kind": o["kind"], "text": o["text"]})
+  if o["json"] {
+    println(json_stringify(r))
+    return 0
+  }
+  println(f"dbdoc audit since {sec_time(r['since'])}: {r['total']} events" + (tg == null ? "" : f" on {tg}"))
+  kinds = []
+  for k in keys(r["counts"]["kind"]) { push(kinds, k + " " + str(r["counts"]["kind"][k])) }
+  if len(kinds) > 0 { println("  " + join(kinds, ", ")) }
+  rows = []
+  for e in slice(r["events"], 0, len(r["events"]) > 200 ? 200 : len(r["events"])) {
+    txt = str(e["text"] == null ? "" : e["text"])
+    if !blank(e["error"]) { txt = "ERROR " + str(e["error"]) + " " + txt }
+    push(rows, {"time": sec_time(e["ts"]), "kind": e["kind"], "source": e["source"], "action": e["action"], "target": e["target"], "ok": e["ok"] ? "ok" : "fail", "text": txt})
+  }
+  if len(rows) > 0 { println(format_table(["time", "kind", "source", "action", "target", "ok", "text"], rows, 60)) }
+  s = r["sessions"]
+  if s != null {
+    println("")
+    println("live sessions by user / app / client:")
+    g = []
+    for x in s["groups"] { push(g, {"user": x["user"], "app": x["app"], "client": x["client"], "sessions": x["count"], "idle_in_tx": x["idle_in_tx"], "unencrypted": x["unencrypted"]}) }
+    if len(g) > 0 { println(format_table(["user", "app", "client", "sessions", "idle_in_tx", "unencrypted"], g)) } else { println("  none readable") }
+    for n in s["notes"] { println("  note: " + n) }
+  }
+  d = r["db_audit"]
+  if d != null {
+    println("")
+    println("database audit: " + str(d["status"]))
+    for x in d["detail"] { println("  " + x) }
+    for x in d["entries"] { println("  " + str(x["ts"]) + "  " + str(x["user"]) + "  " + str(x["action"]) + "  " + str(x["text"])) }
+    for n in d["notes"] { println("  note: " + n) }
+  }
+  return 0
+}

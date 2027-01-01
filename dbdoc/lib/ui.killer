@@ -15,6 +15,10 @@ import "pii.killer"
 import "replay.killer"
 import "platform.killer"
 import "hostmetrics.killer"
+import "bench.killer"
+import "quality.killer"
+import "watch.killer"
+import "backup.killer"
 
 # Settings for the running server (a dict, because functions cannot rebind globals).
 UI = {"token": "", "port": 0, "config": null, "max_rows": 500, "timeout": 300}
@@ -465,8 +469,27 @@ fn ui_replay(body) {
   return rpl_run(cfg, body["target"], t, wl, {"max_rows": ui_max_rows(body), "timeout_s": UI["timeout"]})
 }
 
+# Perf lab (lib/bench.killer): runs are capped for the page (60 s, 16 connections).
+fn ui_bench_run(body) {
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  ui_check_prod(t, body)
+  r = bench_run(cfg, body["target"], bench_ui_opts(body))
+  if r["ok_runs"] > 0 && !blank(body["save"]) {
+    bench_save(body["save"], r)
+    r["saved_as"] = bench_safe_name(body["save"])
+  }
+  return bench_ui_result(r)
+}
+
+fn ui_bench_save(body) {
+  if type(body["run"]) != "dict" { throw "nothing to save: run a benchmark first" }
+  bench_save(body["name"], body["run"])
+  return {"saved": bench_safe_name(body["name"])}
+}
+
 # Which API calls go into the activity log, and under what action name.
-UI_LOGGED = {"/api/query": "query", "/api/export": "export", "/api/connect": "connect", "/api/tables": "tables", "/api/columns": "columns", "/api/tunnels/stop": "tunnel stop", "/api/table": "inspect", "/api/profile": "profile", "/api/explain": "explain", "/api/discover/apply": "discover", "/api/write": "write", "/api/snapshot": "snapshot", "/api/diff": "diff", "/api/ai/ask": "ask", "/api/ai/explain": "ask", "/api/ai/fix": "ask", "/api/fed": "fed", "/api/blast": "blast", "/api/indexlab": "indexlab", "/api/diagnose": "diagnose", "/api/pii": "pii", "/api/replay": "replay"}
+UI_LOGGED = {"/api/query": "query", "/api/export": "export", "/api/connect": "connect", "/api/tables": "tables", "/api/columns": "columns", "/api/tunnels/stop": "tunnel stop", "/api/table": "inspect", "/api/profile": "profile", "/api/explain": "explain", "/api/discover/apply": "discover", "/api/write": "write", "/api/snapshot": "snapshot", "/api/diff": "diff", "/api/ai/ask": "ask", "/api/ai/explain": "ask", "/api/ai/fix": "ask", "/api/fed": "fed", "/api/blast": "blast", "/api/indexlab": "indexlab", "/api/diagnose": "diagnose", "/api/pii": "pii", "/api/replay": "replay", "/api/bench/run": "bench"}
 
 fn ui_log_call(path, args, res, err, started) {
   action = UI_LOGGED[path]
@@ -511,8 +534,59 @@ fn ui_log_call(path, args, res, err, started) {
   log_event({"source": "ui", "action": action, "target": target, "type": ty, "ok": err == null, "ms": time_ms() - started, "rows": rows, "error": err, "text": text})
 }
 
+# Data quality: rules/history/baseline reads are config/file only; run, suggest and baseline touch the database.
+fn ui_dq(method, path, query, body) {
+  if method == "GET" {
+    name = query["target"]
+    if blank(name) { throw "choose a target first" }
+    if path == "/api/quality/rules" { return dq_rules_get(UI["config"], name) }
+    if path == "/api/quality/history" { return dq_history(name, query["limit"] == null ? 50 : int(query["limit"])) }
+    if path == "/api/quality/baseline" {
+      if blank(query["table"]) { throw "choose a table" }
+      b = dq_baseline_read(name, query["table"])
+      return {"target": name, "table": query["table"], "baseline": b}
+    }
+    return null
+  }
+  if path == "/api/quality/rules" {
+    if blank(body["target"]) { throw "choose a target first" }
+    return dq_rules_save(UI["config"], body["target"], body["rules"], body["auto"])
+  }
+  cfg = ui_config()["config"]
+  t = ui_target(cfg, body)
+  ui_check_prod(t, body)
+  started = time_ms()
+  res = null
+  text = null
+  if path == "/api/quality/run" {
+    o = {"timeout_s": UI["timeout"]}
+    if !blank(body["table"]) { o["table"] = body["table"] }
+    if body["auto"] != null { o["auto"] = body["auto"] }
+    res = dq_run(cfg, body["target"], o)
+    text = blank(body["table"]) ? "run" : "run " + body["table"]
+  } else if path == "/api/quality/suggest" {
+    if blank(body["table"]) { throw "choose a table" }
+    res = dq_suggest(cfg, body["target"], body["table"])
+    text = "suggest " + body["table"]
+  } else if path == "/api/quality/baseline" {
+    if blank(body["table"]) { throw "choose a table" }
+    res = dq_baseline(cfg, body["target"], body["table"])
+    text = "baseline " + body["table"]
+  } else {
+    return null
+  }
+  log_event({"source": "ui", "action": "quality", "target": body["target"], "type": t["type"], "ok": true, "ms": time_ms() - started, "rows": null, "error": null, "text": text})
+  return res
+}
+
 fn ui_api(method, path, query, body) {
+  if bk_api_path(path) { return bk_api(fn() { return ui_config()["config"] }, method, path, query, body) }
   if path == "/api/queries" { return pf_api_queries(UI["config"], method, query, body) }
+  if starts_with(path, "/api/quality/") { return ui_dq(method, path, query, body) }
+  if starts_with(path, "/api/watch/") || path == "/api/jobs" || starts_with(path, "/api/jobs/") {
+    wr = wt_api(method, path, query, body, UI["config"])
+    if wr != null { return wr }
+  }
   if method == "GET" {
     if path == "/api/overview" { return ui_overview() }
     if path == "/api/doctor" {
@@ -528,6 +602,9 @@ fn ui_api(method, path, query, body) {
     if path == "/api/snapshots" { return ui_snapshots(query) }
     if path == "/api/ai/status" { return ui_ai_status() }
     if path == "/api/host/sources" { return hm_ui_sources() }
+    if path == "/api/bench/runs" { return {"runs": bench_list()} }
+    if path == "/api/bench/progress" { return {"progress": bench_progress(query["id"])} }
+    if path == "/api/bench/load" { return bench_ui_result(bench_load(query["name"])) }
   }
   if method == "POST" {
     if path == "/api/ai/ask" { return ui_ai(body, "ask") }
@@ -541,6 +618,13 @@ fn ui_api(method, path, query, body) {
     if path == "/api/diagnose" { return ui_diagnose(body) }
     if path == "/api/pii" { return ui_pii(body) }
     if path == "/api/replay" { return ui_replay(body) }
+    if path == "/api/bench/run" { return ui_bench_run(body) }
+    if path == "/api/bench/compare" { return bench_ui_compare(body) }
+    if path == "/api/bench/save" { return ui_bench_save(body) }
+    if path == "/api/bench/delete" {
+      bench_delete(body["name"])
+      return {"deleted": body["name"]}
+    }
     if path == "/api/discover" { return ui_discover(body) }
     if path == "/api/discover/apply" { return ui_discover_apply(body) }
     if path == "/api/query" { return ui_query(body) }
@@ -643,10 +727,13 @@ fn run_ui(flag_config, port, open_browser, max_rows, timeout_s) {
   println(f"dbdoc ui - config {loaded['path']}")
   println(f"  open: {url}")
   println("  only this machine can connect; the link works until you stop dbdoc ui (Ctrl+C)")
+  wl = wt_ui_start(flag_config, loaded["config"])
+  if wl != null { println(wl) }
   if open_browser {
     if !ui_open_browser(url) { println("  (could not open a browser; copy the link above)") }
   }
   serve(port, ui_handler, {"host": "127.0.0.1", "workers": 4, "request_timeout": 0})
+  wt_ui_stop()
   println("dbdoc ui stopped. Tunnels stay up; `dbdoc tunnel stop --all` closes them.")
   return 0
 }

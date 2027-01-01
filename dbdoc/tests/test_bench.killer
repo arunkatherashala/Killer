@@ -1,0 +1,205 @@
+import "../lib/bench.killer"
+
+fn bn_tmp(tag) {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  d = pathJoin(base, "dbdoc-test-bench-" + tag + "-" + str(time_ms()))
+  mkdir(d)
+  return d
+}
+
+fn bn_fixture_sqlite(d) {
+  p = pathJoin(d, "lite.db")
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table items (id integer primary key, name text, price real)")
+  conn_exec(c, "with recursive n(i) as (select 1 union all select i + 1 from n where i < 3000) insert into items (id, name, price) select i, 'item' || i, i * 0.5 from n")
+  conn_exec(c, "insert into items (id, name, price) values (9001, 'O''Brien', 1)")
+  conn_close(c)
+  return p
+}
+
+fn bn_fixture_duckdb(d) {
+  p = pathJoin(d, "duck.duckdb")
+  c = conn_open("duckdb:" + p)
+  conn_exec(c, "create table items as select range as id, 'item' || range as name, range * 0.5 as price from range(20000)")
+  conn_close(c)
+  return p
+}
+
+fn bn_fake_run(samples) {
+  st = bench_stats(samples)
+  r = {"ok": true, "runs": len(samples), "errors": 0, "samples": samples, "histogram": bench_histogram(samples), "target": "lite", "sql": "select 1", "concurrency": 1, "qps": 100}
+  for k in keys(st) { r[k] = st[k] }
+  return r
+}
+
+fn bn_spread(center, n, width) {
+  out = []
+  for i in range(n) { push(out, center + ((i * 37) % 100) / 100 * width) }
+  return out
+}
+
+test "percentiles interpolate linearly and stats match by hand" {
+  assert_eq(bench_pct([1, 2, 3, 4], 50), 2.5)
+  assert_eq(round(bench_pct([1, 2, 3, 4], 90) * 1000) / 1000, 3.7)
+  vals = []
+  for i in range(100) { push(vals, i + 1) }
+  assert_eq(round(bench_pct(vals, 99) * 100) / 100, 99.01)
+  assert_eq(bench_pct([7], 95), 7)
+  assert_eq(bench_pct([], 50), null)
+  st = bench_stats([4, 1, 3, 2])
+  assert_eq([st["min"], st["max"], st["mean"], st["p50"]], [1, 4, 2.5, 2.5])
+  assert_eq(st["stddev"], 1.291)
+}
+
+test "histogram: fixed log-scale buckets (10 per decade) line up across runs" {
+  assert_eq(bench_bucket(1), 0)
+  assert_eq(bench_bucket(1.25), 0)
+  assert_eq(bench_bucket(1.26), 1)
+  assert_eq(bench_bucket(10), 10)
+  assert_eq(bench_bucket(0.5), -4)
+  assert_eq(bench_bucket(0), -30)
+  h = bench_histogram([1, 10, 1.1])
+  assert_eq(len(h["buckets"]), 11)
+  assert_eq(h["buckets"][0]["n"], 2)
+  assert_eq(h["buckets"][10]["n"], 1)
+  assert_eq(h["buckets"][0]["lo"], 1)
+  assert_eq(h["buckets"][0]["hi"], 1.259)
+  total = 0
+  for b in h["buckets"] { total = total + b["n"] }
+  assert_eq(total, 3)
+  assert_eq(bench_histogram([])["buckets"], [])
+}
+
+test "timeline counts ok and errors per second" {
+  tl = bench_timeline([{"t": 0.2, "ms": 1, "ok": true}, {"t": 0.9, "ms": 3, "ok": true}, {"t": 1.5, "ms": 2, "ok": false}, {"t": 2.1, "ms": 5, "ok": true}], 2.5)
+  assert_eq(len(tl), 3)
+  assert_eq([tl[0]["ok"], tl[1]["err"], tl[2]["ok"]], [2, 1, 1])
+  assert_eq(tl[0]["qps"], 2)
+  assert_eq(tl[2]["qps"], 2)
+}
+
+test "Mann-Whitney U matches the textbook example; identical samples are not significant" {
+  mw = bench_mann_whitney([1, 2, 3, 4, 5], [6, 7, 8, 9, 10])
+  assert_eq(mw["u"], 0)
+  assert_eq(mw["a12"], 0)
+  assert_eq(round(mw["p"] * 10000) / 10000, 0.0122)
+  same = bench_mann_whitney([1, 2, 3, 4, 5], [1, 2, 3, 4, 5])
+  assert(same["p"] > 0.999, "identical samples: p = " + str(same["p"]))
+  ci = bench_bootstrap(bn_spread(10, 200, 1), bn_spread(12, 200, 1), 200)
+  assert(ci["lo"] > 15 && ci["hi"] < 25, "bootstrap CI around +20%: " + str(ci))
+}
+
+test "verdict: faster, slower, no real change, too few runs" {
+  a = bn_fake_run(bn_spread(10, 200, 1))
+  slow = bn_fake_run(bn_spread(12, 200, 1))
+  fast = bn_fake_run(bn_spread(8, 200, 1))
+  noise = bn_fake_run(bn_spread(10.003, 200, 1))
+  assert_eq(bench_compare(a, slow)["verdict"], "slower")
+  assert_eq(bench_compare(a, fast)["verdict"], "faster")
+  c = bench_compare(a, noise)
+  assert_eq(c["verdict"], "no real change")
+  assert_eq(bench_compare(bn_fake_run([1, 2]), bn_fake_run([5, 6]))["verdict"], "no real change")
+  assert(bench_compare(a, slow)["change"]["p50"] > 15, "p50 change")
+}
+
+test "regression gate: --fail-if-slower fails only on a significant slowdown above the limit" {
+  a = bn_fake_run(bn_spread(10, 200, 1))
+  slow = bn_fake_run(bn_spread(12, 200, 1))
+  assert_eq(bench_check(a, slow, 10)["fail"], true)
+  assert_eq(bench_check(a, slow, 50)["fail"], false)
+  assert_eq(bench_check(a, a, 10)["fail"], false)
+  broken = {"ok": false, "runs": 5, "errors": 5, "error": "every run failed", "samples": []}
+  assert_eq(bench_check(a, broken, 10)["fail"], true)
+}
+
+test "parameters are quoted as literals; :num refuses anything that is not a number" {
+  lite = {"type": "sqlite"}
+  my = {"type": "mysql"}
+  assert_eq(bench_render("select * from t where name = {{n}}", {"n": "O'Brien"}, lite), "select * from t where name = 'O''Brien'")
+  assert_eq(bench_render("select {{n}}", {"n": "a\\'b"}, my), "select 'a\\\\''b'")
+  assert_eq(bench_render("select * from t where id = {{id:num}}", {"id": "42"}, lite), "select * from t where id = 42")
+  assert_eq(bench_render("select {{x}}", {"value": "v"}, lite), "select 'v'")
+  assert_throws(fn() { bench_render("select * from t where id = {{id:num}}", {"id": "1; drop table t"}, lite) })
+  assert_throws(fn() { bench_render("select {{missing}}", {"id": 1}, lite) })
+  assert_eq(bench_placeholders("select {{a}}, {{b:num}}, {{a}}"), ["a", "b"])
+  rows = bench_csv_parse("id,name\r\n1,\"x, \"\"y\"\"\"\n2,z\n")
+  assert_eq(rows, [{"id": "1", "name": "x, \"y\""}, {"id": "2", "name": "z"}])
+  assert_eq(bench_params({"a": [1, 2, 3], "b": ["x"]}), [{"a": 1, "b": "x"}, {"a": 2, "b": "x"}, {"a": 3, "b": "x"}])
+}
+
+test "CLI parsing: durations, percentages, unknown options" {
+  assert_eq(bench_parse_duration("30s"), 30)
+  assert_eq(bench_parse_duration("2m"), 120)
+  assert_eq(bench_parse_duration("500ms"), 0.5)
+  assert_eq(bench_parse_pct("10%"), 10)
+  o = bench_parse(["lite", "select 1", "-n", "50", "-c", "4", "--fail-if-slower", "15%", "--baseline", "b"])
+  assert_eq([o["n"], o["c"], o["fail_if_slower"], o["baseline"], o["pos"]], [50, 4, 15, "b", ["lite", "select 1"]])
+  assert_throws(fn() { bench_parse(["--nope"]) })
+}
+
+test "live sqlite: sequential and 4 threads, guard refuses writes, params, save/load/list" {
+  d = bn_tmp("lite")
+  env_set("DBDOC_HOME", pathJoin(d, "home"))
+  p = bn_fixture_sqlite(d)
+  cfg = {"targets": {"lite": {"type": "sqlite", "path": p}}}
+  r = bench_run(cfg, "lite", {"sql": "select count(*) from items where price > 10", "n": 60, "warmup": 2, "host": false})
+  assert_eq([r["ok"], r["runs"], r["errors"], r["mode"]], [true, 60, 0, "sequential"])
+  assert(r["p50"] > 0 && r["p99"] >= r["p50"] && r["max"] >= r["p99"], "percentiles ordered")
+  assert(r["qps"] > 0, "qps")
+  assert_eq(len(r["samples"]), 60)
+  r4 = bench_run(cfg, "lite", {"sql": "select count(*) from items", "n": 200, "c": 4, "host": false})
+  assert_eq([r4["ok"], r4["runs"], r4["concurrency"], r4["mode"]], [true, 200, 4, "threads"])
+  bad = bench_run(cfg, "lite", {"sql": "delete from items", "n": 5, "host": false})
+  assert_eq(bad["ok"], false)
+  assert(index_of(bad["error"], "refused") >= 0, bad["error"])
+  pr = bench_run(cfg, "lite", {"sql": "select price from items where name = {{name}}", "params": ["O'Brien", "item7"], "n": 20, "host": false})
+  assert_eq([pr["ok"], pr["errors"], pr["rows"]], [true, 0, 20])
+  wl = bench_run(cfg, "lite", {"queries": [{"sql": "select 1", "weight": 3, "name": "one"}, {"sql": "select count(*) from items", "weight": 1, "name": "cnt"}], "n": 100, "host": false})
+  assert_eq(len(wl["per_query"]), 2)
+  assert(wl["per_query"][0]["runs"] > wl["per_query"][1]["runs"], "weights respected")
+  bench_save("base", r)
+  back = bench_load("base")
+  assert_eq([back["runs"], back["p50"], len(back["samples"])], [60, r["p50"], 60])
+  assert_eq(map(bench_list(), fn(x) { return x["name"] }), ["base"])
+  assert_throws(fn() { bench_save("../evil", r) })
+  bench_delete("base")
+  assert_eq(len(bench_list()), 0)
+}
+
+test "live sqlite: error rate stops the run early" {
+  d = bn_tmp("stop")
+  p = bn_fixture_sqlite(d)
+  cfg = {"targets": {"lite": {"type": "sqlite", "path": p}}}
+  r = bench_run(cfg, "lite", {"sql": "select * from no_such_table", "n": 500, "warmup": 0, "max_error_pct": 20, "host": false})
+  assert_eq(r["ok"], false)
+  assert(r["runs"] < 500, "stopped early after " + str(r["runs"]))
+  assert(r["stopped"] != null, "stopped message")
+  assert(len(r["errors_by"]) == 1, "one kind of error")
+}
+
+test "live duckdb: duration mode on 3 connections with a timeline" {
+  d = bn_tmp("duck")
+  p = bn_fixture_duckdb(d)
+  cfg = {"targets": {"duck": {"type": "duckdb", "path": p}}}
+  r = bench_run(cfg, "duck", {"sql": "select sum(price) from items where id % {{m:num}} = 0", "params": {"m": [2, 3, 5]}, "duration_s": 1.2, "c": 3, "host": false})
+  assert_eq([r["ok"], r["errors"], r["concurrency"], r["mode"]], [true, 0, 3, "threads"])
+  assert(r["runs"] > 3, "ran some: " + str(r["runs"]))
+  assert(len(r["timeline"]) >= 1, "timeline")
+  assert(r["wall_s"] >= 1 && r["wall_s"] < 5, "duration respected: " + str(r["wall_s"]))
+}
+
+test "CLI exit codes: baseline gate returns 1 when slower, 0 otherwise" {
+  d = bn_tmp("cli")
+  env_set("DBDOC_HOME", pathJoin(d, "home"))
+  p = bn_fixture_sqlite(d)
+  cp = pathJoin(d, "config.json")
+  writeFile(cp, json_stringify({"targets": {"lite": {"type": "sqlite", "path": p}}}))
+  bench_save("fast", bn_fake_run(bn_spread(0.01, 50, 0.001)))
+  bench_save("slow", bn_fake_run(bn_spread(5000, 50, 1)))
+  q = "select count(*) from items a join items b on a.id = b.id"
+  assert_eq(bench_cli(["--config", cp, "bench", "lite", q, "-n", "30", "--no-host", "--json", "--baseline", "fast", "--fail-if-slower", "10%"]), 1)
+  assert_eq(bench_cli(["--config", cp, "bench", "lite", q, "-n", "30", "--no-host", "--json", "--baseline", "slow", "--fail-if-slower", "10%"]), 0)
+  assert_eq(bench_cli(["--config", cp, "bench", "lite", "drop table items", "--no-host"]), 2)
+  assert_eq(bench_cli(["--config", cp, "query", "lite", "select 1"]), null)
+}

@@ -1,0 +1,94 @@
+# Data quality module (prefix dq_): the "Quality" view (dq_view.killer) and the rule editor with
+# suggestions (dq_rules.killer). Server side: lib\quality.killer behind /api/quality/*.
+
+import "dq_view.killer"
+import "dq_rules.killer"
+
+fn dq_style() {
+    add_style(css({
+        ".dq-cards": {"display": "grid", "grid-template-columns": "repeat(auto-fill, minmax(210px, 1fr))", "gap": "10px"},
+        ".dq-card": {"border": "1px solid var(--line)", "border-radius": "8px", "padding": "10px 12px", "background": "var(--panel)", "cursor": "pointer", "display": "flex", "flex-direction": "column", "gap": "6px"},
+        ".dq-card.on": {"border-color": "var(--accent)"},
+        ".dq-card .dq-name": {"font-weight": "600", "word-break": "break-all"},
+        ".dq-card .dq-score": {"font-size": "22px", "font-weight": "700"},
+        ".dq-health": {"height": "6px", "border-radius": "3px", "background": "var(--bad-soft)", "overflow": "hidden", "display": "flex"},
+        ".dq-health span": {"display": "block", "height": "100%"},
+        ".dq-chips": {"display": "flex", "gap": "4px", "flex-wrap": "wrap"},
+        ".dq-chip": {"display": "inline-block", "padding": "1px 8px", "border-radius": "10px", "font-size": "11px", "font-weight": "700", "text-transform": "uppercase"},
+        ".dq-pass": {"background": "var(--ok-soft)", "color": "var(--ok)"},
+        ".dq-warn": {"background": "var(--warn-soft)", "color": "var(--warn)"},
+        ".dq-fail, .dq-error": {"background": "var(--bad-soft)", "color": "var(--bad)"},
+        ".dq-skip": {"background": "var(--bg)", "color": "var(--muted)"},
+        ".dq-tbl": {"border-collapse": "collapse", "width": "100%", "font-size": "12.5px"},
+        ".dq-tbl th, .dq-tbl td": {"border-bottom": "1px solid var(--line)", "padding": "5px 8px", "text-align": "left", "vertical-align": "top"},
+        ".dq-tbl th": {"color": "var(--muted)", "font-weight": "600"},
+        ".dq-tbl tr.dq-click": {"cursor": "pointer"},
+        ".dq-tbl tr.dq-click:hover": {"background": "var(--bg)"},
+        ".dq-wrap": {"overflow": "auto", "max-height": "260px"},
+        ".dq-spark": {"display": "inline-flex", "align-items": "flex-end", "gap": "1px", "height": "18px"},
+        ".dq-spark span": {"display": "block", "width": "4px", "min-height": "2px", "border-radius": "1px"},
+        ".dq-spark .s-pass": {"background": "var(--ok)"},
+        ".dq-spark .s-warn": {"background": "var(--warn)"},
+        ".dq-spark .s-fail, .dq-spark .s-error": {"background": "var(--bad)"},
+        ".dq-spark .s-skip": {"background": "var(--line)"},
+        ".dq-sql": {"font-family": "var(--mono)", "font-size": "12px", "white-space": "pre-wrap", "word-break": "break-word", "background": "var(--bg)", "padding": "8px", "border-radius": "6px", "max-height": "200px", "overflow": "auto"},
+        ".dq-drift": {"display": "flex", "flex-direction": "column", "gap": "10px"},
+        ".dq-dcol": {"border": "1px solid var(--line)", "border-radius": "6px", "padding": "8px 10px", "display": "flex", "flex-direction": "column", "gap": "4px"},
+        ".dq-dcol.bad": {"border-color": "var(--warn)"},
+        ".dq-brow": {"display": "grid", "grid-template-columns": "90px 1fr 70px", "gap": "6px", "align-items": "center", "font-size": "12px"},
+        ".dq-bar": {"height": "8px", "border-radius": "4px", "background": "var(--bg)", "overflow": "hidden"},
+        ".dq-bar span": {"display": "block", "height": "100%"},
+        ".dq-bar .b-base": {"background": "var(--muted)"},
+        ".dq-bar .b-now": {"background": "var(--accent)"},
+        ".dq-sec": {"font-weight": "600", "margin-top": "6px"},
+        ".dq-rule": {"display": "flex", "gap": "8px", "align-items": "center", "border-bottom": "1px solid var(--line)", "padding": "4px 0", "font-size": "12.5px"},
+        ".dq-rule .grow": {"flex": "1", "word-break": "break-all"},
+        ".dq-edit": {"width": "100%", "min-height": "220px", "font-family": "var(--mono)", "font-size": "12px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--bg)", "color": "var(--text)", "padding": "8px", "box-sizing": "border-box"},
+        "#dqTable, #dqSugTable": {"padding": "4px 6px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--panel)", "color": "var(--text)"},
+        ".colsbar a.dq-link": {"color": "var(--accent)"}
+    }), "dq")
+}
+
+fn dq_init() {
+    dq_style()
+    app_view("quality", "Quality", 80, fn(box) { dq_build(box) }, fn() { dq_show() })
+    app_command("dq.run", "Quality: run checks on the current target", "Quality", fn() { dq_go_run(null) }, null)
+    app_command("dq.rules", "Quality: edit rules and accept suggestions", "Quality", fn() { dq_go_rules() }, null)
+    app_command("dq.history", "Quality: show last results and trends", "Quality", fn() { app_show_view("quality") }, null)
+    app_on("overview", fn(ov) { dq_fill_targets() })
+    app_on("target", fn(t) { dq_side_target(t) })
+    dq_hook_sidebar()
+}
+
+# "Quality" link next to Details / Profile / Open when a sidebar table is expanded.
+fn dq_hook_sidebar() {
+    box = by_id("tables")
+    if box == null { return null }
+    obs = new MutationObserver(fn(muts) { dq_add_links(box) })
+    obs.observe(box, {"childList": true, "subtree": true})
+}
+
+fn dq_add_links(box) {
+    bars = Array.from(box.querySelectorAll(".colsbar"))
+    for bar in bars {
+        if bar.querySelector(".dq-link") == null {
+            row = bar.parentElement == null ? null : bar.parentElement.parentElement.querySelector(".tbl")
+            if row != null { append(bar, [dq_link_for(dq_row_table(row.title))]) }
+        }
+    }
+}
+
+fn dq_row_table(title) {
+    i = index_of(title, " (")
+    full = i < 0 ? title : slice(title, 0, i)
+    parts = split(full, ".")
+    if len(parts) == 2 && (lower(parts[0]) in ["main", "public", "dbo"]) { return parts[1] }
+    return full
+}
+
+fn dq_link_for(table) {
+    return el("a", {"class": "dq-link", "text": "Quality", "title": "Run the quality checks for " + table, "onclick": fn(e) {
+        e.stopPropagation()
+        dq_go_run(table)
+    }})
+}

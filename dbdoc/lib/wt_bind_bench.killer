@@ -1,0 +1,6 @@
+# Lets `dbdoc watch` jobs of kind "bench" call bench_run (lib/bench.killer). Killer resolves function names when
+# the program is compiled, so this file imports the module that defines bench_run.
+
+import "bench.killer"
+
+WT_FNS["bench"] = fn(cfg, name, opts) { return bench_run(cfg, name, opts) }

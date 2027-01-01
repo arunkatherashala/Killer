@@ -223,24 +223,24 @@ fn wt_cron_field(text, lo, hi, names, expr) {
   for item in split(text, ",") {
     if item == "" { throw f"cron '{expr}': empty list item" }
     step = 1
-    range = item
+    rng = item
     j = index_of(item, "/")
     if j >= 0 {
       st = slice(item, j + 1, len(item))
       if !wt_is_digits(st) || int(st) < 1 { throw f"cron '{expr}': bad step '{st}'" }
       step = int(st)
-      range = slice(item, 0, j)
+      rng = slice(item, 0, j)
     }
     a = lo
     b = hi
-    if range != "*" {
-      k = index_of(range, "-")
+    if rng != "*" {
+      k = index_of(rng, "-")
       if k > 0 {
-        a = wt_cron_value(slice(range, 0, k), names, lo, hi, expr)
-        b = wt_cron_value(slice(range, k + 1, len(range)), names, lo, hi, expr)
-        if b < a { throw f"cron '{expr}': range {range} goes backwards" }
+        a = wt_cron_value(slice(rng, 0, k), names, lo, hi, expr)
+        b = wt_cron_value(slice(rng, k + 1, len(rng)), names, lo, hi, expr)
+        if b < a { throw f"cron '{expr}': range {rng} goes backwards" }
       } else {
-        a = wt_cron_value(range, names, lo, hi, expr)
+        a = wt_cron_value(rng, names, lo, hi, expr)
         b = j >= 0 ? hi : a
       }
     }

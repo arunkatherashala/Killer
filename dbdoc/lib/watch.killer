@@ -1,0 +1,1338 @@
+# `dbdoc watch`: the background alert engine and job scheduler.
+#
+# Everything is configured in the "watch" section of the config (the same file as the targets, or its
+# *.local.json overlay). Example with made-up names:
+#
+#   "watch": {
+#     "interval": "60s",             how often rules are checked (jobs are checked every 20 seconds)
+#     "in_ui": false,                 true: `dbdoc ui` also runs the rules and jobs while it is open
+#     "timezone": "local",            for cron: local (asked from the OS), UTC, or an offset like +05:30
+#     "history_max": 2000,            alert history lines kept in ~/.dbdoc/watch/history.jsonl
+#     "notify": {"default": ["ops-hook"], "channels": {...}},          see lib/wt_notify.killer
+#     "rules": [
+#       {"name": "orders-db-cpu", "kind": "threshold", "target": "orders-db", "metric": "host.cpu_pct",
+#        "op": ">", "value": 90, "for": 3, "cooldown": "15m", "severity": "critical"},
+#       {"name": "laptop-disk", "target": "local", "metric": "host.disk_pct", "op": ">=", "value": 95},
+#       {"name": "orders-conns", "kind": "anomaly", "target": "orders-db", "metric": "connections",
+#        "sensitivity": 3, "warmup": 20, "direction": "up"},
+#       {"name": "stuck-payments", "kind": "query", "target": "orders-db",
+#        "sql": "select count(*) as n from payments where status = 'pending'", "column": "n", "op": ">", "value": 100},
+#       {"name": "orders-db-down", "kind": "down", "target": "orders-db", "after": 3, "severity": "critical"}
+#     ],
+#     "jobs": [
+#       {"name": "nightly-backup", "kind": "backup", "target": "orders-db", "cron": "30 2 * * *"},
+#       {"name": "late-orders", "kind": "query", "target": "orders-db", "every": "15m",
+#        "sql": "select id, placed_at from orders where shipped_at is null and placed_at < current_date - 2"},
+#       {"name": "schema-watch", "kind": "snapshot", "target": "orders-db", "cron": "0 * * * 1-5"}
+#     ]
+#   }
+#
+# Rules: threshold | anomaly | query | down. Metrics are the database numbers of `dbdoc ui` > Monitor
+# (db_metrics values such as connections, xact_commit; an optional "db." prefix; "response_ms"; a "/s"
+# suffix turns a counter into a per-second rate) or host numbers (host.cpu_pct, host.mem_pct,
+# host.disk_pct, ... see HM_METRIC_DOCS). Target "local" means this computer (host.* only).
+# States: ok -> pending (condition true, waiting for `for`) -> firing -> resolved -> ok. Notifications
+# go out on firing and resolved; `cooldown` is the least time between two firing notifications of a
+# rule and `repeat` re-sends while it keeps firing. An error reading a metric never changes a state.
+# Anomaly: a rolling EWMA mean and variance per target+metric (alpha, or "window": N for 2/(N+1));
+# after `warmup` samples it fires when the z-score passes `sensitivity` (default 3) in `direction`.
+# The baseline keeps learning, so a lasting change of level stops alerting after a while.
+#
+# Jobs: "every": "15m" or "cron": "m h dom mon dow" (5 fields, names, ranges, steps, @daily ...).
+# Kinds: query (read-only SQL; the result is saved under ~/.dbdoc/jobs/<job>/ and rows > 0 is worth a
+# notification), snapshot (schema snapshot; changes are worth a notification), backup, quality,
+# bench, security (the functions of those dbdoc modules, registered in WT_FNS by lib/wt_bind_*.killer).
+# "notify_when": attention (default: worth a look or failed) | always | error | never.
+#
+# Files under ~/.dbdoc/watch: state.json (rule states, anomaly baselines), history.jsonl (bounded),
+# jobs.jsonl (job runs, bounded), jobs/<job>.json (last run per job), lock.json (the active runner).
+
+import "platform.killer"
+import "hostmetrics.killer"
+import "schema.killer"
+import "wt_sched.killer"
+import "wt_notify.killer"
+
+# Job kinds served by other dbdoc modules: kind -> fn(cfg, target_name, opts). Filled by the
+# lib/wt_bind_*.killer files (Killer has no lookup of functions by name), and by tests with stubs.
+WT_FNS = {}
+WT_FN_NAMES = {"backup": "bk_backup (lib/backup.killer)", "quality": "dq_run (lib/quality.killer)", "bench": "bench_run (lib/bench.killer)", "security": "sec_scan (the security module)"}
+
+WT_KINDS = ["threshold", "anomaly", "query", "down"]
+WT_JOB_KINDS = ["query", "snapshot", "backup", "quality", "bench", "security"]
+WT_OPS = [">", ">=", "<", "<=", "==", "!="]
+WT_SEVERITIES = ["info", "warning", "critical"]
+WT_NOTIFY_WHEN = ["attention", "always", "error", "never"]
+WT_LOCAL_TARGET = {"type": "local", "host_metrics": "local"}
+WT_SECTION_KEYS = ["interval", "in_ui", "timezone", "history_max", "notify", "rules", "jobs"]
+WT_JOB_TICK_S = 20
+WT_RUNS_MAX = 1000
+
+# This process: runner id, and the stop flag of a runner inside `dbdoc ui`.
+WT_RUN = {"id": replace(uuid(), "-", ""), "stop": null, "ui": false}
+
+# ---- files -----------------------------------------------------------------------------------------
+
+fn wt_dir() {
+  d = pathJoin(dbdoc_dir(), "watch")
+  mkdir(d)
+  return d
+}
+
+fn wt_safe(name) {
+  s = str(name)
+  out = ""
+  i = 0
+  while i < len(s) {
+    ch = slice(s, i, i + 1)
+    if index_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.", ch) >= 0 { out = out + ch } else { out = out + "_" }
+    i = i + 1
+  }
+  if out == "" || out == "." || out == ".." { out = "_" }
+  return out
+}
+
+fn wt_read_json(path, dflt) {
+  if !fileExists(path) { return dflt }
+  try {
+    v = json_parse(readFile(path))
+    if v != null { return v }
+  } catch e { }
+  return dflt
+}
+
+fn wt_write_json(path, v) {
+  pf_write_atomic(path, json_stringify(v))
+}
+
+fn wt_state_path() { return pathJoin(wt_dir(), "state.json") }
+fn wt_history_path() { return pathJoin(wt_dir(), "history.jsonl") }
+fn wt_runs_path() { return pathJoin(wt_dir(), "jobs.jsonl") }
+fn wt_lock_path() { return pathJoin(wt_dir(), "lock.json") }
+
+fn wt_job_state_path(name) {
+  d = pathJoin(wt_dir(), "jobs")
+  mkdir(d)
+  return pathJoin(d, wt_safe(name) + ".json")
+}
+
+fn wt_job_out_dir(name) {
+  return pathJoin(pathJoin(dbdoc_dir(), "jobs"), wt_safe(name))
+}
+
+fn wt_state_load() {
+  s = wt_read_json(wt_state_path(), {})
+  if type(s) != "dict" { s = {} }
+  for k in ["rules", "baselines", "prev"] { if type(s[k]) != "dict" { s[k] = {} } }
+  return s
+}
+
+fn wt_state_save(s) {
+  wt_write_json(wt_state_path(), s)
+}
+
+# JSON lines, newest last. Bad lines are skipped.
+fn wt_read_lines(path) {
+  out = []
+  if !fileExists(path) { return out }
+  for line in split(readFile(path), "\n") {
+    if trim(line) != "" {
+      try { push(out, json_parse(line)) } catch e { }
+    }
+  }
+  return out
+}
+
+fn wt_append_line(path, v) {
+  file_append(path, json_stringify(v) + "\n")
+}
+
+# Keeps the newest `max` lines once the file has grown a quarter past it.
+fn wt_trim_lines(path, max) {
+  if !fileExists(path) { return 0 }
+  lines = []
+  for l in split(readFile(path), "\n") { if trim(l) != "" { push(lines, l) } }
+  if len(lines) <= max + wt_idiv(max, 4) { return 0 }
+  keep = slice(lines, len(lines) - max, len(lines))
+  pf_write_atomic(path, join(keep, "\n") + "\n")
+  return len(lines) - max
+}
+
+# ---- config ----------------------------------------------------------------------------------------
+
+fn wt_raw(cfg) {
+  w = cfg == null ? null : cfg["watch"]
+  if type(w) != "dict" { return {} }
+  return w
+}
+
+fn wt_num(v) {
+  if type(v) == "number" { return v }
+  if type(v) == "string" {
+    try { return float(trim(v)) } catch e { return null }
+  }
+  return null
+}
+
+fn wt_dur_or(v, dflt) {
+  if v == null || v == "" { return dflt }
+  try { return wt_duration_s(v) } catch e { return dflt }
+}
+
+# A rule with defaults filled in (the original stays in the config).
+fn wt_rule_norm(r, idx) {
+  if type(r) != "dict" { r = {} }
+  n = {}
+  for k in keys(r) { n[k] = r[k] }
+  if blank(n["name"]) { n["name"] = "rule-" + str(idx + 1) }
+  n["name"] = str(n["name"])
+  if blank(n["kind"]) {
+    if !blank(n["sql"]) { n["kind"] = "query" } else { n["kind"] = "threshold" }
+  }
+  n["enabled"] = r["enabled"] != false
+  if blank(n["severity"]) { n["severity"] = n["kind"] == "down" ? "critical" : "warning" }
+  if n["target"] == null && starts_with(str(n["metric"]), "host.") { n["target"] = "local" }
+  if n["kind"] == "query" {
+    if blank(n["op"]) { n["op"] = ">" }
+    if n["value"] == null { n["value"] = 0 }
+  }
+  if blank(n["op"]) { n["op"] = ">" }
+  n["for_cycles"] = 1
+  n["for_s"] = null
+  f = r["for"]
+  if n["kind"] == "down" { f = r["after"] ?? r["for"] ?? 3 }
+  if type(f) == "number" { n["for_cycles"] = max(1, int(f)) } else if !blank(f) { n["for_s"] = wt_dur_or(f, null) }
+  n["cooldown_s"] = wt_dur_or(r["cooldown"], 600)
+  n["repeat_s"] = wt_dur_or(r["repeat"], null)
+  if n["kind"] == "anomaly" {
+    n["sensitivity"] = wt_num(r["sensitivity"]) ?? 3
+    n["warmup"] = int(wt_num(r["warmup"]) ?? 10)
+    a = wt_num(r["alpha"])
+    wn = wt_num(r["window"])
+    if a == null && wn != null && wn >= 1 { a = 2 / (wn + 1) }
+    n["alpha"] = a ?? 0.1
+    n["direction"] = blank(r["direction"]) ? "both" : r["direction"]
+    n["min_std"] = wt_num(r["min_std"]) ?? 0
+  }
+  return n
+}
+
+fn wt_job_norm(j, idx) {
+  if type(j) != "dict" { j = {} }
+  n = {}
+  for k in keys(j) { n[k] = j[k] }
+  if blank(n["name"]) { n["name"] = "job-" + str(idx + 1) }
+  n["name"] = str(n["name"])
+  n["enabled"] = j["enabled"] != false
+  if blank(n["kind"]) { n["kind"] = blank(n["sql"]) ? "snapshot" : "query" }
+  if blank(n["notify_when"]) { n["notify_when"] = "attention" }
+  n["every_s"] = wt_dur_or(j["every"], null)
+  n["keep"] = int(wt_num(j["keep"]) ?? 30)
+  return n
+}
+
+# {interval_s, in_ui, timezone, history_max, notify, rules, jobs} with defaults.
+fn wt_conf(cfg) {
+  w = wt_raw(cfg)
+  rules = []
+  i = 0
+  for r in (type(w["rules"]) == "array" ? w["rules"] : []) {
+    push(rules, wt_rule_norm(r, i))
+    i = i + 1
+  }
+  jobs = []
+  i = 0
+  for j in (type(w["jobs"]) == "array" ? w["jobs"] : []) {
+    push(jobs, wt_job_norm(j, i))
+    i = i + 1
+  }
+  hm = int(wt_num(w["history_max"]) ?? 2000)
+  if hm < 50 { hm = 50 }
+  return {"interval_s": max(5, wt_dur_or(w["interval"], 60)), "in_ui": w["in_ui"] == true, "timezone": w["timezone"] ?? "local",
+    "history_max": hm, "notify": type(w["notify"]) == "dict" ? w["notify"] : {}, "rules": rules, "jobs": jobs}
+}
+
+fn wt_find(list, name) {
+  for x in list { if x["name"] == name { return x } }
+  return null
+}
+
+fn wt_names(list) {
+  out = []
+  for x in list { push(out, x["name"]) }
+  return out
+}
+
+fn wt_check_dur(out, what, v) {
+  if v == null || v == "" { return null }
+  try { wt_duration_s(v) } catch e { push(out, what + ": " + str(e)) }
+}
+
+fn wt_check_notify(out, what, names, chans) {
+  if names == null { return null }
+  if type(names) == "string" { names = [names] }
+  if type(names) != "array" {
+    push(out, what + ": notify must be a list of channel names")
+    return null
+  }
+  for n in names { if chans[n] == null { push(out, what + f": unknown notify channel '{n}'") } }
+}
+
+fn wt_target_known(cfg, t) {
+  return type(cfg["targets"]) == "dict" && cfg["targets"][t] != null
+}
+
+fn wt_rule_problems(cfg, r, chans) {
+  out = []
+  what = "rule " + r["name"]
+  k = r["kind"]
+  if !(k in WT_KINDS) {
+    push(out, what + ": kind must be one of " + join(WT_KINDS, ", "))
+    return out
+  }
+  if !(r["severity"] in WT_SEVERITIES) { push(out, what + ": severity must be info, warning or critical") }
+  t = r["target"]
+  if blank(t) {
+    push(out, what + ": needs a target (a configured target, or \"local\" for this computer's host.* metrics)")
+  } else if t == "local" {
+    if k != "threshold" && k != "anomaly" { push(out, what + ": target local only has host.* metrics") }
+    if (k == "threshold" || k == "anomaly") && !starts_with(str(r["metric"]), "host.") { push(out, what + ": target local only has host.* metrics") }
+  } else if !wt_target_known(cfg, t) {
+    push(out, what + f": unknown target '{t}'")
+  }
+  if k == "threshold" || k == "anomaly" {
+    if blank(r["metric"]) { push(out, what + ": needs a metric (e.g. host.cpu_pct, connections, response_ms)") }
+  }
+  if k == "threshold" || k == "query" {
+    if !(r["op"] in WT_OPS) { push(out, what + ": op must be one of " + join(WT_OPS, " ")) }
+    if wt_num(r["value"]) == null { push(out, what + ": value must be a number") }
+  }
+  if k == "query" && blank(r["sql"]) { push(out, what + ": needs sql (a read-only query)") }
+  if k == "query" && !blank(r["sql"]) {
+    p = read_only_problem(r["sql"])
+    if p != null { push(out, what + ": " + p) }
+  }
+  if k == "anomaly" {
+    if r["sensitivity"] == null || r["sensitivity"] <= 0 { push(out, what + ": sensitivity must be a positive number (standard deviations)") }
+    if r["alpha"] <= 0 || r["alpha"] >= 1 { push(out, what + ": alpha must be between 0 and 1") }
+    if !(r["direction"] in ["up", "down", "both"]) { push(out, what + ": direction must be up, down or both") }
+  }
+  f = r["for"]
+  if k == "down" { f = r["after"] ?? r["for"] }
+  if f != null && type(f) != "number" { wt_check_dur(out, what + " for", f) }
+  if type(f) == "number" && f < 1 { push(out, what + ": for must be at least 1 (checks)") }
+  wt_check_dur(out, what + " cooldown", r["cooldown"])
+  wt_check_dur(out, what + " repeat", r["repeat"])
+  wt_check_notify(out, what, r["notify"], chans)
+  return out
+}
+
+fn wt_job_problems(cfg, j, chans) {
+  out = []
+  what = "job " + j["name"]
+  k = j["kind"]
+  if !(k in WT_JOB_KINDS) {
+    push(out, what + ": kind must be one of " + join(WT_JOB_KINDS, ", "))
+    return out
+  }
+  has_every = !blank(j["every"])
+  has_cron = !blank(j["cron"])
+  if has_every == has_cron { push(out, what + ": give either every (\"15m\") or cron (\"30 2 * * *\")") }
+  if has_every {
+    wt_check_dur(out, what + " every", j["every"])
+    if j["every_s"] != null && j["every_s"] < 60 { push(out, what + ": every must be at least 1m") }
+  }
+  if has_cron {
+    try { wt_cron_parse(j["cron"]) } catch e { push(out, what + ": " + str(e)) }
+  }
+  if blank(j["target"]) { push(out, what + ": needs a target") } else if !wt_target_known(cfg, j["target"]) { push(out, what + f": unknown target '{j['target']}'") }
+  if k == "query" {
+    if blank(j["sql"]) { push(out, what + ": needs sql") } else {
+      p = read_only_problem(j["sql"])
+      if p != null { push(out, what + ": " + p) }
+    }
+  }
+  if !(j["notify_when"] in WT_NOTIFY_WHEN) { push(out, what + ": notify_when must be one of " + join(WT_NOTIFY_WHEN, ", ")) }
+  if j["options"] != null && type(j["options"]) != "dict" { push(out, what + ": options must be an object") }
+  wt_check_notify(out, what, j["notify"], chans)
+  return out
+}
+
+# Everything wrong with a config's watch section, as readable lines (empty when fine).
+fn wt_problems(cfg) {
+  out = []
+  raw = wt_raw(cfg)
+  if cfg != null && cfg["watch"] != null && type(cfg["watch"]) != "dict" { return ["watch must be an object"] }
+  for k in ["interval"] { wt_check_dur(out, "watch." + k, raw[k]) }
+  if raw["timezone"] != null {
+    try { if lower(str(raw["timezone"])) != "local" { wt_tz_offset(raw["timezone"]) } } catch e { push(out, str(e)) }
+  }
+  for k in ["rules", "jobs"] { if raw[k] != null && type(raw[k]) != "array" { push(out, f"watch.{k} must be a list") } }
+  w = wt_conf(cfg)
+  chans = wt_channels(w)
+  for n in keys(chans) { for p in wt_channel_problems(n, chans[n]) { push(out, p) } }
+  if w["notify"]["default"] != null { wt_check_notify(out, "notify.default", w["notify"]["default"], chans) }
+  seen = {}
+  for r in w["rules"] {
+    if seen["r:" + r["name"]] != null { push(out, "two rules are named " + r["name"]) }
+    seen["r:" + r["name"]] = true
+    for p in wt_rule_problems(cfg, r, chans) { push(out, p) }
+  }
+  for j in w["jobs"] {
+    if seen["j:" + j["name"]] != null { push(out, "two jobs are named " + j["name"]) }
+    seen["j:" + j["name"]] = true
+    for p in wt_job_problems(cfg, j, chans) { push(out, p) }
+  }
+  return out
+}
+
+# ---- reading metrics -------------------------------------------------------------------------------
+
+fn wt_ctx(cfg, state, now, dry) {
+  return {"cfg": cfg, "state": state, "now": now, "dry": dry, "db": {}, "host": {}}
+}
+
+fn wt_target(cfg, name) {
+  if name == "local" { return WT_LOCAL_TARGET }
+  return get_target(cfg, name)
+}
+
+fn wt_db_sample(ctx, name) {
+  c = ctx["db"][name]
+  if c == null {
+    try { c = {"ok": true, "res": db_metrics(ctx["cfg"], name, wt_target(ctx["cfg"], name))} } catch e { c = {"ok": false, "error": first_line(str(e))} }
+    ctx["db"][name] = c
+  }
+  if !c["ok"] { throw c["error"] }
+  return c["res"]
+}
+
+fn wt_host_sample(ctx, name, need_db) {
+  key = name + (need_db ? "|db" : "")
+  c = ctx["host"][key]
+  if c == null {
+    try {
+      s = hm_sample(ctx["cfg"], name, wt_target(ctx["cfg"], name), {"db": need_db})
+      c = {"ok": true, "res": s}
+    } catch e { c = {"ok": false, "error": first_line(str(e))} }
+    ctx["host"][key] = c
+  }
+  if !c["ok"] { throw c["error"] }
+  return c["res"]
+}
+
+# {value} for a rule's metric; {value: null, note} when there is nothing to compare yet (a rate's
+# first sample). Throws when the metric cannot be read.
+fn wt_metric(ctx, rule) {
+  m = str(rule["metric"])
+  name = rule["target"]
+  if starts_with(m, "host.") {
+    s = wt_host_sample(ctx, name, starts_with(m, "host.db_"))
+    v = s["metrics"][m]
+    if v == null {
+      why = s["error"] ?? (len(s["notes"] ?? []) > 0 ? s["notes"][0] : "not reported by " + str(s["source_label"] ?? s["source"]))
+      throw f"{m} is not available: {why}"
+    }
+    return {"value": v}
+  }
+  base = m
+  rate = ends_with(base, "/s")
+  if rate { base = slice(base, 0, len(base) - 2) }
+  if starts_with(base, "db.") { base = slice(base, 3, len(base)) }
+  res = wt_db_sample(ctx, name)
+  v = null
+  if base == "response_ms" { v = res["ms"] } else if base == "up" { v = 1 } else { v = to_num(res["values"][base]) }
+  if v == null {
+    have = sorted(keys(res["values"] ?? {}))
+    throw f"metric {base} is not reported for {res['type']} targets (available: " + (len(have) == 0 ? "response_ms" : join(have, ", ") + ", response_ms") + ")"
+  }
+  if !rate { return {"value": v} }
+  pk = name + "|" + base
+  p = ctx["state"]["prev"][pk]
+  ctx["state"]["prev"][pk] = {"v": v, "ts": ctx["now"]}
+  if p == null || ctx["now"] <= p["ts"] || v < p["v"] { return {"value": null, "note": "first sample of a rate; the next check has a value"} }
+  return {"value": (v - p["v"]) / ((ctx["now"] - p["ts"]) / 1000)}
+}
+
+fn wt_compare(v, op, x) {
+  if v == null || x == null { return false }
+  if op == ">" { return v > x }
+  if op == ">=" { return v >= x }
+  if op == "<" { return v < x }
+  if op == "<=" { return v <= x }
+  if op == "==" { return v == x }
+  if op == "!=" { return v != x }
+  return false
+}
+
+# ---- anomaly baseline (EWMA) -------------------------------------------------------------------------
+
+# Compares x with the baseline first, then learns it. b: {n, mean, var}. Returns {z, ready, std}.
+fn wt_ewma_step(b, x, alpha, warmup, min_std) {
+  out = {"z": null, "ready": false, "std": null, "mean": b["mean"]}
+  n = b["n"] ?? 0
+  if n > 0 {
+    std = sqrt(max(0, b["var"] ?? 0))
+    floor_std = max(min_std ?? 0, abs(b["mean"]) * 0.01, 0.000001)
+    if std < floor_std { std = floor_std }
+    out["std"] = std
+    out["z"] = (x - b["mean"]) / std
+    out["ready"] = n >= warmup
+  }
+  if n == 0 {
+    b["mean"] = x
+    b["var"] = 0
+  } else {
+    d = x - b["mean"]
+    b["mean"] = b["mean"] + alpha * d
+    b["var"] = (1 - alpha) * ((b["var"] ?? 0) + alpha * d * d)
+  }
+  b["n"] = n + 1
+  return out
+}
+
+fn wt_anomalous(z, sens, direction) {
+  if z == null { return false }
+  if direction == "up" { return z >= sens }
+  if direction == "down" { return z <= 0 - sens }
+  return abs(z) >= sens
+}
+
+# ---- evaluating a rule ---------------------------------------------------------------------------------
+
+# {cond: true|false|null, value, text, error?}. null cond = nothing to decide this time.
+fn wt_eval(ctx, rule) {
+  k = rule["kind"]
+  cfg = ctx["cfg"]
+  if k == "down" {
+    t = get_target(cfg, rule["target"])
+    started = time_ms()
+    try {
+      msg = driver_ping(cfg, rule["target"], t)
+      return {"cond": false, "value": time_ms() - started, "text": "reachable in " + str(time_ms() - started) + " ms"}
+    } catch e {
+      return {"cond": true, "value": null, "text": "cannot connect: " + first_line(str(e))}
+    }
+  }
+  if k == "query" {
+    t = get_target(cfg, rule["target"])
+    r = run_query(cfg, rule["target"], t, rule["sql"], 1000, int(wt_num(rule["timeout"]) ?? 60))
+    v = null
+    what = "rows"
+    if !blank(rule["column"]) {
+      what = rule["column"]
+      if len(r["rows"]) > 0 {
+        v = to_num(r["rows"][0][rule["column"]])
+        if v == null && r["rows"][0][rule["column"]] == null && !contains(r["rows"][0], rule["column"]) { throw f"the query has no column {rule['column']} (it has " + join(r["columns"], ", ") + ")" }
+      }
+    } else {
+      v = r["total"] ?? len(r["rows"])
+    }
+    x = wt_num(rule["value"])
+    if v == null { return {"cond": false, "value": null, "text": "no rows"} }
+    return {"cond": wt_compare(v, rule["op"], x), "value": v, "text": f"{what} = " + wt_fmt(v) + f" ({rule['op']} " + wt_fmt(x) + ")"}
+  }
+  got = wt_metric(ctx, rule)
+  v = got["value"]
+  if v == null { return {"cond": null, "value": null, "text": got["note"]} }
+  if k == "threshold" {
+    x = wt_num(rule["value"])
+    return {"cond": wt_compare(v, rule["op"], x), "value": v, "text": str(rule["metric"]) + " = " + wt_fmt(v) + f" ({rule['op']} " + wt_fmt(x) + ")"}
+  }
+  # anomaly
+  bk = rule["target"] + "|" + rule["metric"]
+  b = ctx["state"]["baselines"][bk]
+  if type(b) != "dict" { b = {"n": 0, "mean": null, "var": 0} }
+  r = wt_ewma_step(b, v, rule["alpha"], rule["warmup"], rule["min_std"])
+  ctx["state"]["baselines"][bk] = b
+  if !r["ready"] {
+    return {"cond": false, "value": v, "z": r["z"], "text": str(rule["metric"]) + " = " + wt_fmt(v) + f" (learning the baseline: {b['n']}/{rule['warmup'] + 1} samples)"}
+  }
+  cond = wt_anomalous(r["z"], rule["sensitivity"], rule["direction"])
+  return {"cond": cond, "value": v, "z": r["z"], "mean": r["mean"], "std": r["std"],
+    "text": str(rule["metric"]) + " = " + wt_fmt(v) + " vs usual " + wt_fmt(r["mean"]) + " +/- " + wt_fmt(r["std"]) + " (z " + wt_fmt(r["z"]) + ", alerts at " + wt_fmt(rule["sensitivity"]) + ")"}
+}
+
+# ---- the state machine -----------------------------------------------------------------------------
+
+fn wt_rule_state(st) {
+  if type(st) != "dict" { st = {} }
+  if blank(st["state"]) { st["state"] = "ok" }
+  if st["count"] == null { st["count"] = 0 }
+  if type(st["sent"]) != "array" { st["sent"] = [] }
+  return st
+}
+
+# One observation (cond true/false) -> the transitions it causes: pending, firing, cleared, resolved.
+fn wt_step(st, cond, rule, now) {
+  evs = []
+  s = st["state"]
+  if cond {
+    st["count"] = st["count"] + 1
+    if s == "ok" || s == "resolved" {
+      st["state"] = "pending"
+      st["since"] = now
+      push(evs, "pending")
+    }
+    if st["state"] == "pending" {
+      held = false
+      if rule["for_s"] != null { held = now - st["since"] >= rule["for_s"] * 1000 } else { held = st["count"] >= rule["for_cycles"] }
+      if held {
+        st["state"] = "firing"
+        st["fired_at"] = now
+        st["episode"] = rule["name"] + "@" + str(now)
+        push(evs, "firing")
+      }
+    }
+  } else {
+    st["count"] = 0
+    if s == "pending" {
+      st["state"] = "ok"
+      st["since"] = now
+      push(evs, "cleared")
+    } else if s == "firing" {
+      st["state"] = "resolved"
+      st["since"] = now
+      st["resolved_at"] = now
+      push(evs, "resolved")
+    } else if s == "resolved" {
+      st["state"] = "ok"
+    }
+  }
+  return evs
+}
+
+# Should this transition be sent? Applies the cooldown, resolved-only-if-fired and dedupe.
+# Returns {send, why}; records what it decided in st.
+fn wt_should_send(st, ev, rule, now) {
+  key = ev + "|" + str(st["episode"])
+  if ev == "firing" {
+    last = st["last_fire_sent"]
+    if key in st["sent"] { return {"send": false, "why": "already sent"} }
+    if last != null && now - last < rule["cooldown_s"] * 1000 {
+      st["fire_sent"] = false
+      return {"send": false, "why": "cooldown (" + wt_duration_text(rule["cooldown_s"]) + ")"}
+    }
+    st["fire_sent"] = true
+    st["last_fire_sent"] = now
+    wt_remember(st, key)
+    return {"send": true}
+  }
+  if ev == "repeat" {
+    if st["fire_sent"] != true || rule["repeat_s"] == null || st["last_fire_sent"] == null { return {"send": false} }
+    if now - st["last_fire_sent"] < rule["repeat_s"] * 1000 { return {"send": false} }
+    st["last_fire_sent"] = now
+    return {"send": true}
+  }
+  if ev == "resolved" {
+    if st["fire_sent"] != true { return {"send": false, "why": "its firing was not sent"} }
+    if key in st["sent"] { return {"send": false, "why": "already sent"} }
+    st["fire_sent"] = false
+    wt_remember(st, key)
+    return {"send": true}
+  }
+  return {"send": false}
+}
+
+fn wt_remember(st, key) {
+  push(st["sent"], key)
+  while len(st["sent"]) > 10 { delete(st["sent"], 0) }
+}
+
+fn wt_event(rule, st, ev, r, now) {
+  e = {"ts": now, "event": ev, "rule": rule["name"], "kind": rule["kind"], "severity": rule["severity"], "target": rule["target"],
+    "state": st["state"], "value": r["value"], "text": r["text"], "episode": st["episode"], "since": st["since"]}
+  if rule["metric"] != null { e["metric"] = rule["metric"] }
+  if rule["kind"] == "threshold" || rule["kind"] == "query" {
+    e["op"] = rule["op"]
+    e["threshold"] = wt_num(rule["value"])
+  }
+  if r["z"] != null { e["z"] = r["z"] }
+  return e
+}
+
+# ---- one cycle of the rules ------------------------------------------------------------------------
+
+# Checks every enabled rule once, moves states, records history and sends notifications.
+# opts: {now, quiet (no notifications), out (fn(line) for progress)}. Returns the summary.
+fn wt_rules_cycle(cfg, opts) {
+  if opts == null { opts = {} }
+  now = opts["now"] ?? time_ms()
+  started = time_ms()
+  w = wt_conf(cfg)
+  state = wt_state_load()
+  ctx = wt_ctx(cfg, state, now, false)
+  out = {"ts": now, "rules": [], "events": [], "errors": 0, "firing": 0, "pending": 0}
+  seen_rules = {}
+  for rule in w["rules"] {
+    seen_rules[rule["name"]] = true
+    if !rule["enabled"] {
+      st = wt_rule_state(state["rules"][rule["name"]])
+      st["state"] = "ok"
+      st["count"] = 0
+      st["disabled"] = true
+      state["rules"][rule["name"]] = st
+      continue
+    }
+    st = wt_rule_state(state["rules"][rule["name"]])
+    st["disabled"] = false
+    r = null
+    try { r = wt_eval(ctx, rule) } catch e { r = {"cond": null, "value": null, "error": first_line(str(e))} }
+    st["checked"] = now
+    st["value"] = r["value"]
+    st["text"] = r["text"]
+    st["error"] = r["error"]
+    if r["z"] != null { st["z"] = r["z"] }
+    evs = []
+    if r["error"] == null && r["cond"] != null { evs = wt_step(st, r["cond"], rule, now) }
+    if r["error"] != null { out["errors"] = out["errors"] + 1 }
+    for ev in evs { push(out["events"], wt_transition(w, rule, st, ev, r, now, opts)) }
+    if st["state"] == "firing" && len(evs) == 0 {
+      d = wt_should_send(st, "repeat", rule, now)
+      if d["send"] && opts["quiet"] != true {
+        e = wt_event(rule, st, "firing", r, now)
+        e["repeat"] = true
+        e["sent"] = wt_notify(w, rule["notify"], e)
+        wt_append_line(wt_history_path(), e)
+        push(out["events"], e)
+      }
+    }
+    state["rules"][rule["name"]] = st
+    if st["state"] == "firing" { out["firing"] = out["firing"] + 1 }
+    if st["state"] == "pending" { out["pending"] = out["pending"] + 1 }
+    push(out["rules"], {"name": rule["name"], "state": st["state"], "value": r["value"], "text": r["text"], "error": r["error"]})
+  }
+  for n in keys(state["rules"]) { if seen_rules[n] == null { delete(state["rules"], n) } }
+  out["ms"] = time_ms() - started
+  state["last_cycle"] = {"ts": now, "ms": out["ms"], "rules": len(out["rules"]), "firing": out["firing"], "pending": out["pending"], "errors": out["errors"]}
+  wt_state_save(state)
+  wt_trim_lines(wt_history_path(), w["history_max"])
+  return out
+}
+
+fn wt_transition(w, rule, st, ev, r, now, opts) {
+  e = wt_event(rule, st, ev, r, now)
+  if ev == "firing" || ev == "resolved" {
+    d = wt_should_send(st, ev, rule, now)
+    if d["send"] && opts["quiet"] != true {
+      e["sent"] = wt_notify(w, rule["notify"], e)
+    } else if d["send"] {
+      e["sent"] = []
+    } else {
+      e["suppressed"] = d["why"]
+    }
+    log_event({"source": "watch", "action": "alert " + ev, "target": rule["target"] == "local" ? null : rule["target"], "ok": ev == "resolved", "text": wt_title(e) + ": " + str(r["text"] ?? "")})
+  }
+  wt_append_line(wt_history_path(), e)
+  return e
+}
+
+# Evaluates one rule without changing anything (`dbdoc alerts test`, the UI's Test button).
+fn wt_rule_test(cfg, rule) {
+  w = wt_conf(cfg)
+  if type(rule) == "string" {
+    r0 = wt_find(w["rules"], rule)
+    if r0 == null { throw f"no rule named {rule} (rules: " + join(wt_names(w["rules"]), ", ") + ")" }
+    rule = r0
+  } else {
+    rule = wt_rule_norm(rule, 0)
+    probs = wt_rule_problems(cfg, rule, wt_channels(w))
+    if len(probs) > 0 { throw join(probs, "; ") }
+  }
+  state = json_parse(json_stringify(wt_state_load()))
+  ctx = wt_ctx(cfg, state, time_ms(), true)
+  started = time_ms()
+  r = null
+  try { r = wt_eval(ctx, rule) } catch e { r = {"cond": null, "value": null, "error": first_line(str(e))} }
+  r["rule"] = rule["name"]
+  r["ms"] = time_ms() - started
+  st = state["rules"][rule["name"]]
+  r["state"] = st == null ? "ok" : st["state"]
+  if r["error"] != null { r["verdict"] = "error" } else if r["cond"] == true { r["verdict"] = "condition is true" + (rule["for_cycles"] > 1 || rule["for_s"] != null ? " (fires when it holds for " + (rule["for_s"] != null ? wt_duration_text(rule["for_s"]) : str(rule["for_cycles"]) + " checks") + ")" : " (would fire)") } else if r["cond"] == false { r["verdict"] = "ok" } else { r["verdict"] = "no value yet" }
+  return r
+}
+
+# Sends a test message to one channel (or the channels of a rule).
+fn wt_notify_test(cfg, channel, rule) {
+  w = wt_conf(cfg)
+  ev = {"ts": time_ms(), "event": "test", "rule": "test message", "severity": "info", "text": "A test from dbdoc watch. If you can read this, the channel works."}
+  if !blank(rule) {
+    r = wt_find(w["rules"], rule)
+    if r == null { throw f"no rule named {rule}" }
+    ev["rule"] = r["name"]
+    ev["severity"] = r["severity"]
+    ev["target"] = r["target"]
+    ev["metric"] = r["metric"]
+    return wt_notify(w, r["notify"], ev)
+  }
+  chans = wt_channels(w)
+  if type(channel) == "dict" {
+    name = channel["name"] ?? "unsaved"
+    old = chans[name]
+    ch = wt_channel_restore(channel, old)
+    probs = wt_channel_problems(name, ch)
+    if len(probs) > 0 { throw join(probs, "; ") }
+    return [wt_channel_send(name, ch, ev)]
+  }
+  if blank(channel) {
+    if len(keys(chans)) == 0 { throw "no notify channels are configured (watch.notify.channels)" }
+    return wt_notify(w, keys(chans), ev)
+  }
+  if chans[channel] == null { throw f"no notify channel named {channel} (channels: " + join(keys(chans), ", ") + ")" }
+  return [wt_channel_send(channel, chans[channel], ev)]
+}
+
+# ---- jobs ------------------------------------------------------------------------------------------
+
+fn wt_job_state(name) {
+  s = wt_read_json(wt_job_state_path(name), {})
+  if type(s) != "dict" { s = {} }
+  return s
+}
+
+# When a job runs next (epoch ms). A job that runs `every` and never ran is due now; a cron job that
+# never ran waits for its first time after dbdoc first saw it. A runner that was down catches up once.
+fn wt_job_next(job, js, now, off) {
+  if !blank(job["cron"]) {
+    base = js["last_start"] ?? js["seen"] ?? now
+    return wt_cron_next(wt_cron_parse(job["cron"]), base, off)
+  }
+  if job["every_s"] == null { return null }
+  if js["last_start"] == null { return now }
+  return js["last_start"] + int(job["every_s"] * 1000)
+}
+
+fn wt_job_keep(dir, keep) {
+  if !fileExists(dir) { return 0 }
+  files = []
+  for f in listDir(dir) { if ends_with(f, ".kore") { push(files, f) } }
+  files = sorted(files)
+  gone = 0
+  while len(files) > keep {
+    try { deleteFile(pathJoin(dir, files[0])) } catch e { }
+    delete(files, 0)
+    gone = gone + 1
+  }
+  return gone
+}
+
+fn wt_agent_fn(kind) {
+  f = WT_FNS[kind]
+  if f == null { throw f"job kind {kind} needs {WT_FN_NAMES[kind]}, which this dbdoc build does not include" }
+  return f
+}
+
+fn wt_sev_high(s) {
+  x = lower(str(s))
+  return x == "critical" || x == "high"
+}
+
+# Runs the job's work. Returns {status: ok|attention|error, note, rows?, path?, error?, result?}.
+fn wt_job_work(cfg, job) {
+  k = job["kind"]
+  name = job["target"]
+  t = get_target(cfg, name)
+  opts = type(job["options"]) == "dict" ? job["options"] : {}
+  if k == "query" {
+    r = run_query(cfg, name, t, job["sql"], int(wt_num(job["max_rows"]) ?? 10000), int(wt_num(job["timeout"]) ?? 300))
+    n = len(r["rows"])
+    if n == 0 { return {"status": "ok", "rows": 0, "note": "no rows"} }
+    dir = wt_job_out_dir(job["name"])
+    mkdir(pathJoin(dbdoc_dir(), "jobs"))
+    mkdir(dir)
+    path = pathJoin(dir, wt_stamp(time_ms()) + ".kore")
+    write_result_table(path, r["columns"], r["rows"], wt_safe(job["name"]))
+    wt_job_keep(dir, max(1, job["keep"]))
+    more = (r["total"] ?? n) > n ? f" (first {n} of {r['total']})" : ""
+    return {"status": job["alert_when"] == "never" ? "ok" : "attention", "rows": n, "path": path, "note": str(n) + (n == 1 ? " row" : " rows") + more}
+  }
+  if k == "snapshot" {
+    prev = schema_latest(name)
+    snap = schema_snapshot(cfg, name, t)
+    path = schema_save(snap)
+    n = len(keys(snap["tables"]))
+    if prev == null || prev == path { return {"status": "ok", "rows": n, "path": path, "note": f"first snapshot: {n} tables"} }
+    changes = schema_diff(schema_load(prev), snap)
+    if len(changes) == 0 { return {"status": "ok", "rows": n, "path": path, "note": f"{n} tables, no schema changes"} }
+    parts = []
+    for c in slice(changes, 0, min(5, len(changes))) { push(parts, c["change"] + " " + c["object"] + " " + c["table"] + (blank(c["name"]) ? "" : "." + c["name"])) }
+    return {"status": "attention", "rows": n, "path": path, "changes": len(changes), "note": str(len(changes)) + " schema change(s): " + join(parts, ", ") + (len(changes) > 5 ? ", ..." : "")}
+  }
+  agent = wt_agent_fn(k)
+  res = agent(cfg, name, opts)
+  if type(res) != "dict" { res = {} }
+  if k == "backup" {
+    if res["ok"] != true { throw res["error"] ?? "the backup failed" }
+    return {"status": "ok", "path": res["path"], "note": "backup " + wt_bytes(res["bytes"]) + (blank(res["path"]) ? "" : " in " + res["path"]), "result": res}
+  }
+  if k == "quality" {
+    failed = int(wt_num(res["failed"]) ?? 0)
+    note = str(res["passed"] ?? 0) + " passed, " + str(failed) + " failed, " + str(res["warned"] ?? 0) + " warned"
+    if res["ok"] == false && failed == 0 { throw res["error"] ?? "the quality checks could not run" }
+    return {"status": failed > 0 ? "attention" : "ok", "rows": failed, "note": note, "result": res}
+  }
+  if k == "bench" {
+    if res["ok"] == false { throw res["error"] ?? "the benchmark failed" }
+    return {"status": "ok", "note": "p50 " + wt_fmt(res["p50"]) + " ms, p95 " + wt_fmt(res["p95"]) + " ms, " + wt_fmt(res["qps"]) + " q/s, " + str(res["errors"] ?? 0) + " errors", "result": res}
+  }
+  # security
+  if res["ok"] == false { throw res["error"] ?? "the security scan failed" }
+  high = 0
+  for f in (res["findings"] ?? []) { if wt_sev_high(f["severity"]) { high = high + 1 } }
+  note = "score " + wt_fmt(res["score"]) + ", " + str(len(res["findings"] ?? [])) + " findings (" + str(high) + " high or critical)"
+  return {"status": high > 0 ? "attention" : "ok", "rows": high, "note": note, "result": res}
+}
+
+fn wt_bytes(b) {
+  if b == null { return "" }
+  if b < 1024 { return str(int(b)) + " B" }
+  if b < 1048576 { return wt_fmt(b / 1024) + " KB" }
+  if b < 1073741824 { return wt_fmt(b / 1048576) + " MB" }
+  return wt_fmt(b / 1073741824) + " GB"
+}
+
+fn wt_job_should_notify(job, status) {
+  w = job["notify_when"]
+  if w == "never" { return false }
+  if w == "always" { return true }
+  if w == "error" { return status == "error" }
+  return status == "error" || status == "attention"
+}
+
+# Runs one job now and records it. Never throws for the job's own failure (status error).
+fn wt_job_run(cfg, job, opts) {
+  if opts == null { opts = {} }
+  w = wt_conf(cfg)
+  if type(job) == "string" {
+    j = wt_find(w["jobs"], job)
+    if j == null { throw f"no job named {job} (jobs: " + join(wt_names(w["jobs"]), ", ") + ")" }
+    job = j
+  }
+  started = time_ms()
+  js = wt_job_state(job["name"])
+  js["running_since"] = started
+  wt_write_json(wt_job_state_path(job["name"]), js)
+  res = null
+  try { res = wt_job_work(cfg, job) } catch e { res = {"status": "error", "error": first_line(str(e))} }
+  ms = time_ms() - started
+  rec = {"ts": started, "job": job["name"], "kind": job["kind"], "target": job["target"], "status": res["status"], "ms": ms,
+    "rows": res["rows"], "path": res["path"], "note": res["note"], "error": res["error"], "manual": opts["manual"] == true}
+  js = wt_job_state(job["name"])
+  js["running_since"] = null
+  js["last_start"] = started
+  js["last_end"] = time_ms()
+  js["last_status"] = res["status"]
+  js["last_ms"] = ms
+  js["last_note"] = res["note"]
+  js["last_error"] = res["error"]
+  js["last_path"] = res["path"]
+  js["runs"] = (js["runs"] ?? 0) + 1
+  if res["status"] == "error" { js["failures"] = (js["failures"] ?? 0) + 1 }
+  wt_write_json(wt_job_state_path(job["name"]), js)
+  if wt_job_should_notify(job, res["status"]) && opts["quiet"] != true {
+    ev = {"ts": started, "event": res["status"] == "error" ? "job_failed" : "job", "rule": job["name"], "job": job["name"], "kind": job["kind"],
+      "target": job["target"], "severity": res["status"] == "error" ? "critical" : (job["severity"] ?? "warning"),
+      "text": res["status"] == "error" ? str(res["error"]) : str(res["note"] ?? "done"), "rows": res["rows"], "path": res["path"]}
+    rec["sent"] = wt_notify(w, job["notify"], ev)
+  }
+  wt_append_line(wt_runs_path(), rec)
+  wt_trim_lines(wt_runs_path(), WT_RUNS_MAX)
+  log_event({"source": "watch", "action": "job " + job["kind"], "target": job["target"], "ok": res["status"] != "error", "ms": ms, "rows": res["rows"],
+    "error": res["error"], "text": job["name"] + ": " + str(res["note"] ?? res["error"] ?? "")})
+  return rec
+}
+
+# Runs the jobs that are due. Returns the run records.
+fn wt_jobs_tick(cfg, opts) {
+  if opts == null { opts = {} }
+  now = opts["now"] ?? time_ms()
+  w = wt_conf(cfg)
+  off = 0
+  try { off = wt_tz_offset(w["timezone"]) } catch e { off = 0 }
+  out = []
+  for job in w["jobs"] {
+    if !job["enabled"] { continue }
+    if len(wt_job_problems(cfg, job, wt_channels(w))) > 0 { continue }
+    js = wt_job_state(job["name"])
+    if js["seen"] == null {
+      js["seen"] = now
+      wt_write_json(wt_job_state_path(job["name"]), js)
+    }
+    # A run that is still going (or died less than 6 hours ago) blocks the next one.
+    if js["running_since"] != null && now - js["running_since"] < 21600000 { continue }
+    nxt = wt_job_next(job, js, now, off)
+    if nxt != null && nxt <= now { push(out, wt_job_run(cfg, job, opts)) }
+  }
+  return out
+}
+
+fn wt_jobs_list(cfg) {
+  w = wt_conf(cfg)
+  now = time_ms()
+  off = 0
+  try { off = wt_tz_offset(w["timezone"]) } catch e { off = 0 }
+  out = []
+  chans = wt_channels(w)
+  for job in w["jobs"] {
+    js = wt_job_state(job["name"])
+    probs = wt_job_problems(cfg, job, chans)
+    nxt = null
+    if len(probs) == 0 && job["enabled"] {
+      try {
+        if js["seen"] == null && blank(job["cron"]) == false { nxt = wt_cron_next(wt_cron_parse(job["cron"]), now, off) } else { nxt = wt_job_next(job, js, now, off) }
+      } catch e { nxt = null }
+    }
+    push(out, {"name": job["name"], "kind": job["kind"], "target": job["target"], "enabled": job["enabled"], "schedule": blank(job["cron"]) ? "every " + str(job["every"]) : "cron " + job["cron"],
+      "every": job["every"], "cron": job["cron"], "sql": job["sql"], "notify_when": job["notify_when"], "notify": job["notify"], "options": job["options"],
+      "next": nxt, "next_text": nxt == null ? "-" : wt_time_text(nxt, off), "running": js["running_since"] != null && now - js["running_since"] < 21600000,
+      "last_start": js["last_start"], "last_text": js["last_start"] == null ? "never" : wt_time_text(js["last_start"], off), "last_status": js["last_status"],
+      "last_ms": js["last_ms"], "last_note": js["last_note"], "last_error": js["last_error"], "last_path": js["last_path"], "runs": js["runs"] ?? 0,
+      "failures": js["failures"] ?? 0, "problems": probs})
+  }
+  return out
+}
+
+fn wt_runs(limit, job) {
+  all = wt_read_lines(wt_runs_path())
+  out = []
+  i = len(all) - 1
+  while i >= 0 && len(out) < limit {
+    r = all[i]
+    if blank(job) || r["job"] == job { push(out, r) }
+    i = i - 1
+  }
+  return out
+}
+
+# ---- history and status ----------------------------------------------------------------------------
+
+fn wt_history(limit, rule) {
+  all = wt_read_lines(wt_history_path())
+  out = []
+  i = len(all) - 1
+  while i >= 0 && len(out) < limit {
+    e = all[i]
+    if blank(rule) || e["rule"] == rule { push(out, e) }
+    i = i - 1
+  }
+  return out
+}
+
+# Who runs the rules and jobs right now: {alive, mode, host, started, heartbeat, age_s} or null.
+fn wt_runner() {
+  l = wt_read_json(wt_lock_path(), null)
+  if type(l) != "dict" { return null }
+  age = time_ms() - (l["heartbeat"] ?? 0)
+  l["age_s"] = wt_idiv(age, 1000)
+  l["alive"] = age < max(90000, (l["interval_s"] ?? 60) * 3000)
+  l["mine"] = l["id"] == WT_RUN["id"]
+  return l
+}
+
+fn wt_status(cfg) {
+  w = wt_conf(cfg)
+  state = wt_state_load()
+  off = 0
+  tz_note = null
+  try {
+    off = wt_tz_offset(w["timezone"])
+    tz_note = WT_TZ_CACHE["note"]
+  } catch e { tz_note = str(e) }
+  rules = []
+  counts = {"firing": 0, "pending": 0, "ok": 0, "disabled": 0, "error": 0}
+  chans = wt_channels(w)
+  for r in w["rules"] {
+    st = state["rules"][r["name"]] ?? {}
+    s = r["enabled"] ? (st["state"] ?? "ok") : "disabled"
+    if counts[s] != null { counts[s] = counts[s] + 1 }
+    if st["error"] != null && r["enabled"] { counts["error"] = counts["error"] + 1 }
+    push(rules, {"name": r["name"], "kind": r["kind"], "severity": r["severity"], "target": r["target"], "metric": r["metric"], "enabled": r["enabled"],
+      "state": s, "value": st["value"], "text": st["text"], "error": st["error"], "since": st["since"], "fired_at": st["fired_at"], "checked": st["checked"],
+      "op": r["op"], "threshold": wt_num(r["value"]), "sensitivity": r["sensitivity"], "z": st["z"], "problems": wt_rule_problems(cfg, r, chans)})
+  }
+  return {"runner": wt_runner(), "interval_s": w["interval_s"], "in_ui": w["in_ui"], "timezone": w["timezone"], "offset": wt_off_text(off), "tz_note": tz_note,
+    "last_cycle": state["last_cycle"], "counts": counts, "rules": rules, "channels": len(keys(chans)), "jobs": len(w["jobs"]), "now": time_ms(),
+    "problems": wt_problems(cfg)}
+}
+
+# ---- the runner (CLI loop and the background task inside `dbdoc ui`) ------------------------------------
+
+fn wt_host_name() {
+  h = env_get("COMPUTERNAME")
+  if blank(h) { h = env_get("HOSTNAME") }
+  return h ?? ""
+}
+
+# Takes the runner lock; {ok, holder}. force takes it over from a live runner.
+fn wt_lock_take(mode, interval_s, force) {
+  r = wt_runner()
+  if r != null && r["alive"] && !r["mine"] && !force { return {"ok": false, "holder": r} }
+  now = time_ms()
+  wt_write_json(wt_lock_path(), {"id": WT_RUN["id"], "mode": mode, "host": wt_host_name(), "started": now, "heartbeat": now, "interval_s": interval_s})
+  return {"ok": true}
+}
+
+fn wt_lock_beat(interval_s) {
+  l = wt_read_json(wt_lock_path(), null)
+  if type(l) != "dict" || l["id"] != WT_RUN["id"] { return false }
+  l["heartbeat"] = time_ms()
+  l["interval_s"] = interval_s
+  wt_write_json(wt_lock_path(), l)
+  return true
+}
+
+fn wt_lock_release() {
+  l = wt_read_json(wt_lock_path(), null)
+  if type(l) == "dict" && l["id"] == WT_RUN["id"] {
+    try { deleteFile(wt_lock_path()) } catch e { }
+  }
+}
+
+fn wt_stopped(stop) {
+  return stop != null && mutex_get(stop) != 0
+}
+
+# The long-running loop. opts: {mode, interval (override), no_jobs, force, say: fn(line), cycles (max,
+# for tests)}. Reloads the config every cycle so edits apply without a restart.
+fn wt_loop(flag_path, opts, stop) {
+  say = opts["say"]
+  cfg = load_config(flag_path)["config"]
+  w = wt_conf(cfg)
+  iv = opts["interval"] ?? w["interval_s"]
+  lk = wt_lock_take(opts["mode"] ?? "cli", iv, opts["force"] == true)
+  if !lk["ok"] {
+    h = lk["holder"]
+    throw "another dbdoc watch is already running (" + str(h["mode"]) + " on " + str(h["host"]) + ", last seen " + str(h["age_s"]) + "s ago); use --force to take over"
+  }
+  next_rules = 0
+  next_jobs = 0
+  cycles = 0
+  try {
+    while !wt_stopped(stop) {
+      now = time_ms()
+      if now >= next_rules || now >= next_jobs {
+        try { cfg = load_config(flag_path)["config"] } catch e { if say != null { say("config: " + first_line(str(e))) } }
+        w = wt_conf(cfg)
+        iv = opts["interval"] ?? w["interval_s"]
+        if !wt_lock_beat(iv) {
+          if say != null { say("another runner took over the lock; stopping") }
+          return cycles
+        }
+      }
+      if now >= next_rules {
+        try {
+          s = wt_rules_cycle(cfg, {})
+          if say != null { wt_say_cycle(say, s) }
+        } catch e { if say != null { say("rules: " + first_line(str(e))) } }
+        next_rules = now + int(iv * 1000)
+        cycles = cycles + 1
+        if opts["cycles"] != null && cycles >= opts["cycles"] { return cycles }
+      }
+      if now >= next_jobs && opts["no_jobs"] != true {
+        try {
+          for r in wt_jobs_tick(cfg, {}) { if say != null { say(wt_run_line(r)) } }
+        } catch e { if say != null { say("jobs: " + first_line(str(e))) } }
+        next_jobs = now + WT_JOB_TICK_S * 1000
+      }
+      sleep_ms(500)
+    }
+  } finally {
+    wt_lock_release()
+  }
+  return cycles
+}
+
+fn wt_say_cycle(say, s) {
+  for e in s["events"] {
+    line = "  " + upper(e["event"]) + " " + e["rule"] + " (" + str(e["severity"]) + ") " + str(e["text"] ?? "")
+    if e["suppressed"] != null { line = line + " [not sent: " + e["suppressed"] + "]" }
+    for x in (e["sent"] ?? []) { line = line + (x["ok"] ? " [sent " + x["channel"] + "]" : " [" + x["channel"] + " failed: " + str(x["error"]) + "]") }
+    say(line)
+  }
+}
+
+fn wt_run_line(r) {
+  s = "  job " + r["job"] + ": " + r["status"] + " in " + str(r["ms"]) + " ms"
+  if r["note"] != null { s = s + " - " + r["note"] }
+  if r["error"] != null { s = s + " - " + r["error"] }
+  return s
+}
+
+# `dbdoc ui --watch` / "in_ui": true. Returns a line to print, or null when not enabled.
+WT_UI = {"stop": null, "task": null}
+
+fn wt_ui_wanted(cfg) {
+  return env_get("DBDOC_UI_WATCH") == "1" || wt_raw(cfg)["in_ui"] == true
+}
+
+fn wt_ui_start(flag_path, cfg) {
+  if !wt_ui_wanted(cfg) { return null }
+  r = wt_runner()
+  if r != null && r["alive"] && !r["mine"] {
+    return "  watch: not started here - another dbdoc watch is running (" + str(r["mode"]) + " on " + str(r["host"]) + ")"
+  }
+  m = mutex_new(0)
+  WT_UI["stop"] = m
+  WT_UI["task"] = async_spawn(wt_ui_task, flag_path, m)
+  return "  watch: alert rules and scheduled jobs run in the background while this page is served"
+}
+
+fn wt_ui_task(flag_path, stop) {
+  try { return wt_loop(flag_path, {"mode": "ui"}, stop) } catch e {
+    try { wt_write_json(pathJoin(wt_dir(), "runner-error.json"), {"ts": time_ms(), "error": str(e)}) } catch e2 { }
+    return -1
+  }
+}
+
+fn wt_ui_stop() {
+  if WT_UI["stop"] != null { mutex_set(WT_UI["stop"], 1) }
+}
+
+# `dbdoc ui --watch`: strips the flag (parse_args does not know it) and turns the runner on.
+fn wt_argv(argv) {
+  cmd = null
+  i = 0
+  while i < len(argv) && cmd == null {
+    a = argv[i]
+    if a == "--config" { i = i + 2 } else if starts_with(a, "--") { i = i + 1 } else { cmd = a }
+  }
+  if cmd != "ui" || !("--watch" in argv) { return argv }
+  env_set("DBDOC_UI_WATCH", "1")
+  out = []
+  for a in argv { if a != "--watch" { push(out, a) } }
+  return out
+}
+
+# ---- saving the watch section ----------------------------------------------------------------------
+
+# The file that holds the watch section: the local overlay when it has one, else the main config.
+fn wt_config_file(loaded) {
+  lp = loaded["local"]
+  if lp != null {
+    try {
+      d = read_json_file(lp)
+      if d["watch"] != null { return lp }
+    } catch e { }
+  }
+  return loaded["path"]
+}
+
+fn wt_restore_channels(new_notify, old_notify) {
+  if type(new_notify) != "dict" || type(new_notify["channels"]) != "dict" { return new_notify }
+  oldc = type(old_notify) == "dict" && type(old_notify["channels"]) == "dict" ? old_notify["channels"] : {}
+  out = {}
+  for k in keys(new_notify) { out[k] = new_notify[k] }
+  chans = {}
+  for n in keys(new_notify["channels"]) {
+    c = new_notify["channels"][n]
+    if type(c) == "dict" {
+      c2 = {}
+      for ck in keys(c) { if ck != "name" { c2[ck] = c[ck] } }
+      chans[n] = wt_channel_restore(c2, oldc[c["renamed_from"] ?? n])
+      if chans[n]["renamed_from"] != null { delete(chans[n], "renamed_from") }
+    } else {
+      chans[n] = c
+    }
+  }
+  out["channels"] = chans
+  return out
+}
+
+# Replaces the given keys of the watch section (rules, jobs, notify, interval, in_ui, timezone,
+# history_max), validates the result and writes the file, keeping the old one as <file>.bak.
+fn wt_save(flag_path, body) {
+  loaded = load_config(flag_path)
+  path = wt_config_file(loaded)
+  raw = read_json_file(path)
+  cur = type(raw["watch"]) == "dict" ? raw["watch"] : {}
+  merged_old = wt_raw(loaded["config"])
+  nw = {}
+  for k in keys(cur) { nw[k] = cur[k] }
+  changed = []
+  for k in WT_SECTION_KEYS {
+    if contains(body, k) {
+      v = body[k]
+      if k == "notify" { v = wt_restore_channels(v, merged_old["notify"]) }
+      if v == null { delete(nw, k) } else { nw[k] = v }
+      push(changed, k)
+    }
+  }
+  if len(changed) == 0 { throw "nothing to save (send rules, jobs, notify, interval, in_ui, timezone or history_max)" }
+  check = {}
+  for k in keys(loaded["config"]) { check[k] = loaded["config"][k] }
+  check["watch"] = deep_merge(merged_old, nw)
+  for k in ["rules", "jobs"] { if nw[k] != null { check["watch"][k] = nw[k] } }
+  probs = wt_problems(check)
+  if len(probs) > 0 { throw "not saved: " + join(probs, "; ") }
+  raw["watch"] = nw
+  had = fileExists(path)
+  if had { writeFile(path + ".bak", readFile(path)) }
+  writeFile(path, json_pretty(raw) + "\n")
+  log_event({"source": "watch", "action": "config", "ok": true, "text": "saved watch " + join(changed, ", ") + " to " + path})
+  return {"path": path, "backup": had ? path + ".bak" : null, "saved": changed}
+}
+
+# What the UI's editor needs: the raw section (secrets redacted), known metrics and targets.
+fn wt_rules_view(flag_path) {
+  loaded = load_config(flag_path)
+  cfg = loaded["config"]
+  raw = wt_raw(cfg)
+  chans = {}
+  rc = type(raw["notify"]) == "dict" && type(raw["notify"]["channels"]) == "dict" ? raw["notify"]["channels"] : {}
+  for n in keys(rc) { chans[n] = type(rc[n]) == "dict" ? wt_channel_public(n, rc[n]) : rc[n] }
+  notify = {"channels": chans, "default": type(raw["notify"]) == "dict" ? raw["notify"]["default"] : null}
+  host = []
+  for d in HM_METRIC_DOCS { push(host, {"name": d[0], "unit": d[1], "text": d[2]}) }
+  targets = []
+  for n in target_names(cfg) { push(targets, {"name": n, "type": cfg["targets"][n]["type"]}) }
+  return {"path": wt_config_file(loaded), "rules": raw["rules"] ?? [], "jobs": raw["jobs"] ?? [], "notify": notify,
+    "interval": raw["interval"] ?? "60s", "in_ui": raw["in_ui"] == true, "timezone": raw["timezone"] ?? "local", "history_max": raw["history_max"] ?? 2000,
+    "host_metrics": host, "db_metrics_hint": "database metrics are the Monitor numbers of a target (e.g. connections, xact_commit); add /s for a rate, or use response_ms",
+    "targets": targets, "kinds": WT_KINDS, "job_kinds": WT_JOB_KINDS, "job_kinds_missing": wt_missing_kinds(), "ops": WT_OPS, "severities": WT_SEVERITIES,
+    "notify_types": WT_NOTIFY_TYPES, "problems": wt_problems(cfg)}
+}
+
+fn wt_missing_kinds() {
+  out = []
+  for k in keys(WT_FN_NAMES) { if WT_FNS[k] == null { push(out, k) } }
+  return sorted(out)
+}
+
+# ---- HTTP API (called from lib/ui.killer) -------------------------------------------------------------
+
+fn wt_int(v, dflt) {
+  n = wt_num(v)
+  if n == null || n < 1 { return dflt }
+  return int(n)
+}
+
+fn wt_api(method, path, query, body, flag_path) {
+  if method == "GET" {
+    if path == "/api/watch/status" { return wt_status(load_config(flag_path)["config"]) }
+    if path == "/api/watch/rules" { return wt_rules_view(flag_path) }
+    if path == "/api/watch/history" { return {"events": wt_history(min(wt_int(query["limit"], 200), 5000), query["rule"])} }
+    if path == "/api/jobs" {
+      cfg = load_config(flag_path)["config"]
+      return {"jobs": wt_jobs_list(cfg), "runs": wt_runs(min(wt_int(query["limit"], 100), 1000), query["job"]), "missing_kinds": wt_missing_kinds(), "runner": wt_runner()}
+    }
+  }
+  if method == "POST" {
+    if path == "/api/watch/rules" { return wt_save(flag_path, body) }
+    if path == "/api/watch/test" {
+      cfg = load_config(flag_path)["config"]
+      if body["channel"] != null || body["notify"] == true {
+        res = wt_notify_test(cfg, body["channel"], body["notify"] == true ? body["rule"] : null)
+        log_event({"source": "ui", "action": "watch test", "ok": true, "text": "test notification"})
+        return {"sent": res}
+      }
+      if body["rule"] == null { throw "send {rule} or {channel}" }
+      return wt_rule_test(cfg, body["rule"])
+    }
+    if path == "/api/jobs/run" {
+      if blank(body["job"]) { throw "which job? send {job}" }
+      cfg = load_config(flag_path)["config"]
+      return wt_job_run(cfg, body["job"], {"manual": true})
+    }
+  }
+  return null
+}

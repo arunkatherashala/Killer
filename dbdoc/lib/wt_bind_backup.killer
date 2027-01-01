@@ -1,0 +1,6 @@
+# Lets `dbdoc watch` jobs of kind "backup" call bk_backup (lib/backup.killer). Killer resolves function names when
+# the program is compiled, so this file imports the module that defines bk_backup.
+
+import "backup.killer"
+
+WT_FNS["backup"] = fn(cfg, name, opts) { return bk_backup(cfg, name, opts) }

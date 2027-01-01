@@ -1,0 +1,6 @@
+# Lets `dbdoc watch` jobs of kind "quality" call dq_run (lib/quality.killer). Killer resolves function names when
+# the program is compiled, so this file imports the module that defines dq_run.
+
+import "quality.killer"
+
+WT_FNS["quality"] = fn(cfg, name, opts) { return dq_run(cfg, name, opts) }

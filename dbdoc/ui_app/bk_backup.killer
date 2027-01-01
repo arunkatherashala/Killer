@@ -1,0 +1,300 @@
+# "Backup & restore" drawer: run a backup (with progress), list backups, verify, restore, delete,
+# retention.
+
+bk_b = {"job": null, "poll": null, "running": false, "all": false}
+
+BK_BACKUP_TYPES = ["sqlite", "duckdb", "postgres", "mysql", "mongodb"]
+
+fn bk_open_backup() {
+    b = app_drawer("Backup & restore", {"wide": true})
+    sel = bk_target_select("bkTarget", fn(t) { return t["type"] in BK_BACKUP_TYPES }, null)
+    method = el("select", {"id": "bkMethod"}, [
+        el("option", {"value": "", "text": "best for the engine"}),
+        el("option", {"value": "logical", "text": "SQL dump (logical)"}),
+        el("option", {"value": "copy", "text": "file copy (DuckDB)"})
+    ])
+    run = el("button", {"class": "primary", "id": "bkRun", "text": "Back up now", "onclick": fn(e) { bk_run_backup() }})
+    append(b, [
+        el("div", {"class": "muted", "text": "Backups never write to the source. They are stored under ~/.dbdoc/backups/<target>/<time>/ with a manifest (tables, row counts, SHA256)."}),
+        el("div", {"class": "bk-form"}, [
+            bk_field("Target", sel),
+            bk_field("Only tables (comma, * ok)", bk_input("bkTables", "all tables", null)),
+            bk_field("Skip tables", bk_input("bkExclude", "none", null)),
+            bk_field("Method", method),
+            bk_field("Keep newest", bk_input("bkKeep", "all", null)),
+            bk_field("Keep days", bk_input("bkDays", "forever", null))
+        ]),
+        el("div", {"class": "bk-row"}, [bk_check("bkCompress", "compress (tar.gz)", false), bk_check("bkProd", "I know this is production", false), run]),
+        el("div", {"class": "bk-prog", "id": "bkProg", "style": "display:none"}, [el("i", {"id": "bkProgBar"})]),
+        el("div", {"id": "bkProgText", "class": "muted"}),
+        el("div", {"id": "bkOut"}),
+        el("div", {"class": "bk-row"}, [
+            el("div", {"class": "bk-sec", "text": "Backups"}),
+            bk_check("bkAll", "all targets", bk_b["all"]),
+            el("button", {"text": "Refresh", "onclick": fn(e) { bk_load_list() }}),
+            el("button", {"text": "Apply retention now", "title": "Remove backups of this target beyond Keep newest / Keep days", "onclick": fn(e) { bk_prune() }})
+        ]),
+        el("div", {"id": "bkList"}, [el("div", {"class": "muted", "text": "Loading..."})]),
+        el("div", {"id": "bkDetail"})
+    ])
+    sel.addEventListener("change", fn(e) { bk_load_list() })
+    by_id("bkAll").addEventListener("change", fn(e) {
+        bk_b["all"] = by_id("bkAll").checked
+        bk_load_list()
+    })
+    bk_load_list()
+}
+
+fn bk_prog(stage, frac) {
+    p = by_id("bkProg")
+    if p == null { return null }
+    if stage == null {
+        p.style.display = "none"
+        set_text(by_id("bkProgText"), "")
+        return null
+    }
+    p.style.display = ""
+    by_id("bkProgBar").style.width = frac == null ? "15%" : str(round(frac * 100)) + "%"
+    set_text(by_id("bkProgText"), stage)
+}
+
+async fn bk_poll(job) {
+    if bk_b["job"] != job { return null }
+    try {
+        p = await app_api("GET", "/api/backup/progress" + app_qs({"job": job}), null)
+        if bk_b["job"] != job { return null }
+        txt = str(p["stage"])
+        if p["item"] != null { txt = txt + ": " + str(p["item"]) }
+        frac = null
+        if p["total"] != null && p["total"] > 0 {
+            frac = p["done"] / p["total"]
+            txt = txt + " (" + str(p["done"]) + " / " + str(p["total"]) + ")"
+        }
+        bk_prog(txt, frac)
+    } catch (e) { }
+}
+
+fn bk_int_or_null(id) {
+    v = bk_val(id)
+    if v == "" { return null }
+    n = parseInt(v)
+    if isNaN(n) || n < 1 { throw "Keep newest / Keep days must be a positive number" }
+    return n
+}
+
+async fn bk_run_backup() {
+    if bk_b["running"] { return null }
+    name = bk_val("bkTarget")
+    out = by_id("bkOut")
+    if name == "" {
+        bk_put(out, [bk_msg("err", "choose a target first")])
+        return null
+    }
+    body = null
+    try {
+        body = {"target": name, "tables": bk_val("bkTables"), "exclude": bk_val("bkExclude"), "method": bk_val("bkMethod"),
+            "compress": bk_checked("bkCompress"), "keep": bk_int_or_null("bkKeep"), "days": bk_int_or_null("bkDays"),
+            "confirm_prod": bk_checked("bkProd"), "job": "ui" + str(Date.now())}
+    } catch (e) {
+        bk_put(out, [bk_msg("err", str(e))])
+        return null
+    }
+    if bk_is_prod(name) && !body["confirm_prod"] {
+        bk_put(out, [bk_msg("warn", name + " is a production target: tick \"I know this is production\" (the backup only reads it)")])
+        return null
+    }
+    job = body["job"]
+    bk_b["job"] = job
+    bk_b["running"] = true
+    btn = by_id("bkRun")
+    app_busy(btn, true, "Backing up...")
+    bk_prog("starting", null)
+    bk_b["poll"] = set_interval(fn() { bk_poll(job) }, 500)
+    r = null
+    err = null
+    try { r = await app_api("POST", "/api/backup", body) } catch (e) { err = str(e) }
+    clear_timer(bk_b["poll"])
+    bk_b["poll"] = null
+    bk_b["job"] = null
+    bk_b["running"] = false
+    app_busy(btn, false, null)
+    bk_prog(null, null)
+    if err != null {
+        bk_put(out, [bk_msg("err", err)])
+        return null
+    }
+    m = r["manifest"]
+    rows = 0
+    for t in m["tables"] { if type(t["rows"]) == "number" { rows += t["rows"] } }
+    kids = [bk_msg("ok", "Backup " + str(r["id"]) + ": " + str(m["method"]) + ", " + str(len(m["tables"])) + " tables, " + str(rows) + " rows, " + bk_size(r["bytes"]) + " in " + str(r["ms"]) + " ms")]
+    for n in r["notes"] { push(kids, el("div", {"class": "muted", "text": "note: " + str(n)})) }
+    bk_put(out, kids)
+    app_toast("ok", "backup done: " + str(r["id"]))
+    bk_load_list()
+}
+
+async fn bk_load_list() {
+    box = by_id("bkList")
+    if box == null { return null }
+    q = {}
+    if !bk_b["all"] {
+        t = bk_val("bkTarget")
+        if t != "" { q["target"] = t }
+    }
+    r = null
+    try { r = await app_api("GET", "/api/backups" + app_qs(q), null) } catch (e) {
+        bk_put(box, [bk_msg("err", str(e))])
+        return null
+    }
+    list = r["backups"]
+    if len(list) == 0 {
+        bk_put(box, [el("div", {"class": "muted", "text": "No backups yet in " + str(r["root"]) + "."})])
+        return null
+    }
+    tb = el("tbody")
+    for x in list { append(tb, [bk_backup_row(x)]) }
+    head = el("tr", {}, [el("th", {"text": "backup"}), el("th", {"text": "type"}), el("th", {"text": "taken"}), el("th", {"text": "size"}), el("th", {"text": "tables"}), el("th", {"text": "rows"}), el("th", {"text": ""})])
+    bk_put(box, [el("div", {"class": "bk-wrap"}, [el("table", {"class": "grid"}, [el("thead", {}, [head]), tb])])])
+}
+
+fn bk_backup_row(x) {
+    id = x["id"]
+    acts = el("div", {"class": "bk-acts"})
+    if x["complete"] {
+        append(acts, [
+            el("button", {"text": "Verify", "onclick": fn(e) { bk_verify(id) }}),
+            el("button", {"text": "Restore...", "onclick": fn(e) { bk_restore_panel(x) }})
+        ])
+    }
+    append(acts, [el("button", {"text": "Delete", "onclick": fn(e) { bk_delete(id) }})])
+    ty = str(x["type"]) + (x["method"] == null ? "" : " / " + str(x["method"])) + (x["compressed"] ? " (gz)" : "")
+    if !x["complete"] { ty = "incomplete" }
+    return el("tr", {}, [
+        el("td", {"text": str(id)}), el("td", {"text": ty}), el("td", {"text": x["created_at"] == null ? "" : str(x["created_at"])}),
+        el("td", {"class": "num", "text": bk_size(x["bytes"])}), el("td", {"class": "num", "text": x["tables"] == null ? "" : str(x["tables"])}),
+        el("td", {"class": "num", "text": x["rows"] == null ? "" : app_fmt_num(x["rows"])}), el("td", {}, [acts])
+    ])
+}
+
+async fn bk_verify(id) {
+    d = by_id("bkDetail")
+    bk_put(d, [el("div", {"class": "muted", "text": "Verifying " + id + "..."})])
+    try {
+        r = await app_api("POST", "/api/backup/verify", {"id": id})
+        kids = [bk_msg(r["ok"] ? "ok" : "err", id + (r["ok"] ? ": verified" : ": " + str(r["problems"]) + " problem(s)") + " in " + str(r["ms"]) + " ms")]
+        for c in r["checks"] {
+            push(kids, el("div", {"class": "check " + (c["ok"] ? "ok" : "warn")}, [el("div", {"class": "k", "text": c["ok"] ? "ok" : "fail"}), el("div", {"class": "t", "text": str(c["name"]) + ": " + str(c["detail"])})]))
+        }
+        bk_put(d, kids)
+    } catch (e) { bk_put(d, [bk_msg("err", str(e))]) }
+}
+
+async fn bk_delete(id) {
+    if !confirm("Delete backup " + id + "? This cannot be undone.") { return null }
+    try {
+        await app_api("POST", "/api/backup/delete", {"id": id})
+        app_toast("ok", "deleted " + id)
+        bk_put(by_id("bkDetail"), [])
+    } catch (e) { app_toast("err", str(e)) }
+    bk_load_list()
+}
+
+async fn bk_prune() {
+    t = bk_val("bkTarget")
+    keep = null
+    days = null
+    try {
+        keep = bk_int_or_null("bkKeep")
+        days = bk_int_or_null("bkDays")
+    } catch (e) {
+        app_toast("err", str(e))
+        return null
+    }
+    if t == "" || (keep == null && days == null) {
+        app_toast("warn", "choose a target and set Keep newest and/or Keep days")
+        return null
+    }
+    if !confirm("Remove backups of " + t + " beyond the retention rule?") { return null }
+    try {
+        r = await app_api("POST", "/api/backup/prune", {"target": t, "keep": keep, "days": days})
+        app_toast("ok", "removed " + str(len(r["removed"])) + " backup(s)")
+    } catch (e) { app_toast("err", str(e)) }
+    bk_load_list()
+}
+
+# ---- restore: pick a write target, preview the plan, confirm, run ----
+
+fn bk_restore_panel(x) {
+    d = by_id("bkDetail")
+    ty = x["type"]
+    sel = bk_target_select("bkTo", fn(t) { return t["type"] == ty && t["access"] == "write" }, null)
+    file_type = ty == "sqlite" || ty == "duckdb"
+    kids = [
+        el("div", {"class": "bk-sec", "text": "Restore " + str(x["id"])}),
+        el("div", {"class": "muted", "text": "Only targets with \"access\": \"write\" of the same type are listed." + (file_type ? " File targets get a NEW file next to them unless you tick Replace." : "")}),
+        el("div", {"class": "bk-form"}, [bk_field("Restore into", sel)])
+    ]
+    if file_type { push(kids, bk_check("bkReplace", "Replace the target file (the old one is kept as .before-restore)", false)) }
+    push(kids, el("div", {"class": "bk-row"}, [el("button", {"class": "primary", "text": "Preview", "onclick": fn(e) { bk_restore_preview(x["id"]) }})]))
+    push(kids, el("div", {"id": "bkPlan"}))
+    bk_put(d, [el("div", {"class": "bk-panel"}, kids)])
+}
+
+fn bk_restore_body(id, commit) {
+    return {"id": id, "to": bk_val("bkTo"), "replace": bk_checked("bkReplace"), "commit": commit, "confirm": bk_val("bkConfirmName"), "confirm_prod": bk_checked("bkRProd")}
+}
+
+async fn bk_restore_preview(id) {
+    box = by_id("bkPlan")
+    if bk_val("bkTo") == "" {
+        bk_put(box, [bk_msg("err", "no write target of this type in the config")])
+        return null
+    }
+    bk_put(box, [el("div", {"class": "muted", "text": "Planning..."})])
+    r = null
+    try { r = await app_api("POST", "/api/restore", bk_restore_body(id, false)) } catch (e) {
+        bk_put(box, [bk_msg("err", str(e))])
+        return null
+    }
+    p = r["plan"]
+    ul = el("ul", {"class": "bk-plan"})
+    for a in slice(p["actions"], 0, 200) {
+        append(ul, [el("li", {"class": a["action"], "text": a["action"] + "  " + str(a["kind"]) + " " + str(a["name"]) + (a["rows"] == null ? "" : " (" + str(a["rows"]) + " rows)")})])
+    }
+    kids = [el("div", {"text": "Restore " + p["backup"] + " into " + p["to"] + " (" + p["mode"] + ")" + (p["file"] == null ? "" : ": " + p["file"])}), ul]
+    for n in p["notes"] { push(kids, el("div", {"class": "muted", "text": n})) }
+    for dz in p["danger"] { push(kids, bk_msg("warn", dz)) }
+    needs_name = len(p["danger"]) > 0 || p["prod"]
+    if p["prod"] { push(kids, bk_check("bkRProd", "I know this is production", false)) }
+    go = el("button", {"class": needs_name ? "danger" : "primary", "text": "Restore", "onclick": fn(e) { bk_restore_run(id) }})
+    if needs_name {
+        inp = bk_input("bkConfirmName", "type " + p["to"] + " to confirm", null)
+        go.disabled = true
+        to = p["to"]
+        inp.addEventListener("input", fn(e) { go.disabled = inp.value != to })
+        push(kids, el("div", {"class": "bk-row"}, [inp, go]))
+    } else {
+        push(kids, el("div", {"class": "bk-row"}, [go]))
+    }
+    push(kids, el("div", {"id": "bkRestOut"}))
+    bk_put(box, kids)
+}
+
+async fn bk_restore_run(id) {
+    out = by_id("bkRestOut")
+    body = bk_restore_body(id, true)
+    if bk_is_prod(body["to"]) && !body["confirm_prod"] {
+        bk_put(out, [bk_msg("warn", "tick \"I know this is production\" first")])
+        return null
+    }
+    bk_put(out, [el("div", {"class": "muted", "text": "Restoring..."})])
+    try {
+        r = await app_api("POST", "/api/restore", body)
+        if r["needs_confirm"] {
+            bk_put(out, [bk_msg("warn", "type the target name to confirm")])
+            return null
+        }
+        bk_put(out, [bk_msg("ok", "Restored into " + body["to"] + " in " + str(r["ms"]) + " ms" + (r["path"] != null && r["path"] != body["to"] ? ": " + str(r["path"]) : ""))])
+        app_toast("ok", "restore done")
+    } catch (e) { bk_put(out, [bk_msg("err", str(e))]) }
+}

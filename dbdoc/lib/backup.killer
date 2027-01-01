@@ -23,6 +23,7 @@ import "schema.killer"
 
 BK_FORMAT = "dbdoc-backup-1"
 BK_MANIFEST = "manifest.kore"
+BK_MANIFEST_JSON = "manifest.json"
 BK_BATCH = 500
 BK_IMPORT_PREVIEW = 20
 BK_UI_MAX_BYTES = 20 * 1024 * 1024
@@ -104,7 +105,8 @@ fn bk_resolve(ref, out=null) {
   if blank(ref) { throw "which backup? give <target>/<timestamp> (see dbdoc backups) or a backup folder" }
   r = expand_home(str(ref))
   if fileExists(pathJoin(r, BK_MANIFEST)) { return r }
-  p = pathJoin(bk_root(out), replace(r, "\\", "/"))
+  p = bk_root(out)
+  for part in split(replace(r, "\\", "/"), "/") { if part != "" { p = pathJoin(p, part) } }
   if fileExists(pathJoin(p, BK_MANIFEST)) { return p }
   list = bk_list(r, out)
   if len(list) > 0 { return list[0]["path"] }
@@ -128,7 +130,20 @@ fn bk_manifest_write(dir, m) {
   final = pathJoin(dir, BK_MANIFEST)
   if fileExists(final) { deleteFile(final) }
   renameFile(tmp, final)
+  # A JSON copy for fast listing (reading KORE costs ~0.25 s per file); manifest.kore stays the record.
+  try { writeFile(pathJoin(dir, BK_MANIFEST_JSON), json_stringify(m)) } catch e { }
   return final
+}
+
+fn bk_manifest_read_fast(dir) {
+  p = pathJoin(dir, BK_MANIFEST_JSON)
+  if fileExists(p) && fileExists(pathJoin(dir, BK_MANIFEST)) {
+    try {
+      m = json_parse(readFile(p))
+      if type(m) == "dict" && m["format"] == BK_FORMAT { return m }
+    } catch e { }
+  }
+  return bk_manifest_read(dir)
 }
 
 fn bk_manifest_read(dir) {
@@ -529,6 +544,7 @@ fn bk_backup_sqlite(target, dir, opts, notes) {
         conn_exec(c, f"DROP {kw} " + quote_ident({"type": "sqlite"}, t["name"]))
       }
     }
+    bk_progress(job, "compacting (VACUUM INTO)", 0, 0, null)
     conn_exec(c, "VACUUM INTO " + sql_literal(out))
   } catch e { err = e }
   try { conn_close(c) } catch e2 { }
@@ -907,7 +923,7 @@ fn bk_sum_rows(tables) {
 
 fn bk_summary(dir) {
   m = null
-  try { m = bk_manifest_read(dir) } catch e { m = null }
+  try { m = bk_manifest_read_fast(dir) } catch e { m = null }
   if m == null {
     return {"id": bk_id(dir), "target": bk_basename(pathDirname(dir)), "type": null, "method": null, "created_at": null, "created_ms": null, "bytes": null, "tables": null, "rows": null, "path": dir, "complete": false, "compressed": false}
   }
@@ -954,7 +970,8 @@ fn bk_delete(ref, out=null) {
 # Like bk_resolve, but also accepts incomplete backups (no manifest), so they can be removed.
 fn bk_resolve_dir(ref, out) {
   if blank(ref) || index_of(str(ref), "..") >= 0 { throw "which backup?" }
-  p = pathJoin(bk_root(out), replace(str(ref), "\\", "/"))
+  p = bk_root(out)
+  for part in split(replace(str(ref), "\\", "/"), "/") { if part != "" { p = pathJoin(p, part) } }
   if fileExists(p) && isDir(p) && index_of(replace(str(ref), "\\", "/"), "/") > 0 { return p }
   return bk_resolve(ref, out)
 }
@@ -1551,15 +1568,23 @@ fn bk_parse_delimited(text, sep) {
   cols = bk_header(records[0])
   rows = []
   ln = 1
-  for r in slice(records, 1, len(records)) {
+  k = 1
+  while k < len(records) {
+    src = records[k]
+    k = k + 1
     ln = ln + 1
-    if len(r) > len(cols) {
-      extra = slice(r, len(cols), len(r))
-      if len(filter(extra, fn(x) { return trim(x) != "" })) > 0 { throw f"record {ln} has {len(r)} fields, the header has {len(cols)}" }
-      r = slice(r, 0, len(cols))
+    rec = []
+    j = 0
+    while j < len(src) {
+      if j < len(cols) {
+        push(rec, src[j])
+      } else if trim(src[j]) != "" {
+        throw f"record {ln} has {len(src)} fields, the header has {len(cols)}"
+      }
+      j = j + 1
     }
-    while len(r) < len(cols) { push(r, null) }
-    push(rows, r)
+    while len(rec) < len(cols) { push(rec, null) }
+    push(rows, rec)
   }
   return {"columns": cols, "rows": rows}
 }
@@ -1629,7 +1654,11 @@ fn bk_rows_from_dicts(list) {
     }
   }
   rows = []
-  for d in list { push(rows, map(cols, fn(c) { return d[c] })) }
+  for d in list {
+    row = []
+    for c in cols { push(row, d[c]) }
+    push(rows, row)
+  }
   return {"columns": cols, "rows": rows}
 }
 
@@ -1722,7 +1751,13 @@ fn bk_read_parquet(path) {
   } catch e { err = e }
   conn_close(c)
   if err != null { throw err }
-  return {"columns": cols, "rows": map(rows, fn(r) { return map(cols, fn(k) { return r[k] }) })}
+  out = []
+  for r in rows {
+    vals = []
+    for k in cols { push(vals, r[k]) }
+    push(out, vals)
+  }
+  return {"columns": cols, "rows": out}
 }
 
 # ---- import: types -------------------------------------------------------------------------------
@@ -1986,7 +2021,9 @@ fn bk_import_build(cfg, src, to, table, opts) {
   rn = 0
   for r in data["rows"] {
     rn = rn + 1
-    push(rows, map(idx, fn(j) { return bk_convert(r[j], schema[j]["type"], rn, schema[j]["source"]) }))
+    vals = []
+    for j in idx { push(vals, bk_convert(r[j], schema[j]["type"], rn, schema[j]["source"])) }
+    push(rows, vals)
   }
   stmts = []
   if mode == "create" { push(stmts, bk_create_sql(t, qtable, used)) }

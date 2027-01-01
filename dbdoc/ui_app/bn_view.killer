@@ -1,0 +1,496 @@
+# Perf lab view: editor + settings, run with live progress, results (stat cards, histogram,
+# throughput timeline, errors), saved runs and the A/B compare with a verdict badge.
+
+BN_UI_MAX_S = 60
+BN_UI_MAX_C = 16
+
+fn bn_field(label, input) {
+    return [el("label", {"text": label, "for": input.id}), input]
+}
+
+fn bn_input(id, value, title) {
+    return el("input", {"type": "number", "id": id, "value": str(value), "min": "0", "title": title})
+}
+
+fn bn_build(box) {
+    bn["built"] = true
+    mode = el("select", {"id": "bnMode", "onchange": fn(e) { bn_mode_sync() }}, [
+        el("option", {"value": "n", "text": "a number of runs"}), el("option", {"value": "d", "text": "a duration"})])
+    set = el("div", {"class": "bn-set"})
+    append(set, bn_field("Run for", mode))
+    append(set, bn_field("Runs (-n)", bn_input("bnN", 200, "how many measured runs (all connections together)")))
+    append(set, bn_field("Seconds", bn_input("bnDur", 10, "run for this many seconds (the page caps it at 60)")))
+    append(set, bn_field("Connections (-c)", bn_input("bnC", 1, "concurrent connections, each on its own thread (max 16 here)")))
+    append(set, bn_field("Warmup", bn_input("bnWarm", 5, "unmeasured runs per connection before timing starts")))
+    append(set, bn_field("Timeout (s)", bn_input("bnTimeout", 30, "a run that takes longer counts as an error")))
+    append(set, bn_field("Stop at errors %", bn_input("bnMaxErr", 50, "stop early when more than this share of runs fail (after 10 runs)")))
+    append(set, bn_field("Label", el("input", {"type": "text", "id": "bnLabel", "placeholder": "optional, e.g. before index"})))
+    append(set, [el("label", {"class": "full", "text": "Parameters for {{name}} placeholders", "for": "bnParams"}),
+        el("textarea", {"id": "bnParams", "class": "full", "spellcheck": "false", "placeholder": "CSV with a header row:\nid\n17\n42\n(or JSON: [{\"id\": 17}, ...])"}),
+        el("div", {"class": "hint", "text": "Values are quoted safely: {{name}} becomes a string literal, {{name:num}} must be a number. Only read-only queries run. The page caps runs at 60 s and 16 connections; use dbdoc bench in a terminal for longer ones."})])
+    prod = el("label", {"id": "bnProdWrap", "class": "muted", "style": "display:none;gap:4px;align-items:center"}, [
+        el("input", {"type": "checkbox", "id": "bnProd"}), "I know this is production"])
+    append(box, [
+        el("div", {"class": "bn-head"}, [
+            el("h2", {"text": "Perf lab"}),
+            el("select", {"id": "bnTarget", "title": "target to benchmark", "onchange": fn(e) { bn_prod_sync() }}),
+            prod,
+            el("span", {"style": "flex:1"}),
+            el("button", {"id": "bnFromQ", "text": "Use query from editor", "title": "copy the Query view's SQL and target here", "onclick": fn(e) { bn_from_query(true) }}),
+            el("button", {"class": "primary", "id": "bnRun", "text": "Run benchmark", "title": "Ctrl+Enter in the editor", "onclick": fn(e) { bn_run() }})
+        ]),
+        el("div", {"class": "bn-grid"}, [
+            el("div", {"class": "bn-ed"}, [el("textarea", {"id": "bnSql", "spellcheck": "false", "placeholder": "select ... (read-only; {{param}} placeholders are filled from the parameters box)"})]),
+            set
+        ]),
+        el("div", {"class": "bn-prog", "id": "bnProg"}, [
+            el("span", {"id": "bnProgT", "text": "starting..."}),
+            el("div", {"class": "track", "id": "bnTrack"}, [el("i", {"id": "bnProgBar", "style": "width:0%"})])
+        ]),
+        el("div", {"id": "bnOut"}, [el("div", {"class": "bn-empty", "text": "Pick a target, type a read-only query and press Run benchmark. Tip: from the Query view, the palette command \"Benchmark this query\" brings the current query here."})]),
+        el("div", {"class": "bn-panel", "id": "bnCmpPanel"}, [
+            el("h3", {}, ["Saved runs and compare", el("span", {"class": "muted", "text": "A = before / baseline, B = after / now"})]),
+            el("div", {"class": "bn-row"}, [
+                el("span", {"text": "A"}), el("select", {"id": "bnA"}),
+                el("span", {"text": "vs B"}), el("select", {"id": "bnB"}),
+                el("button", {"class": "primary", "id": "bnCmpBtn", "text": "Compare", "onclick": fn(e) { bn_compare() }}),
+                el("button", {"text": "Refresh", "onclick": fn(e) { bn_load_runs() }})
+            ]),
+            el("div", {"id": "bnCmp"}),
+            el("div", {"id": "bnSaved", "style": "margin-top:8px"})
+        ])
+    ])
+    by_id("bnSql").addEventListener("keydown", fn(e) {
+        if e.key == "Enter" && (e.ctrlKey || e.metaKey) {
+            e.preventDefault()
+            bn_run()
+        }
+    })
+    wow_tip_host(box)
+    bn_mode_sync()
+    bn_sync_targets()
+}
+
+fn bn_show() {
+    bn_sync_targets()
+    ed = by_id("bnSql")
+    if ed != null && trim(ed.value) == "" { bn_from_query(false) }
+    bn_load_runs()
+}
+
+fn bn_mode_sync() {
+    d = bn_val("bnMode") == "d"
+    by_id("bnN").disabled = d
+    by_id("bnDur").disabled = !d
+}
+
+fn bn_sync_targets() {
+    s = by_id("bnTarget")
+    if s == null { return null }
+    cur = s.value
+    if cur == "" && app_state["target"] != null { cur = app_state["target"]["name"] }
+    clear_children(s)
+    append(s, [el("option", {"value": "", "text": "choose a target"})])
+    for t in app_state["targets"] {
+        append(s, [el("option", {"value": t["name"], "text": t["name"] + " (" + str(t["type"]) + ")"})])
+    }
+    s.value = cur
+    if s.value != cur { s.value = "" }
+    bn_prod_sync()
+}
+
+fn bn_prod_sync() {
+    t = app_target(bn_val("bnTarget"))
+    w = by_id("bnProdWrap")
+    if w == null { return null }
+    if t != null && t["prod"] == true { w.style.display = "inline-flex" } else {
+        w.style.display = "none"
+        by_id("bnProd").checked = false
+    }
+}
+
+fn bn_query_sql() {
+    s = ""
+    try { s = q_current_sql() } catch (e) { s = "" }
+    if (s == null || trim(s) == "") && bn["prefill"] != null { s = bn["prefill"] }
+    return s ?? ""
+}
+
+fn bn_from_query(loud) {
+    s = bn_query_sql()
+    if s != null && trim(s) != "" { by_id("bnSql").value = s } else if loud { app_toast("warn", "the Query view has no query yet") }
+    if app_state["target"] != null {
+        by_id("bnTarget").value = app_state["target"]["name"]
+        bn_prod_sync()
+    }
+}
+
+# Palette "Benchmark this query": jump here with the Query view's SQL and target.
+fn bn_bench_this() {
+    s = bn_query_sql()
+    app_show_view("bench")
+    if s != null && trim(s) != "" {
+        by_id("bnSql").value = s
+        app_toast("ok", "query copied into the Perf lab - press Run benchmark")
+    }
+    if app_state["target"] != null {
+        by_id("bnTarget").value = app_state["target"]["name"]
+        bn_prod_sync()
+    }
+}
+
+# ---- running ----
+
+fn bn_request() {
+    sql = bn_val("bnSql")
+    target = bn_val("bnTarget")
+    if target == "" { throw "choose a target first" }
+    if sql == "" { throw "type a query to benchmark" }
+    bn["seq"] = bn["seq"] + 1
+    id = "bn" + str(time_ms()) + "x" + str(bn["seq"])
+    c = min(BN_UI_MAX_C, max(1, round(bn_num("bnC", 1))))
+    body = {"target": target, "sql": sql, "id": id, "c": c, "warmup": max(0, round(bn_num("bnWarm", 5))),
+        "timeout_s": min(BN_UI_MAX_S, max(1, bn_num("bnTimeout", 30))), "max_error_pct": min(100, max(0, bn_num("bnMaxErr", 50))),
+        "label": bn_val("bnLabel") == "" ? null : bn_val("bnLabel"), "confirm_prod": by_id("bnProd").checked}
+    p = bn_val("bnParams")
+    if p != "" { body["params"] = p }
+    if bn_val("bnMode") == "d" {
+        body["duration_s"] = min(BN_UI_MAX_S, max(0.5, bn_num("bnDur", 10)))
+    } else {
+        body["n"] = max(1, round(bn_num("bnN", 200)))
+    }
+    return body
+}
+
+fn bn_prog_show(on) {
+    p = by_id("bnProg")
+    if on { p.classList.add("on") } else { p.classList.remove("on") }
+}
+
+fn bn_prog_set(text, frac) {
+    set_text(by_id("bnProgT"), text)
+    tr = by_id("bnTrack")
+    if frac == null {
+        tr.classList.add("indef")
+    } else {
+        tr.classList.remove("indef")
+        by_id("bnProgBar").style.width = str(round(min(1, max(0, frac)) * 1000) / 10) + "%"
+    }
+}
+
+async fn bn_poll(id, body) {
+    if bn["id"] != id { return null }
+    r = null
+    try { r = await app_api("GET", "/api/bench/progress" + app_qs({"id": id}), null) } catch (e) { r = null }
+    if bn["id"] != id || r == null || r["progress"] == null { return null }
+    p = r["progress"]
+    if p["state"] == "starting" {
+        bn_prog_set("warming up " + str(body["c"]) + " connection" + (body["c"] == 1 ? "" : "s") + "...", null)
+        return null
+    }
+    frac = null
+    txt = str(p["done"]) + " runs"
+    if body["n"] != null {
+        frac = p["done"] / max(1, body["n"])
+        txt = str(p["done"]) + " / " + str(body["n"]) + " runs"
+    } else if body["duration_s"] != null {
+        frac = p["elapsed_s"] / max(0.1, body["duration_s"])
+        txt = txt + " · " + str(p["elapsed_s"]) + " / " + str(body["duration_s"]) + " s"
+    }
+    if p["errors"] > 0 { txt = txt + " · " + str(p["errors"]) + " errors" }
+    bn_prog_set(txt, frac)
+}
+
+async fn bn_run() {
+    if bn["running"] { return null }
+    body = null
+    try { body = bn_request() } catch (e) {
+        app_toast("err", str(e))
+        return null
+    }
+    btn = by_id("bnRun")
+    bn["running"] = true
+    bn["id"] = body["id"]
+    app_busy(btn, true, "Running...")
+    bn_prog_show(true)
+    bn_prog_set("starting...", null)
+    id = body["id"]
+    bn["poll"] = set_interval(fn() { bn_poll(id, body) }, 400)
+    r = null
+    err = null
+    try {
+        r = await app_api("POST", "/api/bench/run", body)
+    } catch (e) {
+        err = str(e)
+    }
+    clear_timer(bn["poll"])
+    bn["poll"] = null
+    bn["id"] = null
+    bn["running"] = false
+    app_busy(btn, false, null)
+    bn_prog_show(false)
+    out = by_id("bnOut")
+    if err != null {
+        clear_children(out)
+        append(out, [el("div", {"class": "msg err", "text": err})])
+        return null
+    }
+    bn["last"] = r
+    bn_render(r, out)
+    bn_fill_selects()
+}
+
+# ---- results ----
+
+fn bn_card(cls, k, v, unit, sub) {
+    kids = [el("div", {"class": "k", "text": k}), el("div", {"class": "v"}, [v, el("span", {"class": "u", "text": unit})])]
+    if sub != null { push(kids, el("div", {"class": "s", "text": sub})) }
+    return el("div", {"class": "bn-card " + cls}, kids)
+}
+
+fn bn_ms_parts(v) {
+    t = bn_ms(v)
+    i = index_of(t, " ")
+    if i < 0 { return [t, ""] }
+    return [slice(t, 0, i), slice(t, i + 1, len(t))]
+}
+
+fn bn_cards(r) {
+    p50 = bn_ms_parts(r["p50"])
+    p95 = bn_ms_parts(r["p95"])
+    p99 = bn_ms_parts(r["p99"])
+    cards = [
+        bn_card("p50", "p50 (median)", p50[0], p50[1], "min " + bn_ms(r["min"]) + " · mean " + bn_ms(r["mean"])),
+        bn_card("", "p95", p95[0], p95[1], "p90 " + bn_ms(r["p90"])),
+        bn_card("", "p99", p99[0], p99[1], "max " + bn_ms(r["max"])),
+        bn_card("", "Throughput", app_fmt_num(r["qps"]), "q/s", str(r["concurrency"]) + " connection" + (r["concurrency"] == 1 ? "" : "s") + " · " + str(r["wall_s"]) + " s"),
+        bn_card(r["errors"] > 0 ? "bad" : "", "Runs", app_fmt_num(r["runs"]), "", str(r["errors"]) + " errors (" + str(r["error_rate"]) + "%)")
+    ]
+    for i in range(len(cards)) { cards[i].style.animationDelay = str(i * 60) + "ms" }
+    return el("div", {"class": "bn-cards"}, cards)
+}
+
+fn bn_table(head, rows) {
+    t = el("table", {"class": "bn-tbl"})
+    append(t, [el("tr", {}, map(head, fn(h) { return el("th", {"text": h}) }))])
+    for r in rows { append(t, [r]) }
+    return t
+}
+
+fn bn_td(text, cls) { return el("td", {"class": cls ?? "", "text": text == null ? "–" : str(text), "title": text == null ? "" : str(text)}) }
+
+fn bn_render(r, out) {
+    clear_children(out)
+    if r["ok_runs"] == null || r["ok_runs"] == 0 {
+        append(out, [el("div", {"class": "msg err", "text": str(r["error"] ?? "nothing ran")})])
+        if len(r["errors_by"] ?? []) == 0 { return null }
+    }
+    if r["stopped"] != null { append(out, [el("div", {"class": "msg warn", "text": r["stopped"]})]) }
+    title = (r["label"] ?? "this run") + " on " + str(r["target"]) + " (" + str(r["type"]) + ")"
+    append(out, [el("div", {"class": "bn-row", "style": "margin:4px 0 8px"}, [el("b", {"text": title}),
+        el("span", {"class": "muted", "text": str(r["runs"]) + " runs, " + (r["mode"] == "threads" ? str(r["concurrency"]) + " threads" : "one connection") + ", warmup " + str(r["warmup"]) + " per connection, " + app_fmt_num(r["rows"]) + " rows read"})])])
+    if r["ok_runs"] > 0 {
+        append(out, [bn_cards(r)])
+        hp = el("div", {"class": "bn-panel"}, [
+            el("h3", {}, ["Latency histogram", el("span", {"class": "muted", "text": "log scale, " + str(r["ok_runs"]) + " successful runs"})]),
+            bn_hist_svg([{"hist": r["histogram"], "cls": "one", "name": null, "marks": {"p50": r["p50"], "p95": r["p95"], "p99": r["p99"]}}])
+        ])
+        tp = el("div", {"class": "bn-panel"}, [
+            el("h3", {}, ["Throughput per second", el("span", {"class": "muted", "text": "queries/s (left), p95 latency (right)"})]),
+            bn_timeline_svg(r["timeline"]),
+            el("div", {"class": "bn-leg"}, [el("span", {}, [el("i", {"class": "a"}), "queries/s"]), el("span", {}, [el("i", {"class": "b"}), "p95"]), el("span", {}, [el("i", {"class": "e"}), "errors"])])
+        ])
+        append(out, [el("div", {"class": "bn-panels", "style": "margin-top:12px"}, [hp, tp])])
+    }
+    extra = []
+    pq = r["per_query"] ?? []
+    if len(pq) > 1 {
+        rows = map(pq, fn(q) { return el("tr", {}, [bn_td(q["name"], null), bn_td(q["weight"], "n"), bn_td(q["runs"], "n"), bn_td(q["errors"], "n"), bn_td(bn_ms(q["p50"]), "n"), bn_td(bn_ms(q["p95"]), "n"), bn_td(bn_ms(q["p99"]), "n"), bn_td(q["sql"], "q")]) })
+        push(extra, el("div", {"class": "bn-panel"}, [el("h3", {"text": "Per query"}), bn_table(["name", "weight", "runs", "errors", "p50", "p95", "p99", "query"], rows)]))
+    }
+    eb = r["errors_by"] ?? []
+    if len(eb) > 0 {
+        rows = map(eb, fn(x) { return el("tr", {"class": "err"}, [bn_td(x["count"], "n"), bn_td(x["error"], null)]) })
+        push(extra, el("div", {"class": "bn-panel"}, [el("h3", {"text": "Errors"}), bn_table(["count", "error"], rows)]))
+    }
+    notes = []
+    for n in r["notes"] ?? [] { push(notes, el("div", {"text": n})) }
+    h = r["host"]
+    if h != null && h["during"] != null {
+        d = h["during"]
+        parts = []
+        if d["host.cpu_pct"] != null { push(parts, "CPU " + str(d["host.cpu_pct"]) + "%") }
+        if d["host.mem_pct"] != null { push(parts, "memory " + str(d["host.mem_pct"]) + "%") }
+        if len(parts) > 0 { push(notes, el("div", {"text": "host (" + str(h["source_label"] ?? h["source"]) + ") right after the run: " + join(parts, ", ")})) }
+    }
+    if len(notes) > 0 {
+        np = el("div", {"class": "bn-panel bn-notes"}, [el("h3", {"text": "Notes"})])
+        append(np, notes)
+        push(extra, np)
+    }
+    if len(extra) > 0 { append(out, [el("div", {"class": "bn-panels", "style": "margin-top:12px"}, extra)]) }
+    if r["ok_runs"] > 0 {
+        nm = el("input", {"type": "text", "id": "bnSaveName", "placeholder": "name, e.g. baseline", "value": r["saved_as"] ?? ""})
+        append(out, [el("div", {"class": "bn-row", "style": "margin-top:10px"}, [
+            el("span", {"class": "muted", "text": "Save this run (for compare and dbdoc bench --baseline):"}), nm,
+            el("button", {"id": "bnSaveBtn", "text": "Save as baseline", "onclick": fn(e) { bn_save() }}),
+            el("button", {"text": "Compare with...", "title": "pick a saved run as A; this run is B", "onclick": fn(e) {
+                by_id("bnB").value = "__last"
+                by_id("bnCmpPanel").scrollIntoView({"behavior": "smooth"})
+            }})
+        ])])
+    }
+}
+
+async fn bn_save() {
+    r = bn["last"]
+    name = bn_val("bnSaveName")
+    if r == null { return null }
+    if name == "" {
+        app_toast("warn", "give the run a name first")
+        return null
+    }
+    try {
+        res = await app_api("POST", "/api/bench/save", {"name": name, "run": r})
+        r["saved_as"] = res["saved"]
+        app_toast("ok", "saved as " + res["saved"] + " - use it with: dbdoc bench <target> \"<sql>\" --baseline " + res["saved"])
+        bn_load_runs()
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+}
+
+# ---- saved runs and compare ----
+
+async fn bn_load_runs() {
+    r = null
+    try { r = await app_api("GET", "/api/bench/runs", null) } catch (e) {
+        app_toast("err", str(e))
+        return null
+    }
+    bn["runs"] = r["runs"] ?? []
+    bn_fill_selects()
+    bn_saved_table()
+}
+
+fn bn_fill_selects() {
+    for id in ["bnA", "bnB"] {
+        s = by_id(id)
+        if s != null {
+            cur = s.value
+            clear_children(s)
+            if bn["last"] != null && (bn["last"]["ok_runs"] ?? 0) > 0 { append(s, [el("option", {"value": "__last", "text": "this run (not saved)"})]) }
+            for x in bn["runs"] { append(s, [el("option", {"value": x["name"], "text": x["name"] + " · p50 " + bn_ms(x["p50"]) + " · " + str(x["target"])})]) }
+            if cur != "" { s.value = cur }
+            if s.value == "" && s.options.length > 0 { s.selectedIndex = 0 }
+        }
+    }
+    a = by_id("bnA")
+    b = by_id("bnB")
+    if a != null && b != null && a.value == b.value && b.options.length > 1 {
+        a.selectedIndex = b.selectedIndex == 0 ? 1 : 0
+    }
+}
+
+fn bn_saved_table() {
+    box = by_id("bnSaved")
+    if box == null { return null }
+    clear_children(box)
+    if len(bn["runs"]) == 0 {
+        append(box, [el("div", {"class": "muted", "text": "No saved runs yet. Save a run as a baseline, change something (an index, a setting), run again and compare."})])
+        return null
+    }
+    rows = []
+    for x in bn["runs"] {
+        push(rows, el("tr", {}, [bn_td(x["name"], null), bn_td(x["target"], null), bn_td(x["runs"], "n"), bn_td(x["errors"], "n"), bn_td(bn_ms(x["p50"]), "n"), bn_td(bn_ms(x["p95"]), "n"), bn_td(bn_ms(x["p99"]), "n"),
+            bn_td(app_fmt_num(x["qps"]), "n"), bn_td(x["concurrency"], "n"), bn_td(x["sql"], "q"),
+            el("td", {}, [el("button", {"text": "Open", "title": "show this saved run", "onclick": fn(e) { bn_open_saved(x["name"]) }}),
+                el("button", {"text": "Delete", "title": "delete this saved run", "onclick": fn(e) { bn_delete(x["name"]) }})])]))
+    }
+    append(box, [bn_table(["name", "target", "runs", "errors", "p50", "p95", "p99", "q/s", "c", "query", ""], rows)])
+}
+
+async fn bn_open_saved(name) {
+    try {
+        r = await app_api("GET", "/api/bench/load" + app_qs({"name": name}), null)
+        bn["last"] = r
+        bn_render(r, by_id("bnOut"))
+        bn_fill_selects()
+        by_id("bnOut").scrollIntoView({"behavior": "smooth"})
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+}
+
+async fn bn_delete(name) {
+    if !window.confirm("Delete the saved run " + name + "?") { return null }
+    try {
+        await app_api("POST", "/api/bench/delete", {"name": name})
+        app_toast("ok", "deleted " + name)
+        bn_load_runs()
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+}
+
+fn bn_side(v) {
+    if v == "__last" { return bn["last"] }
+    return v
+}
+
+async fn bn_compare() {
+    a = bn_val("bnA")
+    b = bn_val("bnB")
+    box = by_id("bnCmp")
+    if a == "" || b == "" {
+        app_toast("warn", "save a run (or run one) to compare")
+        return null
+    }
+    if a == b {
+        app_toast("warn", "pick two different runs")
+        return null
+    }
+    btn = by_id("bnCmpBtn")
+    app_busy(btn, true, "Comparing...")
+    c = null
+    try {
+        c = await app_api("POST", "/api/bench/compare", {"a": bn_side(a), "b": bn_side(b)})
+    } catch (e) {
+        clear_children(box)
+        append(box, [el("div", {"class": "msg err", "text": str(e)})])
+    }
+    app_busy(btn, false, null)
+    if c == null { return null }
+    bn_render_compare(c, a == "__last" ? "this run" : a, b == "__last" ? "this run" : b, box)
+}
+
+fn bn_render_compare(c, an, bnm, box) {
+    clear_children(box)
+    v = c["verdict"]
+    cls = v == "faster" ? "faster" : (v == "slower" ? "slower" : "same")
+    icon = v == "faster" ? "▼ " : (v == "slower" ? "▲ " : "≈ ")
+    badge = el("span", {"class": "bn-verdict " + cls, "id": "bnVerdict", "text": icon + (v == "no real change" ? "no real change" : "B is " + v)})
+    ci = c["ci"]
+    why = c["why"]
+    if ci != null && ci["lo"] != null { why = why + " · 95% CI of the p50 change " + bn_pct(ci["lo"]) + " .. " + bn_pct(ci["hi"]) }
+    append(box, [el("div", {"class": "bn-row", "style": "margin:10px 0 6px"}, [badge, el("span", {"class": "bn-why", "text": why})])])
+    rows = []
+    for k in ["p50", "p90", "p95", "p99", "mean", "max", "qps"] {
+        ch = c["change"][k]
+        good = k == "qps" ? ch != null && ch > 0 : ch != null && ch < 0
+        cc = ch == null || abs(ch) < 3 ? "n" : (good ? "n down" : "n up")
+        av = c["a"][k]
+        bv = c["b"][k]
+        push(rows, el("tr", {}, [bn_td(k, null), bn_td(k == "qps" ? app_fmt_num(av) : bn_ms(av), "n"), bn_td(k == "qps" ? app_fmt_num(bv) : bn_ms(bv), "n"), bn_td(bn_pct(ch), cc)]))
+    }
+    tbl = bn_table(["", "A: " + an, "B: " + bnm, "change"], rows)
+    hs = c["histograms"] ?? [null, null]
+    hp = el("div", {"class": "bn-panel"}, [
+        el("h3", {}, ["Latency, A vs B", el("span", {"class": "muted", "text": "share of runs per bucket, log scale"})]),
+        bn_hist_svg([{"hist": hs[0], "cls": "a", "name": "A " + an}, {"hist": hs[1], "cls": "b", "name": "B " + bnm}]),
+        el("div", {"class": "bn-leg"}, [el("span", {}, [el("i", {"class": "a"}), "A " + an]), el("span", {}, [el("i", {"class": "b"}), "B " + bnm])])
+    ])
+    info = el("div", {"class": "bn-panel"}, [el("h3", {"text": "Numbers"}), tbl,
+        el("div", {"class": "bn-notes", "style": "margin-top:6px", "text": "Mann-Whitney U on all latencies (p = " + str(c["p_value"]) + "); a change needs p < " + str(c["alpha"]) + " and at least " + str(c["min_change_pct"]) + "% on p50 to count."})])
+    append(box, [el("div", {"class": "bn-panels"}, [hp, info])])
+}

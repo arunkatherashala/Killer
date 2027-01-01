@@ -126,7 +126,7 @@ fn dq_age_hours(d, c) {
   if d == "postgres" { return "extract(epoch from (now() - max(" + c + "))) / 3600.0" }
   if d == "mysql" { return "timestampdiff(second, max(" + c + "), now()) / 3600.0" }
   if d == "sqlite" { return "(julianday('now') - julianday(max(" + c + "))) * 24.0" }
-  if d == "duckdb" { return "(epoch(now()) - epoch(cast(max(" + c + ") as timestamp))) / 3600.0" }
+  if d == "duckdb" { return "(epoch(cast(now() as timestamp)) - epoch(cast(max(" + c + ") as timestamp))) / 3600.0" }
   if d == "sqlserver" { return "datediff_big(second, max(" + c + "), sysutcdatetime()) / 3600.0" }
   if d == "clickhouse" { return "dateDiff('second', max(" + c + "), now()) / 3600.0" }
   if d == "trino" { return "(to_unixtime(current_timestamp) - to_unixtime(max(" + c + "))) / 3600.0" }
@@ -913,21 +913,16 @@ fn dq_quantile(xs, q) {
   return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo)
 }
 
-# Outlier fences: IQR (k=3) when the middle half has spread, else MAD (robust z > 3.5).
+# Outlier fences: Tukey's far-out fences, Q1 - 3*IQR .. Q3 + 3*IQR. A column whose middle half is a
+# single value (flags, mostly-constant codes) gets no fences rather than flagging every other value.
 fn dq_fences(values) {
   xs = dq_sorted_nums(values)
   if len(xs) < 8 { return null }
   q1 = dq_quantile(xs, 0.25)
   q3 = dq_quantile(xs, 0.75)
   iqr = q3 - q1
-  if iqr > 0 { return {"method": "iqr", "lo": q1 - 3 * iqr, "hi": q3 + 3 * iqr, "q1": q1, "q3": q3, "n": len(xs)} }
-  med = dq_quantile(xs, 0.5)
-  dev = []
-  for x in xs { push(dev, abs(x - med)) }
-  mad = dq_quantile(sorted(dev), 0.5)
-  if mad == 0 { return null }
-  w = 3.5 * mad / 0.6745
-  return {"method": "mad", "lo": med - w, "hi": med + w, "median": med, "mad": mad, "n": len(xs)}
+  if iqr <= 0 { return null }
+  return {"method": "iqr", "lo": q1 - 3 * iqr, "hi": q3 + 3 * iqr, "q1": q1, "q3": q3, "n": len(xs)}
 }
 
 fn dq_count_outside(values, f) {
@@ -1350,9 +1345,14 @@ fn dq_rules_get(flag_config, name) {
   loaded = load_config(flag_config)
   t = get_target(loaded["config"], name)
   q = dq_target_quality(t)
-  rules = dq_list(q["rules"])
+  rules = []
   problems = []
-  for r in rules { try { dq_norm_rule(r) } catch e { push(problems, str(e)) } }
+  for r in dq_list(q["rules"]) {
+    c = {}
+    for k in keys(r) { c[k] = r[k] }
+    try { c["id"] = dq_norm_rule(r)["id"] } catch e { push(problems, str(e)) }
+    push(rules, c)
+  }
   return {"target": name, "type": t["type"], "dialect": dq_dialect(t["type"]), "rules": rules, "auto": q["auto"] == null ? true : q["auto"], "path": dq_rules_file(loaded, name), "problems": problems}
 }
 

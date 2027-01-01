@@ -1,2 +1,6 @@
-import "../lib/backup.killer"
-println("ok")
+p = pathJoin(env_get("TEMP"), "bk_probe1.kore")
+kore_write(p, [{"name": "key", "type": "string"}, {"name": "value", "type": "string"}], [{"key": "a", "value": "1"}, {"key": "b", "value": "2"}])
+t0 = time_ms()
+r = kore_read(p)
+println("kore_read " + str(time_ms() - t0) + " " + str(r))
+deleteFile(p)

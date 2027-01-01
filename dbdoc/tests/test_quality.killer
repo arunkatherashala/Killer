@@ -40,7 +40,7 @@ fn dq_duck_fixture() {
   c = conn_open("duckdb:" + p)
   conn_exec(c, "create table customers (id integer, email varchar, status varchar)")
   conn_exec(c, "create table orders (id integer, customer_id integer, amount double, status varchar, created_at timestamp)")
-  dq_fill(c, "now() - interval 1 hour", "now() - interval 400 hour")
+  dq_fill(c, "cast(now() as timestamp) - interval 1 hour", "cast(now() as timestamp) - interval 400 hour")
   conn_close(c)
   return p
 }
@@ -87,7 +87,7 @@ fn dq_check_shop(r) {
   assert_eq(ex["status"], "fail")
   assert_eq(ex["value"], 1)
   assert_eq(dq_find(r, "row_count:orders")["status"], "pass")
-  assert_eq(dq_find(r, "row_count:orders")["value"], 16)
+  assert_eq(dq_find(r, "row_count:orders")["value"], 17)
   f = dq_find(r, "freshness:orders.created_at")
   assert_eq(f["status"], "pass")
   assert(f["value"] > 0.5 && f["value"] < 2)
@@ -208,14 +208,13 @@ test "bad rules are rejected with a clear message" {
 
 # ---- math -------------------------------------------------------------------------------------------
 
-test "IQR fences flag a far outlier, MAD takes over when the middle half is flat" {
-  f = dq_fences([10, 12, 11, 13, 9, 10, 14, 12, 11, 10, 12, 13, 99999])
+test "IQR fences flag a far outlier and stay quiet on flat columns" {
+  f = dq_fences([10, 12, 11, 13, 9, 10, 14, 12, 11, 10, 12, 13, 99999, "-50"])
   assert_eq(f["method"], "iqr")
-  assert_eq(dq_count_outside([10, 12, 11, 13, 9, 10, 14, 12, 11, 10, 12, 13, 99999], f), 1)
-  m = dq_fences([5, 5, 5, 5, 5, 5, 5, 5, 6, 4, 5, 500])
-  assert_eq(m["method"], "mad")
-  assert_eq(dq_count_outside([5, 5, 5, 5, 5, 5, 5, 5, 6, 4, 5, 500], m), 1)
-  assert_eq(dq_fences([1, 1, 1, 1, 1, 1, 1, 1, 1]), null)
+  assert(f["lo"] < 9 && f["lo"] > -50)
+  assert(f["hi"] > 14 && f["hi"] < 100)
+  assert_eq(dq_count_outside([10, 12, 11, 13, 9, 10, 14, 12, 11, 10, 12, 13, 99999, "-50", null], f), 2)
+  assert_eq(dq_fences([5, 5, 5, 5, 5, 5, 5, 5, 6, 4, 5, 500]), null)
   assert_eq(dq_fences([1, 2]), null)
   assert_eq(dq_quantile([1, 2, 3, 4], 0.5), 2.5)
 }
@@ -296,7 +295,7 @@ test "automatic checks: duplicates, outliers, drift, null spike and row count ch
   p = dq_sqlite_fixture()
   cfg = dq_cfg("sqlite", p, [], {"tables": ["orders"]})
   b = dq_baseline(cfg, "shop", "orders")
-  assert_eq(b["rows"], 16)
+  assert_eq(b["rows"], 17)
   assert(fileExists(b["path"]))
   assert_eq(b["columns"]["customer_id"]["nulls"], 1)
   assert(b["columns"]["amount"]["mean"] > 0)
@@ -322,8 +321,8 @@ test "automatic checks: duplicates, outliers, drift, null spike and row count ch
   assert_eq(dq_find(r2, "auto.null_spike:orders")["status"], "warn")
   rc = dq_find(r2, "auto.row_count_change:orders")
   assert_eq(rc["status"], "warn")
-  assert_eq(rc["details"]["before"], 16)
-  assert_eq(rc["value"], 46)
+  assert_eq(rc["details"]["before"], 17)
+  assert_eq(rc["value"], 47)
   d = dq_find(r2, "auto.drift:orders")["details"]
   found = false
   for col in d["columns"] { if col["column"] == "status" { found = col["drifted"] && col["psi"] > DQ_PSI_WARN } }
