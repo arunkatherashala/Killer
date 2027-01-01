@@ -67,6 +67,7 @@ pub mod lsp_server;
 // CORE VM MODULES: Required by optimization_engine and vm (v4.3)
 pub mod allocation_pool;
 pub mod ast;
+pub mod kie; // KIE v0.1: Killer Infrastructure Engine (K-IR, plan, state, provider, policy)
 pub mod bytecode;
 pub mod call_site_cache;
 pub mod data_quality;
