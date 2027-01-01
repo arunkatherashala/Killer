@@ -24,7 +24,9 @@ pub struct Observed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderError(pub String);
 impl fmt::Display for ProviderError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "provider error: {}", self.0) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "provider error: {}", self.0)
+    }
 }
 impl std::error::Error for ProviderError {}
 
@@ -49,10 +51,14 @@ pub struct MockProvider {
     pub calls: Vec<String>,
 }
 impl MockProvider {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
     /// Simulate out-of-band change (drift) directly in the "cloud".
     pub fn inject_drift(&mut self, provider_id: &str, key: &str, value: Value) {
-        if let Some(o) = self.store.get_mut(provider_id) { o.props.insert(key.to_string(), value); }
+        if let Some(o) = self.store.get_mut(provider_id) {
+            o.props.insert(key.to_string(), value);
+        }
     }
     fn gate(&mut self, op: &str, id: &str) -> Result<(), ProviderError> {
         self.calls.push(format!("{} {}", op, id));
@@ -64,7 +70,9 @@ impl MockProvider {
     }
 }
 impl Provider for MockProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             resource_types: vec!["mock.bucket".into(), "mock.queue".into(), "aws.s3.bucket".into()],
@@ -80,7 +88,10 @@ impl Provider for MockProvider {
         if self.store.contains_key(&pid) {
             return Err(ProviderError(format!("already exists: {}", pid)));
         }
-        let obs = Observed { provider_id: pid.clone(), props: r.props.clone() };
+        let obs = Observed {
+            provider_id: pid.clone(),
+            props: r.props.clone(),
+        };
         self.store.insert(pid, obs.clone());
         Ok(obs)
     }
@@ -89,7 +100,10 @@ impl Provider for MockProvider {
     }
     fn update(&mut self, r: &Resource, provider_id: &str) -> Result<Observed, ProviderError> {
         self.gate("update", &r.id)?;
-        let obs = Observed { provider_id: provider_id.to_string(), props: r.props.clone() };
+        let obs = Observed {
+            provider_id: provider_id.to_string(),
+            props: r.props.clone(),
+        };
         self.store.insert(provider_id.to_string(), obs.clone());
         Ok(obs)
     }
@@ -99,7 +113,9 @@ impl Provider for MockProvider {
         Ok(())
     }
     fn import(&mut self, _t: &str, provider_id: &str) -> Result<Observed, ProviderError> {
-        self.store.get(provider_id).cloned()
+        self.store
+            .get(provider_id)
+            .cloned()
             .ok_or_else(|| ProviderError(format!("not found for import: {}", provider_id)))
     }
 }

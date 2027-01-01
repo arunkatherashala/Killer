@@ -17,7 +17,11 @@ pub fn topo_order(system: &System) -> Result<Vec<String>, CycleError> {
     let mut indeg: BTreeMap<String, usize> = BTreeMap::new();
     let mut dependents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for r in system.resources.values() {
-        let deps: Vec<&String> = r.depends_on.iter().filter(|d| system.resources.contains_key(*d)).collect();
+        let deps: Vec<&String> = r
+            .depends_on
+            .iter()
+            .filter(|d| system.resources.contains_key(*d))
+            .collect();
         indeg.insert(r.id.clone(), deps.len());
         for d in deps {
             dependents.entry(d.clone()).or_default().insert(r.id.clone());
@@ -30,9 +34,12 @@ pub fn topo_order(system: &System) -> Result<Vec<String>, CycleError> {
         out.push(id.clone());
         if let Some(ds) = dependents.get(&id) {
             for d in ds {
-                let e = indeg.get_mut(d).expect("dependent in indeg");
-                *e -= 1;
-                if *e == 0 { ready.insert(d.clone()); }
+                if let Some(e) = indeg.get_mut(d) {
+                    *e -= 1;
+                    if *e == 0 {
+                        ready.insert(d.clone());
+                    }
+                }
             }
         }
     }
@@ -49,11 +56,15 @@ pub fn dependency_path(system: &System, id: &str) -> Vec<String> {
     let mut stack = vec![id.to_string()];
     let mut order = Vec::new();
     while let Some(cur) = stack.pop() {
-        if !seen.insert(cur.clone()) { continue; }
+        if !seen.insert(cur.clone()) {
+            continue;
+        }
         order.push(cur.clone());
         if let Some(r) = system.resources.get(&cur) {
             // push reversed so traversal is in sorted order
-            for d in r.depends_on.iter().rev() { stack.push(d.clone()); }
+            for d in r.depends_on.iter().rev() {
+                stack.push(d.clone());
+            }
         }
     }
     order

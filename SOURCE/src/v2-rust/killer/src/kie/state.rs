@@ -31,32 +31,58 @@ pub struct State {
 }
 impl State {
     pub fn new(system: &str) -> Self {
-        State { version: STATE_VERSION, system: system.to_string(), resources: BTreeMap::new(), journal: Vec::new() }
+        State {
+            version: STATE_VERSION,
+            system: system.to_string(),
+            resources: BTreeMap::new(),
+            journal: Vec::new(),
+        }
     }
     pub fn record(&mut self, action: &str, resource_id: &str, detail: &str) {
         let seq = self.journal.len() as u64 + 1;
-        self.journal.push(JournalEntry { seq, action: action.into(), resource_id: resource_id.into(), detail: detail.into() });
+        self.journal.push(JournalEntry {
+            seq,
+            action: action.into(),
+            resource_id: resource_id.into(),
+            detail: detail.into(),
+        });
     }
     /// Deterministic text encoding (sorted keys everywhere).
     pub fn encode(&self) -> String {
         let mut s = format!("kie-state v{}\nsystem {}\n", self.version, esc(&self.system));
         for (id, r) in &self.resources {
-            s.push_str(&format!("resource {} {} {} protected={}\n", esc(id), esc(&r.resource_type), esc(&r.provider_id), r.protected));
+            s.push_str(&format!(
+                "resource {} {} {} protected={}\n",
+                esc(id),
+                esc(&r.resource_type),
+                esc(&r.provider_id),
+                r.protected
+            ));
             for (k, v) in &r.props {
                 s.push_str(&format!("prop {} {} {}\n", esc(id), esc(k), esc(&v.render())));
             }
         }
         for j in &self.journal {
-            s.push_str(&format!("journal {} {} {} {}\n", j.seq, esc(&j.action), esc(&j.resource_id), esc(&j.detail)));
+            s.push_str(&format!(
+                "journal {} {} {} {}\n",
+                j.seq,
+                esc(&j.action),
+                esc(&j.resource_id),
+                esc(&j.detail)
+            ));
         }
         s
     }
     pub fn decode(text: &str) -> Result<State, StateError> {
         let mut lines = text.lines();
         let header = lines.next().ok_or(StateError::Empty)?;
-        let version: u32 = header.strip_prefix("kie-state v")
-            .and_then(|v| v.trim().parse().ok()).ok_or(StateError::BadHeader(header.to_string()))?;
-        if version > STATE_VERSION { return Err(StateError::FutureVersion(version)); }
+        let version: u32 = header
+            .strip_prefix("kie-state v")
+            .and_then(|v| v.trim().parse().ok())
+            .ok_or(StateError::BadHeader(header.to_string()))?;
+        if version > STATE_VERSION {
+            return Err(StateError::FutureVersion(version));
+        }
         let mut state = State::new("");
         state.version = version;
         // v1 props were stored without provider_id/protected on the resource line.
@@ -65,16 +91,26 @@ impl State {
             match parts.first().map(|s| s.as_str()) {
                 Some("system") if parts.len() == 2 => state.system = parts[1].clone(),
                 Some("resource") if version >= 2 && parts.len() == 5 => {
-                    state.resources.insert(parts[1].clone(), StateResource {
-                        resource_type: parts[2].clone(), provider_id: parts[3].clone(),
-                        props: BTreeMap::new(), protected: parts[4] == "protected=true",
-                    });
+                    state.resources.insert(
+                        parts[1].clone(),
+                        StateResource {
+                            resource_type: parts[2].clone(),
+                            provider_id: parts[3].clone(),
+                            props: BTreeMap::new(),
+                            protected: parts[4] == "protected=true",
+                        },
+                    );
                 }
                 Some("resource") if version == 1 && parts.len() == 3 => {
-                    state.resources.insert(parts[1].clone(), StateResource {
-                        resource_type: parts[2].clone(), provider_id: String::new(),
-                        props: BTreeMap::new(), protected: false,
-                    });
+                    state.resources.insert(
+                        parts[1].clone(),
+                        StateResource {
+                            resource_type: parts[2].clone(),
+                            provider_id: String::new(),
+                            props: BTreeMap::new(),
+                            protected: false,
+                        },
+                    );
                 }
                 Some("prop") if parts.len() == 4 => {
                     if let Some(r) = state.resources.get_mut(&parts[1]) {
@@ -83,8 +119,10 @@ impl State {
                 }
                 Some("journal") if parts.len() == 5 => {
                     state.journal.push(JournalEntry {
-                        seq: parts[1].parse().unwrap_or(0), action: parts[2].clone(),
-                        resource_id: parts[3].clone(), detail: parts[4].clone(),
+                        seq: parts[1].parse().unwrap_or(0),
+                        action: parts[2].clone(),
+                        resource_id: parts[3].clone(),
+                        detail: parts[4].clone(),
                     });
                 }
                 _ => return Err(StateError::BadLine(line.to_string())),
@@ -97,7 +135,9 @@ impl State {
     pub fn migrate(mut self) -> State {
         if self.version < 2 {
             for (id, r) in self.resources.iter_mut() {
-                if r.provider_id.is_empty() { r.provider_id = id.clone(); }
+                if r.provider_id.is_empty() {
+                    r.provider_id = id.clone();
+                }
             }
             self.record("migrate", "", &format!("v{} -> v{}", self.version, STATE_VERSION));
             self.version = STATE_VERSION;
@@ -107,7 +147,12 @@ impl State {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StateError { Empty, BadHeader(String), BadLine(String), FutureVersion(u32) }
+pub enum StateError {
+    Empty,
+    BadHeader(String),
+    BadLine(String),
+    FutureVersion(u32),
+}
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -129,7 +174,9 @@ fn split_esc(line: &str) -> Vec<String> {
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         match c {
-            ' ' => { out.push(std::mem::take(&mut cur)); }
+            ' ' => {
+                out.push(std::mem::take(&mut cur));
+            }
             '\\' => match chars.next() {
                 Some('s') => cur.push(' '),
                 Some('n') => cur.push('\n'),
@@ -143,9 +190,15 @@ fn split_esc(line: &str) -> Vec<String> {
     out
 }
 fn parse_value(s: &str) -> Value {
-    if s == "true" { return Value::Bool(true); }
-    if s == "false" { return Value::Bool(false); }
-    if let Ok(i) = s.parse::<i64>() { return Value::Int(i); }
+    if s == "true" {
+        return Value::Bool(true);
+    }
+    if s == "false" {
+        return Value::Bool(false);
+    }
+    if let Ok(i) = s.parse::<i64>() {
+        return Value::Int(i);
+    }
     if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
         // render() used {:?}; unescape the common cases
         let inner = &s[1..s.len() - 1];
@@ -157,12 +210,16 @@ fn parse_value(s: &str) -> Value {
 /// Single-writer lock token. Real deployments back this with a remote lock;
 /// the semantics (one holder, explicit release) are fixed here in v0.1.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StateLock { pub holder: String }
+pub struct StateLock {
+    pub holder: String,
+}
 impl StateLock {
     pub fn acquire(current: &Option<StateLock>, holder: &str) -> Result<StateLock, String> {
         match current {
             Some(l) if l.holder != holder => Err(format!("state locked by {}", l.holder)),
-            _ => Ok(StateLock { holder: holder.to_string() }),
+            _ => Ok(StateLock {
+                holder: holder.to_string(),
+            }),
         }
     }
 }

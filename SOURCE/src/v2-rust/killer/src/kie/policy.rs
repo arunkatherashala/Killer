@@ -2,16 +2,11 @@
 use super::plan::{Action, Plan};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Policy {
     pub allow_delete: bool,
     pub protected_types: BTreeSet<String>,
     pub max_changes: Option<usize>,
-}
-impl Default for Policy {
-    fn default() -> Self {
-        Policy { allow_delete: false, protected_types: BTreeSet::new(), max_changes: None }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,13 +17,19 @@ pub fn evaluate(policy: &Policy, plan: &Plan) -> Vec<Violation> {
     let changes = plan.steps.iter().filter(|s| s.action != Action::Noop).count();
     if let Some(max) = policy.max_changes {
         if changes > max {
-            out.push(Violation(format!("plan has {} changes, policy max is {}", changes, max)));
+            out.push(Violation(format!(
+                "plan has {} changes, policy max is {}",
+                changes, max
+            )));
         }
     }
     for step in &plan.steps {
         if step.action == Action::Delete || step.action == Action::Replace {
             if !policy.allow_delete {
-                out.push(Violation(format!("delete of {} not allowed by policy", step.resource_id)));
+                out.push(Violation(format!(
+                    "delete of {} not allowed by policy",
+                    step.resource_id
+                )));
             }
             if step.protected {
                 out.push(Violation(format!("{} is delete-protected", step.resource_id)));

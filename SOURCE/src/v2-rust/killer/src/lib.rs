@@ -67,13 +67,13 @@ pub mod lsp_server;
 // CORE VM MODULES: Required by optimization_engine and vm (v4.3)
 pub mod allocation_pool;
 pub mod ast;
-pub mod kie; // KIE v0.1: Killer Infrastructure Engine (K-IR, plan, state, provider, policy)
 pub mod bytecode;
 pub mod call_site_cache;
 pub mod data_quality;
 pub mod instruction_cache;
 pub mod jit_compiler;
 pub mod jit_x86; // Native x86-64 JIT: hot loop detection + machine code generation
+pub mod kie; // KIE v0.1: Killer Infrastructure Engine (K-IR, plan, state, provider, policy)
 pub mod kstr;
 pub mod loop_pattern_detection;
 pub mod nanbox; // NaN-boxing: 8-byte inline scalars, zero heap alloc for f64/bool/trit

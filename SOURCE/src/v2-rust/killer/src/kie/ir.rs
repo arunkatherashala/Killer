@@ -12,7 +12,9 @@ pub enum Value {
     Map(BTreeMap<String, Value>),
 }
 impl Value {
-    pub fn s(v: &str) -> Self { Value::Str(v.to_string()) }
+    pub fn s(v: &str) -> Self {
+        Value::Str(v.to_string())
+    }
     /// Deterministic rendering (BTreeMap keys are sorted).
     pub fn render(&self) -> String {
         match self {
@@ -20,7 +22,13 @@ impl Value {
             Value::Int(i) => i.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::List(l) => format!("[{}]", l.iter().map(|v| v.render()).collect::<Vec<_>>().join(",")),
-            Value::Map(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}={}", k, v.render())).collect::<Vec<_>>().join(",")),
+            Value::Map(m) => format!(
+                "{{{}}}",
+                m.iter()
+                    .map(|(k, v)| format!("{}={}", k, v.render()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
         }
     }
 }
@@ -47,9 +55,18 @@ impl Resource {
             protected: false,
         }
     }
-    pub fn prop(mut self, k: &str, v: Value) -> Self { self.props.insert(k.to_string(), v); self }
-    pub fn depends(mut self, id: &str) -> Self { self.depends_on.insert(id.to_string()); self }
-    pub fn protected(mut self) -> Self { self.protected = true; self }
+    pub fn prop(mut self, k: &str, v: Value) -> Self {
+        self.props.insert(k.to_string(), v);
+        self
+    }
+    pub fn depends(mut self, id: &str) -> Self {
+        self.depends_on.insert(id.to_string());
+        self
+    }
+    pub fn protected(mut self) -> Self {
+        self.protected = true;
+        self
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -68,8 +85,9 @@ impl fmt::Display for IrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             IrError::DuplicateResource(id) => write!(f, "duplicate resource id: {}", id),
-            IrError::UnknownDependency { resource, dependency } =>
-                write!(f, "resource {} depends on unknown {}", resource, dependency),
+            IrError::UnknownDependency { resource, dependency } => {
+                write!(f, "resource {} depends on unknown {}", resource, dependency)
+            }
             IrError::InvalidId(id) => write!(f, "invalid resource id: {}", id),
         }
     }
@@ -77,7 +95,12 @@ impl fmt::Display for IrError {
 impl std::error::Error for IrError {}
 
 impl System {
-    pub fn new(name: &str) -> Self { System { name: name.to_string(), resources: BTreeMap::new() } }
+    pub fn new(name: &str) -> Self {
+        System {
+            name: name.to_string(),
+            resources: BTreeMap::new(),
+        }
+    }
     pub fn add(&mut self, r: Resource) -> Result<(), IrError> {
         if r.resource_type.is_empty() || r.name.is_empty() || r.id != format!("{}.{}", r.resource_type, r.name) {
             return Err(IrError::InvalidId(r.id.clone()));
@@ -92,7 +115,10 @@ impl System {
         for r in self.resources.values() {
             for d in &r.depends_on {
                 if !self.resources.contains_key(d) {
-                    return Err(IrError::UnknownDependency { resource: r.id.clone(), dependency: d.clone() });
+                    return Err(IrError::UnknownDependency {
+                        resource: r.id.clone(),
+                        dependency: d.clone(),
+                    });
                 }
             }
         }

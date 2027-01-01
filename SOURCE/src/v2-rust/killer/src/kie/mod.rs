@@ -28,15 +28,26 @@ mod tests {
 
     fn system() -> System {
         let mut s = System::new("kore-platform");
-        s.add(Resource::new("mock.bucket", "lake")
-            .prop("bucket_name", Value::s("kore-lake"))
-            .prop("versioning", Value::Bool(true))).unwrap();
-        s.add(Resource::new("mock.queue", "jobs")
-            .prop("retention", Value::Int(7))
-            .depends("mock.bucket.lake")).unwrap();
+        s.add(
+            Resource::new("mock.bucket", "lake")
+                .prop("bucket_name", Value::s("kore-lake"))
+                .prop("versioning", Value::Bool(true)),
+        )
+        .unwrap();
+        s.add(
+            Resource::new("mock.queue", "jobs")
+                .prop("retention", Value::Int(7))
+                .depends("mock.bucket.lake"),
+        )
+        .unwrap();
         s
     }
-    fn permissive() -> Policy { Policy { allow_delete: true, ..Default::default() } }
+    fn permissive() -> Policy {
+        Policy {
+            allow_delete: true,
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn duplicate_resource_rejected() {
@@ -48,15 +59,18 @@ mod tests {
     #[test]
     fn unknown_dependency_rejected() {
         let mut s = System::new("x");
-        s.add(Resource::new("mock.queue", "q").depends("mock.bucket.missing")).unwrap();
+        s.add(Resource::new("mock.queue", "q").depends("mock.bucket.missing"))
+            .unwrap();
         assert!(s.validate().is_err());
     }
 
     #[test]
     fn cycle_rejected() {
         let mut s = System::new("x");
-        s.add(Resource::new("mock.bucket", "a").depends("mock.bucket.b")).unwrap();
-        s.add(Resource::new("mock.bucket", "b").depends("mock.bucket.a")).unwrap();
+        s.add(Resource::new("mock.bucket", "a").depends("mock.bucket.b"))
+            .unwrap();
+        s.add(Resource::new("mock.bucket", "b").depends("mock.bucket.a"))
+            .unwrap();
         let state = State::new("x");
         let err = plan(&s, &state, &BTreeMap::new(), &[]).unwrap_err();
         assert!(format!("{}", err).contains("cycle"), "{}", err);
@@ -152,11 +166,18 @@ mod tests {
         let p = plan(&s, &state, &BTreeMap::new(), &[]).unwrap();
         apply(&p, &s, &mut state, &mut provider, &permissive()).unwrap();
         let mut s2 = System::new("kore-platform");
-        s2.add(Resource::new("mock.bucket", "lake")
-            .prop("bucket_name", Value::s("kore-lake-2"))
-            .prop("versioning", Value::Bool(true))).unwrap();
-        s2.add(Resource::new("mock.queue", "jobs")
-            .prop("retention", Value::Int(7)).depends("mock.bucket.lake")).unwrap();
+        s2.add(
+            Resource::new("mock.bucket", "lake")
+                .prop("bucket_name", Value::s("kore-lake-2"))
+                .prop("versioning", Value::Bool(true)),
+        )
+        .unwrap();
+        s2.add(
+            Resource::new("mock.queue", "jobs")
+                .prop("retention", Value::Int(7))
+                .depends("mock.bucket.lake"),
+        )
+        .unwrap();
         let observed = refresh(&mut provider, &state).unwrap();
         let caps = provider.capabilities();
         let p2 = plan(&s2, &state, &observed, &caps.replace_on_change).unwrap();
@@ -173,7 +194,10 @@ mod tests {
         apply(&p, &s, &mut state, &mut provider, &permissive()).unwrap();
         let decoded = State::decode(&state.encode()).unwrap();
         assert_eq!(decoded.resources.len(), 2);
-        assert_eq!(decoded.resources["mock.bucket.lake"].props["bucket_name"], Value::s("kore-lake"));
+        assert_eq!(
+            decoded.resources["mock.bucket.lake"].props["bucket_name"],
+            Value::s("kore-lake")
+        );
         // v1 state migrates to v2.
         let v1 = "kie-state v1\nsystem kore-platform\nresource mock.bucket.lake mock.bucket\nprop mock.bucket.lake versioning true\n";
         let migrated = State::decode(v1).unwrap();
@@ -195,47 +219,102 @@ mod tests {
 
     #[test]
     fn sha256_known_vectors() {
-        assert_eq!(super::sha256::sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert_eq!(super::sha256::sha256_hex(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            super::sha256::sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            super::sha256::sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
     #[test]
     fn sigv4_aws_documented_example() {
         // AWS's own documented SigV4 example (IAM ListUsers): exact signature.
-        let creds = super::aws::Credentials{access_key:"AKIDEXAMPLE".into(),
-            secret_key:"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(), session_token:None};
+        let creds = super::aws::Credentials {
+            access_key: "AKIDEXAMPLE".into(),
+            secret_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(),
+            session_token: None,
+        };
         let headers = vec![
-            ("content-type".to_string(), "application/x-www-form-urlencoded; charset=utf-8".to_string()),
+            (
+                "content-type".to_string(),
+                "application/x-www-form-urlencoded; charset=utf-8".to_string(),
+            ),
             ("host".to_string(), "iam.amazonaws.com".to_string()),
-            ("x-amz-date".to_string(), "20150830T123600Z".to_string())];
-        let a = super::aws::sigv4_sign(&creds, "us-east-1", "iam", "GET", "/",
-            "Action=ListUsers&Version=2010-05-08", &headers,
-            &super::sha256::sha256_hex(b""), "20150830T123600Z");
-        assert_eq!(a, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, \
+            ("x-amz-date".to_string(), "20150830T123600Z".to_string()),
+        ];
+        let a = super::aws::sigv4_sign(
+            &creds,
+            "us-east-1",
+            "iam",
+            "GET",
+            "/",
+            "Action=ListUsers&Version=2010-05-08",
+            &headers,
+            &super::sha256::sha256_hex(b""),
+            "20150830T123600Z",
+        );
+        assert_eq!(
+            a,
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, \
             SignedHeaders=content-type;host;x-amz-date, \
-            Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7");
+            Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
+        );
         assert!(!format!("{:?}", creds).contains("wJalr")); // secret never in Debug
     }
     #[test]
     fn sigv4_session_token_is_signed_header() {
-        let base = super::aws::Credentials{access_key:"AKIDEXAMPLE".into(),
-            secret_key:"secret".into(), session_token:None};
-        let with = super::aws::Credentials{session_token:Some("TOKEN123".into()), ..base.clone()};
-        let a = super::aws::sigv4_authorization(&base,"us-east-1","s3","GET",
-            "b.s3.us-east-1.amazonaws.com","/","", "", "20270101T000000Z");
-        let b = super::aws::sigv4_authorization(&with,"us-east-1","s3","GET",
-            "b.s3.us-east-1.amazonaws.com","/","", "", "20270101T000000Z");
-        assert!(b.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token"), "{}", b);
+        let base = super::aws::Credentials {
+            access_key: "AKIDEXAMPLE".into(),
+            secret_key: "secret".into(),
+            session_token: None,
+        };
+        let with = super::aws::Credentials {
+            session_token: Some("TOKEN123".into()),
+            ..base.clone()
+        };
+        let a = super::aws::sigv4_authorization(
+            &base,
+            "us-east-1",
+            "s3",
+            "GET",
+            "b.s3.us-east-1.amazonaws.com",
+            "/",
+            "",
+            "",
+            "20270101T000000Z",
+        );
+        let b = super::aws::sigv4_authorization(
+            &with,
+            "us-east-1",
+            "s3",
+            "GET",
+            "b.s3.us-east-1.amazonaws.com",
+            "/",
+            "",
+            "",
+            "20270101T000000Z",
+        );
+        assert!(
+            b.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token"),
+            "{}",
+            b
+        );
         assert_ne!(a, b); // token changes the signature, not just an unsigned header
-        // S3 call carries the token header itself.
+                          // S3 call carries the token header itself.
         use super::aws::{HttpResponse, MockTransport, S3Provider};
         use super::provider::Provider;
         let mut p = S3Provider::new(MockTransport::default(), with, "us-east-1");
         p.amz_date = "20270101T000000Z".into();
-        p.transport.responses = vec![HttpResponse{status:404, body:String::new()}];
+        p.transport.responses = vec![HttpResponse {
+            status: 404,
+            body: String::new(),
+        }];
         assert!(p.read("aws.s3.bucket", "s3://gone-bucket").unwrap().is_none());
-        assert!(p.transport.requests[0].headers.iter()
+        assert!(p.transport.requests[0]
+            .headers
+            .iter()
             .any(|(k, v)| k == "x-amz-security-token" && v == "TOKEN123"));
     }
     #[test]
@@ -252,8 +331,12 @@ mod tests {
     fn https_transport_refuses_plain_http() {
         use super::aws::{HttpRequest, HttpTransport, HttpsTransport};
         let mut t = HttpsTransport::default();
-        let req = HttpRequest{method:"GET".into(), url:"http://example.com/".into(),
-            headers:vec![], body:String::new()};
+        let req = HttpRequest {
+            method: "GET".into(),
+            url: "http://example.com/".into(),
+            headers: vec![],
+            body: String::new(),
+        };
         let err = t.send(&req).unwrap_err();
         assert!(format!("{}", err).contains("non-https"), "{}", err);
     }
@@ -261,11 +344,17 @@ mod tests {
     fn s3_provider_mock_http_create_read_delete() {
         use super::aws::{Credentials, HttpResponse, MockTransport, S3Provider};
         use super::provider::Provider;
-        let creds = Credentials{access_key:"AKIDEXAMPLE".into(), secret_key:"secret".into(), session_token:None};
-        let mut tags = BTreeMap::new(); tags.insert("env".to_string(), Value::s("prod"));
-        let r = Resource::new("aws.s3.bucket","lake")
+        let creds = Credentials {
+            access_key: "AKIDEXAMPLE".into(),
+            secret_key: "secret".into(),
+            session_token: None,
+        };
+        let mut tags = BTreeMap::new();
+        tags.insert("env".to_string(), Value::s("prod"));
+        let r = Resource::new("aws.s3.bucket", "lake")
             .prop("bucket_name", Value::s("kore-lake-123"))
-            .prop("versioning", Value::Bool(true)).prop("tags", Value::Map(tags));
+            .prop("versioning", Value::Bool(true))
+            .prop("tags", Value::Map(tags));
         let mut p = S3Provider::new(MockTransport::default(), creds, "ap-south-1");
         let obs = p.create(&r).unwrap();
         assert_eq!(obs.provider_id, "s3://kore-lake-123");
@@ -275,23 +364,42 @@ mod tests {
         assert!(reqs[0].body.contains("ap-south-1"));
         assert!(reqs[1].url.contains("versioning") && reqs[1].body.contains("Enabled"));
         assert!(reqs[2].body.contains("prod"));
-        assert!(reqs.iter().all(|q| q.headers.iter().any(|(k,v)| k=="authorization" && v.starts_with("AWS4-HMAC-SHA256"))));
+        assert!(reqs.iter().all(|q| q
+            .headers
+            .iter()
+            .any(|(k, v)| k == "authorization" && v.starts_with("AWS4-HMAC-SHA256"))));
         // read: HEAD 200, versioning Enabled, tagging XML
         p.transport.responses = vec![
-            HttpResponse{status:200, body:String::new()},
-            HttpResponse{status:200, body:"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>".into()},
-            HttpResponse{status:200, body:"<Tagging><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tagging>".into()}];
+            HttpResponse {
+                status: 200,
+                body: String::new(),
+            },
+            HttpResponse {
+                status: 200,
+                body: "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>".into(),
+            },
+            HttpResponse {
+                status: 200,
+                body: "<Tagging><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tagging>".into(),
+            },
+        ];
         let read = p.read("aws.s3.bucket", "s3://kore-lake-123").unwrap().unwrap();
         assert_eq!(read.props["versioning"], Value::Bool(true));
         // 404 -> None (drift/deleted outside)
-        p.transport.responses = vec![HttpResponse{status:404, body:String::new()}];
+        p.transport.responses = vec![HttpResponse {
+            status: 404,
+            body: String::new(),
+        }];
         assert!(p.read("aws.s3.bucket", "s3://gone-bucket").unwrap().is_none());
         // invalid bucket name rejected before any HTTP
-        let bad = Resource::new("aws.s3.bucket","x").prop("bucket_name", Value::s("Bad_Name!"));
+        let bad = Resource::new("aws.s3.bucket", "x").prop("bucket_name", Value::s("Bad_Name!"));
         assert!(p.create(&bad).is_err());
         // non-empty delete error surfaces loudly
-        p.transport.responses = vec![HttpResponse{status:409, body:"<Error><Code>BucketNotEmpty</Code></Error>".into()}];
-        assert!(format!("{}", p.delete("aws.s3.bucket","s3://kore-lake-123").unwrap_err()).contains("BucketNotEmpty"));
+        p.transport.responses = vec![HttpResponse {
+            status: 409,
+            body: "<Error><Code>BucketNotEmpty</Code></Error>".into(),
+        }];
+        assert!(format!("{}", p.delete("aws.s3.bucket", "s3://kore-lake-123").unwrap_err()).contains("BucketNotEmpty"));
     }
     #[test]
     fn syntax_lowers_to_kir_and_plans() {
