@@ -1,0 +1,330 @@
+# Security center: a read-only look at who can do what in each database, a ranked list of risky
+# settings with a concrete fix for each, and an audit trail built from dbdoc's own activity log.
+#
+#   sec_scan(cfg, name, opts)   -> {target, type, score 0-100, grade, findings, principals, grants,
+#                                   settings, sessions, session_groups, notes, ms}
+#        findings: [{id, severity, area, text, evidence, fix, fix_sql}]  (worst first)
+#   sec_principals(cfg, name)   -> [{name, kind, login, superuser, admin, expires, host, auth, locked, builtin, member_of}]
+#   sec_grants(cfg, name)       -> [{grantee, object, object_type, privilege, grantable, source}]
+#   sec_checks(model, ctx)      -> ranked findings for a collected model (pure, used by the tests)
+#   sec_access(cfg, name, opts) -> {principals, grants, matrix, chain}   (opts: user, table)
+#   sec_audit(cfg, opts)        -> {events, counts, sessions, db_audit}  (opts: target, since)
+#
+# Nothing here changes a database: catalog reads go through READ ONLY transactions or the normal
+# read guards, and every fix is only shown (never run). Credentials are never part of the output.
+
+import "pii.killer"
+import "monitor.killer"
+
+SEC_WEIGHTS = {"critical": 25, "high": 12, "medium": 5, "low": 2, "info": 0}
+SEC_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+SEC_SEVERITIES = ["critical", "high", "medium", "low", "info"]
+SEC_DEFAULT_NAMES = ["test", "tester", "guest", "demo", "admin", "user", "tmp", "temp", "scott", "dbuser", "sample", "default", "anonymous", "root_test"]
+SEC_SECRET_KEYS = ["password", "pass", "pwd", "secret", "token", "api_key", "apikey", "client_secret", "private_key", "access_key", "secret_key"]
+SEC_AUDIT_ACTIONS = ["write", "exec", "export", "restore", "backup", "discover", "tunnel", "update", "saved", "security", "access", "audit", "snapshot", "replay"]
+SEC_IDLE_TX_S = 60
+SEC_MAX_SUPERUSERS = 2
+SEC_MAX_ADMINS = 5
+SEC_BROAD_MEMBERS = 5
+
+# ---- small helpers -------------------------------------------------------------------------------
+
+# Row values from command-line clients may arrive as text ("1", "YES", "t"), so read them loosely.
+fn sec_truthy(v) {
+  if v == null { return false }
+  if type(v) == "bool" { return v }
+  if type(v) == "number" { return v != 0 }
+  s = lower(trim(str(v)))
+  return s in ["1", "t", "true", "y", "yes", "on", "enabled"]
+}
+
+fn sec_get(row, key) {
+  if row == null { return null }
+  if contains(row, key) { return row[key] }
+  lk = lower(key)
+  for k in keys(row) { if lower(k) == lk { return row[k] } }
+  return null
+}
+
+fn sec_str(row, key) {
+  v = sec_get(row, key)
+  if v == null { return "" }
+  return str(v)
+}
+
+fn sec_num(v) {
+  if v == null { return 0 }
+  if type(v) == "number" { return v }
+  s = trim(str(v))
+  if s == "" { return 0 }
+  try { return float(s) } catch e { return 0 }
+}
+
+fn sec_is_local_host(h) {
+  s = lower(trim(str(h)))
+  return s == "" || s == "localhost" || s == "127.0.0.1" || s == "::1" || s == "[::1]" || starts_with(s, "127.") || s == "local" || s == "samehost" || s == "samenet" || starts_with(s, "/") || starts_with(s, "[local]")
+}
+
+fn sec_finding(id, severity, area, text, evidence, fix, fix_sql=null) {
+  return {"id": id, "severity": severity, "area": area, "text": text, "evidence": evidence, "fix": fix, "fix_sql": fix_sql}
+}
+
+fn sec_rank_of(sev) {
+  r = SEC_RANK[sev]
+  if r == null { return 9 }
+  return r
+}
+
+fn sec_rank_findings(findings) {
+  keyed = []
+  i = 0
+  for f in findings {
+    push(keyed, {"k": sec_rank_of(f["severity"]) * 100000 + i, "f": f})
+    i = i + 1
+  }
+  out = []
+  for x in sorted(keyed, fn(x) { return x["k"] }) { push(out, x["f"]) }
+  return out
+}
+
+fn sec_score(findings) {
+  total = 0
+  for f in findings {
+    w = SEC_WEIGHTS[f["severity"]]
+    if w != null { total = total + w }
+  }
+  s = 100 - total
+  if s < 0 { s = 0 }
+  return s
+}
+
+fn sec_grade(score) {
+  if score >= 90 { return "A" }
+  if score >= 80 { return "B" }
+  if score >= 65 { return "C" }
+  if score >= 50 { return "D" }
+  return "F"
+}
+
+fn sec_counts(findings) {
+  c = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+  for f in findings { if contains(c, f["severity"]) { c[f["severity"]] = c[f["severity"]] + 1 } }
+  return c
+}
+
+fn sec_principal(name, kind) {
+  return {"name": name, "kind": kind, "login": true, "superuser": false, "admin": false, "expires": null, "host": null, "auth": null, "locked": false, "builtin": false, "member_of": [], "empty_password": false}
+}
+
+fn sec_grant(grantee, object, object_type, privilege, grantable, source) {
+  return {"grantee": grantee, "object": object, "object_type": object_type, "privilege": upper(str(privilege)), "grantable": grantable, "source": source}
+}
+
+fn sec_model(engine) {
+  return {"engine": engine, "principals": [], "grants": [], "settings": {}, "sessions": [], "hba": [], "rls": [], "columns": [], "file": null, "audit": null, "notes": [], "flags": {}}
+}
+
+fn sec_quote_ident(s) {
+  return "\"" + replace(str(s), "\"", "\"\"") + "\""
+}
+
+fn sec_is_default_name(n) {
+  s = lower(trim(str(n)))
+  return s in SEC_DEFAULT_NAMES || starts_with(s, "test_") || ends_with(s, "_test")
+}
+
+fn sec_write_priv(p) {
+  return upper(str(p)) in ["INSERT", "UPDATE", "DELETE", "TRUNCATE", "ALL", "ALL PRIVILEGES", "CONTROL", "ALTER", "DROP", "WRITE", "OWNERSHIP", "MODIFY", "TAKE OWNERSHIP"]
+}
+
+# ---- dbdoc config checks -------------------------------------------------------------------------
+
+# Keys in a target (or its auth block) that hold a secret value inline. Returns [{key, where}] only.
+fn sec_inline_secret_keys(t) {
+  out = []
+  if type(t) != "dict" { return out }
+  for k in keys(t) {
+    v = t[k]
+    lk = lower(k)
+    if lk in SEC_SECRET_KEYS && type(v) == "string" && !blank(v) { push(out, k) }
+    if (lk == "url" || lk == "connection_string" || lk == "dsn" || lk == "uri") && type(v) == "string" {
+      lv = lower(v)
+      if index_of(lv, "password=") >= 0 || index_of(lv, "pwd=") >= 0 || sec_url_has_password(v) { push(out, k + " (embedded password)") }
+    }
+  }
+  a = t["auth"]
+  if type(a) == "dict" {
+    for k in keys(a) {
+      if lower(k) in SEC_SECRET_KEYS && type(a[k]) == "string" && !blank(a[k]) { push(out, "auth." + k) }
+    }
+  }
+  return out
+}
+
+# scheme://user:secret@host counts as an embedded password.
+fn sec_url_has_password(u) {
+  i = index_of(u, "://")
+  if i < 0 { return false }
+  rest = slice(u, i + 3, len(u))
+  at = index_of(rest, "@")
+  if at < 0 { return false }
+  cred = slice(rest, 0, at)
+  c = index_of(cred, ":")
+  return c >= 0 && c < len(cred) - 1
+}
+
+fn sec_read_json_quiet(path) {
+  if blank(path) || !fileExists(path) { return null }
+  try {
+    d = json_parse(readFile(path))
+    if type(d) == "dict" { return d }
+  } catch e { }
+  return null
+}
+
+# Checks of dbdoc's own config for one target (name) or all targets (name null).
+# loaded: the load_config() result {config, path, local}; cfg alone works too (file checks skipped).
+fn sec_config_checks(cfg, loaded, name) {
+  out = []
+  shared = null
+  local_ = null
+  if loaded != null {
+    shared = sec_read_json_quiet(loaded["path"])
+    local_ = sec_read_json_quiet(loaded["local"])
+  }
+  names = name == null ? target_names(cfg) : [name]
+  shared_has_creds = false
+  for n in names {
+    t = section(cfg, "targets")[n]
+    if type(t) != "dict" { continue }
+    st = shared == null ? t : section(shared, "targets")[n]
+    inline_shared = sec_inline_secret_keys(st)
+    inline_all = sec_inline_secret_keys(t)
+    if len(inline_shared) > 0 && shared != null {
+      shared_has_creds = true
+      push(out, sec_finding("cfg_inline_secret", "high", "dbdoc config", f"Target '{n}' keeps a credential inline in the shared config file", "fields: " + join(inline_shared, ", ") + " in " + str(loaded["path"]), "Move it out: use \"auth\": {\"type\": \"env\", \"var\": \"DB_PASSWORD\"} (or type \"secret\" with an AWS secret_id), or at least move it into the *.local.json file that is not shared."))
+    } else if len(inline_all) > 0 {
+      sev = shared == null ? "high" : "medium"
+      wh = shared == null ? "the config" : "the local overlay file"
+      push(out, sec_finding("cfg_inline_secret", sev, "dbdoc config", f"Target '{n}' keeps a credential inline in {wh}", "fields: " + join(inline_all, ", "), "Prefer \"auth\": {\"type\": \"env\", \"var\": \"...\"} or an AWS secret so the value never sits in a file."))
+    }
+    if st != null && !blank(st["user"]) && shared != null { shared_has_creds = true }
+    if t["access"] == "write" && t["prod"] == true {
+      push(out, sec_finding("cfg_write_prod", "high", "dbdoc config", f"Target '{n}' is marked prod and allows writes from dbdoc", "\"access\": \"write\", \"prod\": true", "Keep prod targets read-only; add a separate write target only when needed (and remove it afterwards)."))
+    }
+    d = DRIVERS[t["type"]]
+    if d != null && d["kind"] == "network" {
+      ep = null
+      try { ep = target_endpoint(t) } catch e { ep = null }
+      mode = tls_mode(t)
+      if ep != null && !ep["tunnel"] && !sec_is_local_host(ep["host"]) && mode != "require" {
+        sev = t["prod"] == true ? "high" : "medium"
+        push(out, sec_finding("cfg_tls", sev, "dbdoc config", f"Target '{n}' does not require TLS ({mode})", f"tls mode {mode}, host is not local", "Set \"tls\": {\"mode\": \"require\"} on the target (add \"ca_file\" when the server uses a private CA)."))
+      }
+    }
+  }
+  if loaded != null && shared_has_creds && blank(loaded["local"]) {
+    push(out, sec_finding("cfg_no_local", "low", "dbdoc config", "The shared config file holds user names or credentials and there is no *.local.json overlay", "config: " + str(loaded["path"]), "Move personal fields (user, auth, ports, paths) into " + local_path_for(str(loaded["path"])) + " and keep that file out of version control."))
+  }
+  return out
+}
+
+# ---- file databases ------------------------------------------------------------------------------
+
+SEC_WORLD_PRINCIPALS = ["everyone", "builtin\\users", "nt authority\\authenticated users", "authenticated users", "users", "*s-1-1-0", "*s-1-5-11", "*s-1-5-32-545"]
+
+# icacls output -> [{principal, rights}] plus world_read / world_write.
+fn sec_parse_icacls(text, path) {
+  entries = []
+  first = true
+  for raw in split(replace(str(text), "\r", ""), "\n") {
+    line = raw
+    if first && !blank(path) && starts_with(lower(line), lower(path)) {
+      line = slice(line, len(path), len(line))
+    }
+    line = trim(line)
+    if line == "" || starts_with(lower(line), "successfully processed") { continue }
+    first = false
+    c = index_of(line, ":(")
+    if c <= 0 { continue }
+    push(entries, {"principal": slice(line, 0, c), "rights": slice(line, c + 1, len(line))})
+  }
+  wr = false
+  ww = false
+  who = []
+  for e in entries {
+    if !(lower(e["principal"]) in SEC_WORLD_PRINCIPALS) { continue }
+    r = upper(e["rights"])
+    if index_of(r, "(DENY)") >= 0 { continue }
+    readable = index_of(r, "(R)") >= 0 || index_of(r, "(RX)") >= 0 || index_of(r, "(M)") >= 0 || index_of(r, "(F)") >= 0 || index_of(r, "GR") >= 0 || index_of(r, "RD") >= 0 || index_of(r, "GA") >= 0
+    writable = index_of(r, "(W)") >= 0 || index_of(r, "(M)") >= 0 || index_of(r, "(F)") >= 0 || index_of(r, "GW") >= 0 || index_of(r, "WD") >= 0 || index_of(r, "GA") >= 0
+    if readable || writable { push(who, e["principal"] + ":" + e["rights"]) }
+    if readable { wr = true }
+    if writable { ww = true }
+  }
+  return {"entries": entries, "world_read": wr, "world_write": ww, "world": who}
+}
+
+# `ls -ln` line -> {mode, owner_uid, world_read, world_write}.
+fn sec_parse_ls_mode(line) {
+  s = trim(str(line))
+  parts = []
+  for p in split(s, " ") { if p != "" { push(parts, p) } }
+  if len(parts) == 0 || len(parts[0]) < 10 { return null }
+  mode = parts[0]
+  other_r = slice(mode, 7, 8) == "r"
+  other_w = slice(mode, 8, 9) == "w"
+  group_w = slice(mode, 5, 6) == "w"
+  owner = len(parts) > 2 ? parts[2] : null
+  return {"mode": slice(mode, 0, 10), "owner_uid": owner, "world_read": other_r, "world_write": other_w, "group_write": group_w, "world": other_r || other_w ? ["other:" + slice(mode, 7, 10)] : []}
+}
+
+fn sec_windows() {
+  return env_get("OS") == "Windows_NT"
+}
+
+# Live permission check of a file database (sqlite/duckdb/kore).
+fn sec_file_info(path) {
+  info = {"path": path, "exists": fileExists(path), "world_read": false, "world_write": false, "world": [], "owner": null, "mode": null, "note": null}
+  if !info["exists"] { return info }
+  try {
+    if sec_windows() {
+      r = proc_run(["icacls", path], {"timeout_ms": 15000})
+      if r["code"] != 0 {
+        info["note"] = "icacls failed: " + trim(str(r["stderr"]))
+        return info
+      }
+      p = sec_parse_icacls(r["stdout"], path)
+      info["world_read"] = p["world_read"]
+      info["world_write"] = p["world_write"]
+      info["world"] = p["world"]
+      info["acl"] = p["entries"]
+      try {
+        q = "'" + replace(path, "'", "''") + "'"
+        o = proc_run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath " + q + ").Owner"], {"timeout_ms": 15000})
+        if o["code"] == 0 && !blank(trim(str(o["stdout"]))) { info["owner"] = trim(str(o["stdout"])) }
+      } catch e2 { }
+    } else {
+      r = proc_run(["ls", "-ln", path], {"timeout_ms": 15000})
+      p = sec_parse_ls_mode(split(str(r["stdout"]), "\n")[0])
+      if p == null {
+        info["note"] = "cannot read permissions"
+        return info
+      }
+      info["mode"] = p["mode"]
+      info["owner"] = "uid " + str(p["owner_uid"])
+      info["world_read"] = p["world_read"]
+      info["world_write"] = p["world_write"]
+      info["world"] = p["world"]
+    }
+  } catch e { info["note"] = "permission check failed: " + str(e) }
+  return info
+}
+
+fn sec_file_fix(path, writable) {
+  if sec_windows() {
+    q = "\"" + str(path) + "\""
+    return "icacls " + q + " /inheritance:r /grant:r \"%USERNAME%\":F  (then remove Everyone / Users entries with icacls /remove)"
+  }
+  return "chmod 600 '" + str(path) + "'"
+}

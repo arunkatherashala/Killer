@@ -1,0 +1,432 @@
+# Notifiers for `dbdoc watch` (alerts and scheduled jobs). Channels live in the config:
+#
+#   "watch": {"notify": {
+#     "default": ["ops-hook"],                      channels used when a rule/job names none (default: all)
+#     "channels": {
+#       "ops-hook":  {"type": "webhook", "url": "env:DBDOC_ALERT_WEBHOOK", "headers": {"Authorization": "env:HOOK_TOKEN"}},
+#       "chat":      {"type": "slack", "url": "env:SLACK_WEBHOOK_URL", "min_severity": "warning"},
+#       "team-room": {"type": "teams", "url": "env:TEAMS_WEBHOOK_URL"},     ("format": "messagecard" for old connectors)
+#       "me":        {"type": "desktop"},
+#       "pager":     {"type": "command", "command": ["/usr/local/bin/page-oncall", "{rule}", "{event}"]},
+#       "mail":      {"type": "email", "smtp": "smtp.example.test:465", "from": "dbdoc@example.test",
+#                     "to": ["oncall@example.test"], "user": "env:SMTP_USER", "password": "env:SMTP_PASSWORD"}
+#   }}}
+#
+# Any string value written as "env:NAME" is read from that environment variable when sending, so
+# webhook URLs and passwords stay out of the config file. Secrets are never printed: the UI and the
+# CLI show env references as is and literal URLs cut to scheme://host/***.
+# Channel options: enabled (false mutes it), min_severity (info|warning|critical), on (list of
+# events: firing, resolved, job, job_failed, test), timeout (seconds, default 15).
+# Email: Killer has no SMTP builtin, so this is a small SMTP client over its TCP/TLS sockets. It
+# supports implicit TLS (port 465, the default for that port) and plain SMTP to a trusted local
+# relay ("tls": "none"). STARTTLS (port 587) is not possible with Killer sockets; use port 465, a
+# relay, or a webhook / command notifier that mails for you.
+
+WT_NOTIFY_TYPES = ["webhook", "slack", "teams", "desktop", "command", "email"]
+WT_SEV_RANK = {"info": 0, "warning": 1, "critical": 2}
+WT_EVENT_TAGS = {"firing": "FIRING", "resolved": "RESOLVED", "test": "TEST", "job": "JOB", "job_failed": "JOB FAILED", "pending": "PENDING"}
+WT_SECRET_FIELDS = ["url", "password", "user"]
+WT_REDACTED = "***"
+
+# Tests set capture = true: sends are recorded in `sent` instead of leaving the machine.
+WT_HOOK = {"capture": false, "sent": []}
+
+# "env:NAME" -> the variable's value (an error when it is unset); anything else as is.
+fn wt_secret(v, what) {
+  if v == null { return null }
+  s = str(v)
+  if starts_with(s, "env:") {
+    n = slice(s, 4, len(s))
+    x = env_get(n)
+    if blank(x) { throw f"{what}: environment variable {n} is not set" }
+    return x
+  }
+  return s
+}
+
+# Display form of a secret-ish value: env references as is, URLs cut after the host, the rest hidden.
+fn wt_redact(v) {
+  if v == null { return null }
+  s = str(v)
+  if s == "" || starts_with(s, "env:") { return s }
+  i = index_of(s, "://")
+  if i < 0 { return WT_REDACTED }
+  rest = slice(s, i + 3, len(s))
+  j = index_of(rest, "/")
+  if j < 0 { j = len(rest) }
+  at = index_of(slice(rest, 0, j), "@")
+  host = slice(rest, 0, j)
+  if at >= 0 { host = slice(host, at + 1, len(host)) }
+  return slice(s, 0, i + 3) + host + "/" + WT_REDACTED
+}
+
+fn wt_is_redacted(v) {
+  if type(v) != "string" { return false }
+  return v == WT_REDACTED || ends_with(v, "/" + WT_REDACTED)
+}
+
+# A channel as shown to the UI / CLI (secrets redacted).
+fn wt_channel_public(name, ch) {
+  out = {"name": name}
+  for k in keys(ch) {
+    v = ch[k]
+    if k in WT_SECRET_FIELDS {
+      out[k] = wt_redact(v)
+    } else if k == "headers" && type(v) == "dict" {
+      h = {}
+      for hk in keys(v) { h[hk] = starts_with(str(v[hk]), "env:") ? v[hk] : WT_REDACTED }
+      out[k] = h
+    } else {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+# A channel sent back by the UI: redacted secrets are replaced by the stored values.
+fn wt_channel_restore(incoming, old) {
+  if type(old) != "dict" { old = {} }
+  out = {}
+  for k in keys(incoming) {
+    v = incoming[k]
+    if k in WT_SECRET_FIELDS && wt_is_redacted(v) {
+      v = old[k]
+    } else if k == "headers" && type(v) == "dict" {
+      h = {}
+      oh = type(old["headers"]) == "dict" ? old["headers"] : {}
+      for hk in keys(v) { h[hk] = v[hk] == WT_REDACTED ? oh[hk] : v[hk] }
+      v = h
+    }
+    if v != null { out[k] = v }
+  }
+  return out
+}
+
+fn wt_channel_problems(name, ch) {
+  out = []
+  if type(ch) != "dict" { return [f"notify channel {name}: must be an object"] }
+  ty = ch["type"]
+  if !(ty in WT_NOTIFY_TYPES) { return [f"notify channel {name}: type must be one of " + join(WT_NOTIFY_TYPES, ", ")] }
+  if (ty == "webhook" || ty == "slack" || ty == "teams") && blank(ch["url"]) { push(out, f"notify channel {name}: needs a url (\"env:NAME\" keeps it out of the file)") }
+  if ty == "command" {
+    c = ch["command"]
+    if type(c) == "string" { c = [c] }
+    if type(c) != "array" || len(c) == 0 { push(out, f"notify channel {name}: command must be a list like [\"program\", \"{{rule}}\"]") }
+  }
+  if ty == "email" {
+    if blank(ch["smtp"]) || index_of(str(ch["smtp"]), ":") < 0 { push(out, f"notify channel {name}: smtp must be host:port") }
+    if blank(ch["from"]) { push(out, f"notify channel {name}: needs from") }
+    if wt_email_list(ch["to"]) == [] { push(out, f"notify channel {name}: needs to (one address or a list)") }
+    if lower(str(ch["tls"])) == "starttls" { push(out, f"notify channel {name}: STARTTLS is not supported; use port 465 (implicit TLS), a local relay with tls none, or a webhook/command notifier") }
+  }
+  if ch["min_severity"] != null && WT_SEV_RANK[ch["min_severity"]] == null { push(out, f"notify channel {name}: min_severity must be info, warning or critical") }
+  return out
+}
+
+fn wt_email_list(v) {
+  if v == null || v == "" { return [] }
+  if type(v) == "array" { return v }
+  return [str(v)]
+}
+
+# ---- message text --------------------------------------------------------------------------------
+
+fn wt_fmt(v) {
+  if v == null { return "-" }
+  if type(v) != "number" { return str(v) }
+  if v == int(v) && abs(v) < 1000000000000000 { return str(int(v)) }
+  if abs(v) >= 100 { return str(round(v * 10) / 10) }
+  return str(round(v * 100) / 100)
+}
+
+fn wt_title(ev) {
+  tag = WT_EVENT_TAGS[ev["event"]] ?? upper(str(ev["event"]))
+  s = "[" + tag + "] " + str(ev["rule"])
+  if !blank(ev["severity"]) && ev["event"] != "job" { s = s + " (" + ev["severity"] + ")" }
+  if !blank(ev["target"]) { s = s + " on " + ev["target"] }
+  return s
+}
+
+# [label, value] pairs shown by every format.
+fn wt_facts(ev) {
+  out = []
+  if !blank(ev["target"]) { push(out, ["Target", str(ev["target"])]) }
+  if !blank(ev["metric"]) { push(out, ["Metric", str(ev["metric"])]) }
+  if ev["value"] != null { push(out, ["Value", wt_fmt(ev["value"])]) }
+  if ev["threshold"] != null { push(out, ["Threshold", str(ev["op"] ?? "") + " " + wt_fmt(ev["threshold"])]) }
+  if !blank(ev["severity"]) { push(out, ["Severity", str(ev["severity"])]) }
+  if !blank(ev["kind"]) { push(out, ["Kind", str(ev["kind"])]) }
+  return out
+}
+
+fn wt_color(ev) {
+  e = ev["event"]
+  if e == "resolved" { return "#2e9e44" }
+  if e == "job" || e == "test" { return "#2f6fdb" }
+  if e == "job_failed" { return "#d13438" }
+  sev = ev["severity"]
+  if sev == "critical" { return "#d13438" }
+  if sev == "info" { return "#2f6fdb" }
+  return "#f7a600"
+}
+
+fn wt_plain(ev) {
+  lines = [wt_title(ev)]
+  if !blank(ev["text"]) { push(lines, str(ev["text"])) }
+  for f in wt_facts(ev) { push(lines, f[0] + ": " + f[1]) }
+  return join(lines, "\n")
+}
+
+# ---- payloads (pure; tested) -----------------------------------------------------------------------
+
+fn wt_payload_webhook(ev) {
+  p = {"source": "dbdoc", "title": wt_title(ev)}
+  for k in ["event", "rule", "kind", "severity", "target", "metric", "value", "op", "threshold", "state", "text", "since", "ts", "episode", "job", "rows", "path"] {
+    if ev[k] != null { p[k] = ev[k] }
+  }
+  return p
+}
+
+fn wt_payload_slack(ev) {
+  fields = []
+  for f in wt_facts(ev) { push(fields, {"title": f[0], "value": f[1], "short": true}) }
+  att = {"color": wt_color(ev), "title": wt_title(ev), "text": str(ev["text"] ?? ""), "fields": fields, "footer": "dbdoc watch"}
+  if ev["ts"] != null { att["ts"] = int(ev["ts"] / 1000) }
+  return {"text": wt_title(ev), "attachments": [att]}
+}
+
+fn wt_payload_teams(ev, fmt) {
+  title = wt_title(ev)
+  if lower(str(fmt)) == "messagecard" {
+    facts = []
+    for f in wt_facts(ev) { push(facts, {"name": f[0], "value": f[1]}) }
+    return {"@type": "MessageCard", "@context": "https://schema.org/extensions", "summary": title, "themeColor": replace(wt_color(ev), "#", ""),
+      "title": title, "text": str(ev["text"] ?? ""), "sections": [{"facts": facts}]}
+  }
+  facts = []
+  for f in wt_facts(ev) { push(facts, {"title": f[0], "value": f[1]}) }
+  tone = "warning"
+  if ev["event"] == "resolved" { tone = "good" }
+  if ev["severity"] == "critical" || ev["event"] == "job_failed" { tone = "attention" }
+  if ev["event"] == "job" || ev["event"] == "test" { tone = "accent" }
+  card = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4", "body": [
+    {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "text": title, "color": tone, "wrap": true},
+    {"type": "TextBlock", "text": str(ev["text"] ?? ""), "wrap": true},
+    {"type": "FactSet", "facts": facts}
+  ]}
+  return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": null, "content": card}]}
+}
+
+# {title, text, severity, ...} placeholders for command notifiers: {rule} {event} {severity} {target}
+# {value} {title} {text} {metric} {kind}.
+fn wt_fill(s, ev) {
+  out = str(s)
+  vals = {"rule": ev["rule"], "event": ev["event"], "severity": ev["severity"], "target": ev["target"], "value": ev["value"] == null ? "" : wt_fmt(ev["value"]),
+    "title": wt_title(ev), "text": ev["text"], "metric": ev["metric"], "kind": ev["kind"]}
+  for k in keys(vals) { out = replace(out, "{" + k + "}", vals[k] == null ? "" : str(vals[k])) }
+  return out
+}
+
+fn wt_command_argv(ch, ev) {
+  c = ch["command"]
+  if type(c) == "string" { c = [c] }
+  argv = []
+  for a in c { push(argv, wt_fill(a, ev)) }
+  return argv
+}
+
+fn wt_command_env(ev) {
+  return {"DBDOC_ALERT_EVENT": str(ev["event"] ?? ""), "DBDOC_ALERT_RULE": str(ev["rule"] ?? ""), "DBDOC_ALERT_SEVERITY": str(ev["severity"] ?? ""),
+    "DBDOC_ALERT_TARGET": str(ev["target"] ?? ""), "DBDOC_ALERT_VALUE": ev["value"] == null ? "" : wt_fmt(ev["value"]), "DBDOC_ALERT_TITLE": wt_title(ev),
+    "DBDOC_ALERT_TEXT": str(ev["text"] ?? ""), "DBDOC_ALERT_JSON": json_stringify(wt_payload_webhook(ev))}
+}
+
+# What would be sent (used by the tests and by capture mode).
+fn wt_channel_payload(ch, ev) {
+  ty = ch["type"]
+  if ty == "webhook" { return wt_payload_webhook(ev) }
+  if ty == "slack" { return wt_payload_slack(ev) }
+  if ty == "teams" { return wt_payload_teams(ev, ch["format"]) }
+  if ty == "command" { return {"argv": wt_command_argv(ch, ev), "env": wt_command_env(ev)} }
+  if ty == "email" { return {"subject": wt_title(ev), "body": wt_plain(ev)} }
+  return {"title": wt_title(ev), "text": str(ev["text"] ?? "")}
+}
+
+# ---- sending ---------------------------------------------------------------------------------------
+
+fn wt_timeout_s(ch) {
+  t = ch["timeout"]
+  if type(t) == "number" && t > 0 { return t }
+  return 15
+}
+
+fn wt_http_post(ch, payload, what) {
+  url = wt_secret(ch["url"], what)
+  h = {"Content-Type": "application/json"}
+  if type(ch["headers"]) == "dict" {
+    for k in keys(ch["headers"]) { h[k] = wt_secret(ch["headers"][k], what + " header " + k) }
+  }
+  r = http_request({"method": "POST", "url": url, "headers": h, "body": json_stringify(payload), "timeout": wt_timeout_s(ch), "allow_private": true})
+  st = r["status"]
+  if st < 200 || st >= 300 {
+    b = str(r["body"] ?? "")
+    if len(b) > 200 { b = slice(b, 0, 200) }
+    throw f"HTTP {st} from " + wt_redact(url) + (b == "" ? "" : ": " + first_line(b))
+  }
+  return st
+}
+
+WT_PS_TOAST = "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(10000, $env:DBDOC_NT_TITLE, $env:DBDOC_NT_TEXT, [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 8; $n.Dispose()"
+
+fn wt_desktop(title, text) {
+  if len(text) > 240 { text = slice(text, 0, 237) + "..." }
+  if env_get("OS") == "Windows_NT" {
+    proc_spawn(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WT_PS_TOAST], {"env": {"DBDOC_NT_TITLE": title, "DBDOC_NT_TEXT": text}, "detach": true})
+    return "windows notification"
+  }
+  if which("osascript") != null {
+    r = proc_run(["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, text], {"timeout_ms": 10000})
+    if !r["ok"] { throw "osascript: " + first_line(str(r["stderr"])) }
+    return "macOS notification"
+  }
+  if which("notify-send") != null {
+    r = proc_run(["notify-send", "-a", "dbdoc", title, text], {"timeout_ms": 10000})
+    if !r["ok"] { throw "notify-send: " + first_line(str(r["stderr"])) }
+    return "notify-send"
+  }
+  throw "no desktop notifications on this system (install notify-send, or use a webhook/command channel)"
+}
+
+fn wt_command_send(ch, ev) {
+  argv = wt_command_argv(ch, ev)
+  r = proc_run(argv, {"env": wt_command_env(ev), "stdin": json_stringify(wt_payload_webhook(ev)), "timeout_ms": int(wt_timeout_s(ch) * 1000)})
+  if r["timed_out"] == true { throw "command timed out" }
+  if !r["ok"] { throw f"command exited with {r['code']}: " + first_line(str(r["stderr"])) }
+  return "exit 0"
+}
+
+# ---- SMTP (implicit TLS or a plain local relay) ------------------------------------------------------
+
+fn wt_smtp_reply(s) {
+  code = null
+  lines = []
+  while true {
+    line = sock_recv_line(s, 20000)
+    if line == null { throw "SMTP server closed the connection" }
+    line = replace(line, "\r", "")
+    if len(line) < 3 { throw "bad SMTP reply: " + line }
+    push(lines, slice(line, 4, len(line)))
+    code = int(slice(line, 0, 3))
+    if len(line) == 3 || slice(line, 3, 4) != "-" { return {"code": code, "text": join(lines, " ")} }
+  }
+}
+
+fn wt_smtp_cmd(s, line, want, shown) {
+  if line != null { sock_send(s, line + "\r\n") }
+  r = wt_smtp_reply(s)
+  if !(r["code"] in want) { throw f"SMTP {shown ?? line}: {r['code']} {r['text']}" }
+  return r
+}
+
+fn wt_mail_clean(v) {
+  return replace(replace(replace(replace(str(v), "\r", " "), "\n", " "), "<", ""), ">", "")
+}
+
+fn wt_smtp_message(from, tos, subject, body) {
+  lines = ["From: " + wt_mail_clean(from), "To: " + join(map(tos, wt_mail_clean), ", "), "Subject: " + wt_mail_clean(subject),
+    "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "X-Mailer: dbdoc watch", ""]
+  for l in split(replace(str(body), "\r", ""), "\n") {
+    if starts_with(l, ".") { l = "." + l }
+    push(lines, l)
+  }
+  return join(lines, "\r\n") + "\r\n.\r\n"
+}
+
+fn wt_smtp_send(ch, subject, body) {
+  server = str(ch["smtp"])
+  port = slice(server, index_of(server, ":") + 1, len(server))
+  tls = lower(str(ch["tls"] ?? (port == "465" ? "implicit" : "none")))
+  if tls == "starttls" { throw "STARTTLS is not supported; use port 465 (implicit TLS), a local relay, or a webhook/command notifier" }
+  from = wt_mail_clean(ch["from"])
+  tos = wt_email_list(ch["to"])
+  s = null
+  if tls == "implicit" || tls == "true" { s = tcp_connect_tls(server) } else { s = tcp_connect(server, 10000) }
+  err = null
+  try {
+    wt_smtp_cmd(s, null, [220], "greeting")
+    wt_smtp_cmd(s, "EHLO dbdoc", [250], null)
+    user = wt_secret(ch["user"], "email user")
+    if !blank(user) {
+      wt_smtp_cmd(s, "AUTH LOGIN", [334], null)
+      wt_smtp_cmd(s, base64_encode(user), [334], "user")
+      wt_smtp_cmd(s, base64_encode(wt_secret(ch["password"], "email password") ?? ""), [235], "password")
+    }
+    wt_smtp_cmd(s, "MAIL FROM:<" + from + ">", [250], null)
+    for t in tos { wt_smtp_cmd(s, "RCPT TO:<" + wt_mail_clean(t) + ">", [250, 251], null) }
+    wt_smtp_cmd(s, "DATA", [354], null)
+    sock_send(s, wt_smtp_message(from, tos, subject, body))
+    wt_smtp_cmd(s, null, [250], "message")
+    try { wt_smtp_cmd(s, "QUIT", [221], null) } catch e2 { }
+  } catch e { err = str(e) }
+  try { sock_close(s) } catch e3 { }
+  if err != null { throw err }
+  return "sent to " + str(len(tos)) + " recipient(s)"
+}
+
+# Sends one event to one channel. Never throws: {channel, type, ok, note | error}.
+fn wt_channel_send(name, ch, ev) {
+  ty = ch["type"]
+  if WT_HOOK["capture"] {
+    push(WT_HOOK["sent"], {"channel": name, "type": ty, "event": ev, "payload": wt_channel_payload(ch, ev)})
+    return {"channel": name, "type": ty, "ok": true, "note": "captured"}
+  }
+  what = "notify channel " + name
+  try {
+    note = null
+    if ty == "webhook" || ty == "slack" || ty == "teams" { note = "HTTP " + str(wt_http_post(ch, wt_channel_payload(ch, ev), what)) }
+    if ty == "desktop" { note = wt_desktop(wt_title(ev), str(ev["text"] ?? "")) }
+    if ty == "command" { note = wt_command_send(ch, ev) }
+    if ty == "email" { note = wt_smtp_send(ch, wt_title(ev), wt_plain(ev)) }
+    if note == null { throw "unknown channel type " + str(ty) }
+    return {"channel": name, "type": ty, "ok": true, "note": note}
+  } catch e {
+    return {"channel": name, "type": ty, "ok": false, "error": first_line(str(e))}
+  }
+}
+
+fn wt_channels(w) {
+  n = w["notify"]
+  if type(n) != "dict" || type(n["channels"]) != "dict" { return {} }
+  return n["channels"]
+}
+
+# Channels for one event: the rule's list (or notify.default, or all), minus muted ones and those
+# whose min_severity / on filters exclude it. Unknown names are skipped (validation reports them).
+fn wt_route(w, names, ev) {
+  chans = wt_channels(w)
+  if names == null {
+    d = w["notify"] == null ? null : w["notify"]["default"]
+    if type(d) == "array" { names = d } else { names = keys(chans) }
+  }
+  if type(names) == "string" { names = [names] }
+  out = []
+  seen = {}
+  rank = WT_SEV_RANK[ev["severity"]] ?? 1
+  for n in names {
+    ch = chans[n]
+    ok = type(ch) == "dict" && !contains(seen, n) && ch["enabled"] != false
+    if ok && ch["min_severity"] != null && ev["event"] != "test" && rank < (WT_SEV_RANK[ch["min_severity"]] ?? 0) { ok = false }
+    if ok && type(ch["on"]) == "array" && ev["event"] != "test" && !(ev["event"] in ch["on"]) { ok = false }
+    if ok {
+      seen[n] = true
+      push(out, [n, ch])
+    }
+  }
+  return out
+}
+
+fn wt_notify(w, names, ev) {
+  out = []
+  for pair in wt_route(w, names, ev) { push(out, wt_channel_send(pair[0], pair[1], ev)) }
+  return out
+}

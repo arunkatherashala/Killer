@@ -1,0 +1,1543 @@
+# Data quality (prefix dq_): declarative rules per target, automatic checks, baselines and history.
+# Everything is read-only: checks are aggregate SELECTs (one scan per table where possible).
+#
+#   dq_run(cfg, name, opts)            -> {ok, passed, failed, warned, results, ms, notes, target, type}
+#        results: [{id, check, table, column, status, severity, value, expected, sample_rows, sql, ms, note?, details?}]
+#        status: pass | warn (warn-severity failure) | fail (error severity) | error (query failed) | skip
+#   dq_checks_sql(dialect, rules)      -> [{table, kind, sql, rules}]  the queries dq_run would send (pure)
+#   dq_rule_sql(dialect, rule)         -> {fail_sql, sample_sql, list_sql}                           (pure)
+#   dq_suggest(cfg, name, table)       -> {target, table, rows, suggestions: [{rule, reason, exists}]}
+#   dq_baseline(cfg, name, table)      -> stored profile (DBDOC_HOME/quality/<target>/baseline/<table>.json)
+#   dq_history(name, limit)            -> {runs, trend: {check_id: [{ts, status, value}]}}
+#   dq_rules_get / dq_rules_save       -> read / write targets.<t>.quality.rules (writes a .bak)
+#   dq_cli(argv)                       -> exit code, or null when the command is not `quality`
+#
+# Config: targets.<t>.quality = {"rules": [...], "auto": true | false | {"tables": [...], ...}}
+#   rule: {"check": "not_null", "table": "sales.orders", "column": "customer_id", "severity": "error"}
+#   checks: not_null unique accepted_values range regex like exists_in row_count freshness custom_sql
+
+import "inspect.killer"
+
+DQ_CHECKS = ["not_null", "unique", "accepted_values", "range", "regex", "like", "exists_in", "row_count", "freshness", "custom_sql"]
+DQ_DIALECTS = ["postgres", "mysql", "sqlite", "duckdb", "sqlserver", "clickhouse", "trino", "snowflake", "bigquery", "databricks"]
+DQ_SAMPLE = 5
+DQ_LIST = 100
+DQ_REGEX_CLIENT = 20000
+DQ_AUTO_TABLES = 20
+DQ_OUTLIER_COLS = 10
+DQ_OUTLIER_SAMPLE = 10000
+DQ_PROFILE_COLS = 40
+DQ_TOP_COLS = 15
+DQ_TOP = 10
+DQ_PSI_WARN = 0.25
+DQ_NULL_SPIKE_PP = 10
+DQ_DISTINCT_PP = 20
+DQ_ROWS_CHANGE_PCT = 50
+DQ_SKIP_TYPES = ["json", "jsonb", "blob", "bytea", "binary", "xml", "geometry", "geography", "image", "ntext", "array", "map", "struct", "variant", "object", "tsvector", "hstore"]
+DQ_NUM_TYPES = ["int", "dec", "num", "real", "float", "double", "money"]
+
+# ---- dialects ------------------------------------------------------------------------------------
+
+fn dq_dialect(ty) {
+  if ty == "athena" { return "trino" }
+  if ty == "mongodb" { return "mongo" }
+  if ty in DQ_DIALECTS { return ty }
+  return null
+}
+
+fn dq_q(d, s) {
+  s = str(s)
+  if d == "bigquery" { return "`" + replace(s, "`", "\\`") + "`" }
+  if d in ["mysql", "databricks"] { return "`" + replace(s, "`", "``") + "`" }
+  if d == "sqlserver" { return "[" + replace(s, "]", "]]") + "]" }
+  return "\"" + replace(s, "\"", "\"\"") + "\""
+}
+
+fn dq_lit(d, v) {
+  if v == null { return "null" }
+  if type(v) == "number" { return str(v) }
+  if type(v) == "bool" { return v ? "1" : "0" }
+  s = str(v)
+  if d in ["mysql", "clickhouse", "snowflake", "bigquery", "databricks"] { s = replace(s, "\\", "\\\\") }
+  if d in ["bigquery", "databricks"] { return "'" + replace(s, "'", "\\'") + "'" }
+  s = "'" + replace(s, "'", "''") + "'"
+  if d == "sqlserver" { return "N" + s }
+  return s
+}
+
+# "schema.table" -> {schema, name}; the schema is everything before the last dot.
+fn dq_split_table(table) {
+  parts = split(str(table), ".")
+  if len(parts) < 2 { return {"schema": "", "name": str(table)} }
+  return {"schema": join(slice(parts, 0, len(parts) - 1), "."), "name": parts[len(parts) - 1]}
+}
+
+fn dq_tref(d, table) {
+  p = dq_split_table(table)
+  if d == "sqlite" || blank(p["schema"]) { return dq_q(d, p["name"]) }
+  out = []
+  for s in split(p["schema"], ".") { push(out, dq_q(d, s)) }
+  push(out, dq_q(d, p["name"]))
+  return join(out, ".")
+}
+
+# A SELECT with a row limit in the dialect's syntax.
+fn dq_select(d, cols, rest, n) {
+  if d == "sqlserver" { return "select top " + str(n) + " " + cols + " from " + rest }
+  return "select " + cols + " from " + rest + " limit " + str(n)
+}
+
+fn dq_text(d, c) {
+  if d == "clickhouse" { return "toString(" + c + ")" }
+  if d == "mysql" { return "cast(" + c + " as char)" }
+  if d in ["postgres", "sqlite"] { return "cast(" + c + " as text)" }
+  if d == "sqlserver" { return "cast(" + c + " as nvarchar(max))" }
+  if d in ["bigquery", "databricks"] { return "cast(" + c + " as string)" }
+  return "cast(" + c + " as varchar)"
+}
+
+fn dq_numx(d, c) {
+  if d == "postgres" { return "cast(" + c + " as double precision)" }
+  if d == "mysql" { return "(" + c + " + 0.0)" }
+  if d == "sqlite" { return "cast(" + c + " as real)" }
+  if d == "sqlserver" { return "cast(" + c + " as float)" }
+  if d == "clickhouse" { return "toFloat64(" + c + ")" }
+  if d == "bigquery" { return "cast(" + c + " as float64)" }
+  return "cast(" + c + " as double)"
+}
+
+# A boolean SQL expression that is true when `c` matches `pattern`, or null when the engine has no
+# regex function (SQLite, SQL Server: the check then runs client-side).
+fn dq_regex(d, c, pattern) {
+  p = dq_lit(d, pattern)
+  if d == "postgres" { return dq_text(d, c) + " ~ " + p }
+  if d == "mysql" { return dq_text(d, c) + " regexp " + p }
+  if d == "duckdb" { return "regexp_matches(" + dq_text(d, c) + ", " + p + ")" }
+  if d == "clickhouse" { return "match(toString(" + c + "), " + p + ")" }
+  if d == "trino" { return "regexp_like(" + dq_text(d, c) + ", " + p + ")" }
+  if d == "snowflake" { return "regexp_instr(" + dq_text(d, c) + ", " + p + ") > 0" }
+  if d == "bigquery" { return "regexp_contains(" + dq_text(d, c) + ", " + p + ")" }
+  if d == "databricks" { return dq_text(d, c) + " rlike " + p }
+  return null
+}
+
+# Hours since max(c).
+fn dq_age_hours(d, c) {
+  if d == "postgres" { return "extract(epoch from (now() - max(" + c + "))) / 3600.0" }
+  if d == "mysql" { return "timestampdiff(second, max(" + c + "), now()) / 3600.0" }
+  if d == "sqlite" { return "(julianday('now') - julianday(max(" + c + "))) * 24.0" }
+  if d == "duckdb" { return "(epoch(now()) - epoch(cast(max(" + c + ") as timestamp))) / 3600.0" }
+  if d == "sqlserver" { return "datediff_big(second, max(" + c + "), sysutcdatetime()) / 3600.0" }
+  if d == "clickhouse" { return "dateDiff('second', max(" + c + "), now()) / 3600.0" }
+  if d == "trino" { return "(to_unixtime(current_timestamp) - to_unixtime(max(" + c + "))) / 3600.0" }
+  if d == "snowflake" { return "datediff('second', max(" + c + "), current_timestamp()) / 3600.0" }
+  if d == "bigquery" { return "timestamp_diff(current_timestamp(), timestamp(max(" + c + ")), second) / 3600.0" }
+  if d == "databricks" { return "(unix_timestamp(current_timestamp()) - unix_timestamp(max(" + c + "))) / 3600.0" }
+  throw f"freshness is not supported for {d}"
+}
+
+# ---- rules -----------------------------------------------------------------------------------------
+
+fn dq_list(v) {
+  if v == null { return [] }
+  if type(v) == "array" { return v }
+  return [v]
+}
+
+fn dq_rule_cols(r) {
+  if r["columns"] != null { return dq_list(r["columns"]) }
+  if !blank(r["column"]) { return [r["column"]] }
+  return []
+}
+
+fn dq_rule_id(r) {
+  if !blank(r["name"]) { return str(r["name"]) }
+  cols = dq_rule_cols(r)
+  id = r["check"] + ":" + str(r["table"])
+  if len(cols) > 0 { id = id + "." + join(cols, "+") }
+  return id
+}
+
+# Validates one rule and returns a normalised copy (id, severity, columns). Throws on mistakes.
+fn dq_norm_rule(r) {
+  if type(r) != "dict" { throw "a quality rule must be an object" }
+  ck = r["check"]
+  if !(ck in DQ_CHECKS) { throw f"unknown quality check '{ck}' (known: {join(DQ_CHECKS, ', ')})" }
+  if blank(r["table"]) && ck != "custom_sql" { throw f"{ck} rule needs a table" }
+  out = {}
+  for k in keys(r) { if r[k] != null { out[k] = r[k] } }
+  sev = r["severity"]
+  if blank(sev) { sev = "error" }
+  if !(sev in ["error", "warn"]) { throw f"severity must be error or warn, not '{sev}'" }
+  out["severity"] = sev
+  cols = dq_rule_cols(r)
+  if ck in ["not_null", "accepted_values", "range", "regex", "like", "exists_in", "freshness"] && len(cols) != 1 { throw f"{ck} rule on {r['table']} needs one column" }
+  if ck == "unique" && len(cols) == 0 { throw f"unique rule on {r['table']} needs column or columns" }
+  if ck == "accepted_values" && len(dq_list(r["values"])) == 0 { throw f"accepted_values rule on {r['table']} needs values" }
+  if ck == "range" && r["min"] == null && r["max"] == null { throw f"range rule on {r['table']} needs min and/or max" }
+  if ck in ["regex", "like"] && blank(r["pattern"]) { throw f"{ck} rule on {r['table']} needs a pattern" }
+  if ck == "exists_in" && (blank(r["ref_table"]) || blank(r["ref_column"])) { throw f"exists_in rule on {r['table']} needs ref_table and ref_column" }
+  if ck == "row_count" && r["min"] == null && r["max"] == null { throw f"row_count rule on {r['table']} needs min and/or max" }
+  if ck == "freshness" && r["max_age_hours"] == null { throw f"freshness rule on {r['table']} needs max_age_hours" }
+  if ck == "custom_sql" && blank(r["sql"]) { throw "custom_sql rule needs sql (a query that returns the bad rows)" }
+  if ck == "custom_sql" && blank(r["table"]) { out["table"] = "(custom)" }
+  out["columns"] = cols
+  if len(cols) == 1 { out["column"] = cols[0] }
+  out["id"] = dq_rule_id(out)
+  return out
+}
+
+fn dq_norm_rules(rules) {
+  out = []
+  ids = {}
+  for r in dq_list(rules) {
+    n = dq_norm_rule(r)
+    if ids[n["id"]] != null { n["id"] = n["id"] + "#" + str(len(out) + 1) }
+    ids[n["id"]] = true
+    push(out, n)
+  }
+  return out
+}
+
+# The row-level failure predicate (main table alias t0), or null for checks that are not row-level.
+fn dq_fail_pred(d, r) {
+  ck = r["check"]
+  cols = dq_rule_cols(r)
+  if len(cols) == 0 { return null }
+  c = "t0." + dq_q(d, cols[0])
+  p = null
+  if ck == "not_null" { p = c + " is null" }
+  if ck == "accepted_values" {
+    vals = []
+    for v in dq_list(r["values"]) { push(vals, dq_lit(d, v)) }
+    p = c + " is not null and " + c + " not in (" + join(vals, ", ") + ")"
+  }
+  if ck == "range" {
+    parts = []
+    if r["min"] != null { push(parts, c + " < " + dq_lit(d, r["min"])) }
+    if r["max"] != null { push(parts, c + " > " + dq_lit(d, r["max"])) }
+    p = c + " is not null and (" + join(parts, " or ") + ")"
+  }
+  if ck == "regex" {
+    m = dq_regex(d, c, r["pattern"])
+    if m == null { return null }
+    p = c + " is not null and not (" + m + ")"
+  }
+  if ck == "like" { p = c + " is not null and " + dq_text(d, c) + " not like " + dq_lit(d, r["pattern"]) }
+  if ck == "exists_in" {
+    rc = dq_q(d, r["ref_column"])
+    if d == "clickhouse" {
+      p = c + " is not null and " + c + " not in (select " + rc + " from " + dq_tref(d, r["ref_table"]) + ")"
+    } else {
+      p = c + " is not null and not exists (select 1 from " + dq_tref(d, r["ref_table"]) + " r1 where r1." + rc + " = " + c + ")"
+    }
+  }
+  if p == null { return null }
+  if !blank(r["where"]) { p = "(" + r["where"] + ") and " + p }
+  return p
+}
+
+fn dq_from(d, r) {
+  return dq_tref(d, r["table"]) + " t0"
+}
+
+fn dq_keys_sql(d, r) {
+  cols = []
+  conds = []
+  for c in dq_rule_cols(r) {
+    push(cols, "t0." + dq_q(d, c))
+    push(conds, "t0." + dq_q(d, c) + " is not null")
+  }
+  if !blank(r["where"]) { push(conds, "(" + r["where"] + ")") }
+  return {"cols": join(cols, ", "), "where": join(conds, " and ")}
+}
+
+fn dq_unique_sql(d, r) {
+  k = dq_keys_sql(d, r)
+  return "select count(*) as g, sum(k) as dr from (select count(*) as k from " + dq_from(d, r) + " where " + k["where"] + " group by " + k["cols"] + " having count(*) > 1) d"
+}
+
+fn dq_unique_sample(d, r, n) {
+  k = dq_keys_sql(d, r)
+  rest = dq_from(d, r) + " where " + k["where"] + " group by " + k["cols"] + " having count(*) > 1 order by count(*) desc"
+  if d == "sqlserver" { return "select top " + str(n) + " " + k["cols"] + ", count(*) as copies from " + rest }
+  return "select " + k["cols"] + ", count(*) as copies from " + rest + " limit " + str(n)
+}
+
+# {fail_sql, sample_sql, list_sql} for one rule; sample/list are null when there are no bad rows to show.
+fn dq_rule_sql(d, rule) {
+  r = dq_norm_rule(rule)
+  ck = r["check"]
+  if d == "mongo" { return dq_mongo_rule_sql(r) }
+  if ck == "custom_sql" { return {"fail_sql": r["sql"], "sample_sql": r["sql"], "list_sql": r["sql"]} }
+  if ck == "unique" { return {"fail_sql": dq_unique_sql(d, r), "sample_sql": dq_unique_sample(d, r, DQ_SAMPLE), "list_sql": dq_unique_sample(d, r, DQ_LIST)} }
+  w = ""
+  if !blank(r["where"]) { w = " where " + r["where"] }
+  if ck == "row_count" { return {"fail_sql": "select count(*) as n from " + dq_from(d, r) + w, "sample_sql": null, "list_sql": null} }
+  if ck == "freshness" {
+    c = "t0." + dq_q(d, r["column"])
+    return {"fail_sql": "select count(*) as n, " + dq_age_hours(d, c) + " as age_h from " + dq_from(d, r) + w, "sample_sql": null,
+      "list_sql": dq_select(d, "max(" + c + ") as latest", dq_from(d, r) + w, 1)}
+  }
+  p = dq_fail_pred(d, r)
+  if p == null {
+    # No regex in this engine: the values are read and matched client-side.
+    c = "t0." + dq_q(d, r["column"])
+    cond = c + " is not null"
+    if !blank(r["where"]) { cond = "(" + r["where"] + ") and " + cond }
+    return {"fail_sql": dq_select(d, c + " as v", dq_from(d, r) + " where " + cond, DQ_REGEX_CLIENT), "sample_sql": null,
+      "list_sql": dq_select(d, "t0.*", dq_from(d, r) + " where " + cond, DQ_LIST), "client_regex": true}
+  }
+  return {"fail_sql": "select count(*) as n, sum(case when " + p + " then 1 else 0 end) as r0 from " + dq_from(d, r),
+    "sample_sql": dq_select(d, "t0.*", dq_from(d, r) + " where " + p, DQ_SAMPLE),
+    "list_sql": dq_select(d, "t0.*", dq_from(d, r) + " where " + p, DQ_LIST)}
+}
+
+# Groups rules into queries: one aggregate scan per table (row-level checks, row_count, freshness),
+# plus one query per unique / custom_sql / client-side regex rule.
+fn dq_checks_sql(d, rules) {
+  rules = dq_norm_rules(rules)
+  if d == "mongo" { return dq_mongo_checks(rules) }
+  groups = []
+  by_table = {}
+  order = []
+  for r in rules {
+    ck = r["check"]
+    if ck in ["unique", "custom_sql"] {
+      push(groups, {"table": r["table"], "kind": ck, "sql": dq_rule_sql(d, r)["fail_sql"], "rules": [r]})
+    } else if ck != "row_count" && ck != "freshness" && dq_fail_pred(d, r) == null {
+      push(groups, {"table": r["table"], "kind": "client_regex", "sql": dq_rule_sql(d, r)["fail_sql"], "rules": [r]})
+    } else {
+      key = str(r["table"])
+      # A rule filter (where) applies to the whole scan, so filtered row_count/freshness get their own scan.
+      if (ck == "row_count" || ck == "freshness") && !blank(r["where"]) { key = key + "|" + r["id"] }
+      if by_table[key] == null {
+        by_table[key] = []
+        push(order, key)
+      }
+      push(by_table[key], r)
+    }
+  }
+  out = []
+  for key in order {
+    rs = by_table[key]
+    push(out, {"table": rs[0]["table"], "kind": "scan", "sql": dq_scan_sql(d, rs), "rules": rs})
+  }
+  for g in groups { push(out, g) }
+  return out
+}
+
+fn dq_scan_sql(d, rs) {
+  sel = ["count(*) as n"]
+  w = ""
+  i = 0
+  for r in rs {
+    ck = r["check"]
+    if ck == "freshness" {
+      push(sel, dq_age_hours(d, "t0." + dq_q(d, r["column"])) + " as r" + str(i))
+      if !blank(r["where"]) { w = " where " + r["where"] }
+    } else if ck == "row_count" {
+      push(sel, "count(*) as r" + str(i))
+      if !blank(r["where"]) { w = " where " + r["where"] }
+    } else {
+      push(sel, "sum(case when " + dq_fail_pred(d, r) + " then 1 else 0 end) as r" + str(i))
+    }
+    i = i + 1
+  }
+  return "select " + join(sel, ", ") + " from " + dq_from(d, rs[0]) + w
+}
+
+# ---- MongoDB -----------------------------------------------------------------------------------------
+
+fn dq_mongo_coll(table) {
+  p = dq_split_table(table)
+  pre = ""
+  if !blank(p["schema"]) { pre = "use " + p["schema"] + "; " }
+  return pre + "db.getCollection(" + json_stringify(p["name"]) + ")"
+}
+
+fn dq_mongo_present(c) { return {"$ne": [{"$ifNull": ["$" + c, null]}, null]} }
+
+fn dq_like_regex(pat) {
+  out = "^"
+  for ch in split(str(pat), "") {
+    if ch == "%" { out = out + ".*" } else if ch == "_" { out = out + "." } else if index_of(".^$*+?()[]{}|\\/", ch) >= 0 { out = out + "\\" + ch } else { out = out + ch }
+  }
+  return out + "$"
+}
+
+# Aggregation expression that is true for a failing document.
+fn dq_mongo_fail(r) {
+  ck = r["check"]
+  c = r["column"]
+  if ck == "not_null" { return {"$eq": [{"$ifNull": ["$" + c, null]}, null]} }
+  if ck == "accepted_values" { return {"$and": [dq_mongo_present(c), {"$not": [{"$in": ["$" + c, dq_list(r["values"])]}]}]} }
+  if ck == "range" {
+    ors = []
+    if r["min"] != null { push(ors, {"$lt": ["$" + c, r["min"]]}) }
+    if r["max"] != null { push(ors, {"$gt": ["$" + c, r["max"]]}) }
+    return {"$and": [dq_mongo_present(c), {"$or": ors}]}
+  }
+  if ck == "regex" || ck == "like" {
+    pat = r["pattern"]
+    if ck == "like" { pat = dq_like_regex(pat) }
+    return {"$and": [dq_mongo_present(c), {"$not": [{"$regexMatch": {"input": {"$toString": "$" + c}, "regex": pat}}]}]}
+  }
+  return null
+}
+
+fn dq_mongo_match(r) {
+  if type(r["where"]) == "dict" { return [{"$match": r["where"]}] }
+  return []
+}
+
+fn dq_mongo_rule_sql(r) {
+  ck = r["check"]
+  coll = dq_mongo_coll(r["table"])
+  if ck == "custom_sql" { return {"fail_sql": r["sql"], "sample_sql": r["sql"], "list_sql": r["sql"]} }
+  if ck == "exists_in" { throw "exists_in is not supported on MongoDB" }
+  pre = dq_mongo_match(r)
+  if ck == "unique" {
+    id = {}
+    m = {}
+    for c in dq_rule_cols(r) {
+      id[c] = "$" + c
+      m[c] = {"$ne": null}
+    }
+    dup = [{"$match": m}, {"$group": {"_id": id, "k": {"$sum": 1}}}, {"$match": {"k": {"$gt": 1}}}]
+    p = dq_concat(pre, dq_concat(dup, [{"$group": {"_id": null, "g": {"$sum": 1}, "dr": {"$sum": "$k"}}}]))
+    s = dq_concat(pre, dq_concat(dup, [{"$sort": {"k": -1}}, {"$limit": DQ_SAMPLE}]))
+    l = dq_concat(pre, dq_concat(dup, [{"$sort": {"k": -1}}, {"$limit": DQ_LIST}]))
+    return {"fail_sql": coll + ".aggregate(" + json_stringify(p) + ")", "sample_sql": coll + ".aggregate(" + json_stringify(s) + ")", "list_sql": coll + ".aggregate(" + json_stringify(l) + ")"}
+  }
+  if ck == "row_count" { return {"fail_sql": coll + ".aggregate(" + json_stringify(dq_concat(pre, [{"$group": {"_id": null, "n": {"$sum": 1}}}])) + ")", "sample_sql": null, "list_sql": null} }
+  if ck == "freshness" {
+    p = dq_concat(pre, [{"$group": {"_id": null, "n": {"$sum": 1}, "m": {"$max": "$" + r["column"]}}}, {"$addFields": {"age_h": {"$divide": [{"$subtract": ["$$NOW", "$m"]}, 3600000]}}}])
+    return {"fail_sql": coll + ".aggregate(" + json_stringify(p) + ")", "sample_sql": null, "list_sql": null}
+  }
+  f = dq_mongo_fail(r)
+  agg = dq_concat(pre, [{"$group": {"_id": null, "n": {"$sum": 1}, "r0": {"$sum": {"$cond": [f, 1, 0]}}}}])
+  s = dq_concat(pre, [{"$match": {"$expr": f}}, {"$limit": DQ_SAMPLE}])
+  l = dq_concat(pre, [{"$match": {"$expr": f}}, {"$limit": DQ_LIST}])
+  return {"fail_sql": coll + ".aggregate(" + json_stringify(agg) + ")", "sample_sql": coll + ".aggregate(" + json_stringify(s) + ")", "list_sql": coll + ".aggregate(" + json_stringify(l) + ")"}
+}
+
+fn dq_concat(a, b) {
+  out = []
+  for x in a { push(out, x) }
+  for x in b { push(out, x) }
+  return out
+}
+
+# One $group per collection for the row-level checks (rules with a `where` filter get their own query).
+fn dq_mongo_checks(rules) {
+  out = []
+  by = {}
+  order = []
+  for r in rules {
+    if dq_mongo_fail(r) != null && r["where"] == null {
+      key = str(r["table"])
+      if by[key] == null {
+        by[key] = []
+        push(order, key)
+      }
+      push(by[key], r)
+    } else if r["check"] == "exists_in" {
+      push(out, {"table": r["table"], "kind": "unsupported", "sql": null, "rules": [r]})
+    } else {
+      push(out, {"table": r["table"], "kind": r["check"], "sql": dq_mongo_rule_sql(r)["fail_sql"], "rules": [r]})
+    }
+  }
+  scans = []
+  for key in order {
+    rs = by[key]
+    g = {"_id": null, "n": {"$sum": 1}}
+    i = 0
+    for r in rs {
+      g["r" + str(i)] = {"$sum": {"$cond": [dq_mongo_fail(r), 1, 0]}}
+      i = i + 1
+    }
+    push(scans, {"table": rs[0]["table"], "kind": "scan", "sql": dq_mongo_coll(key) + ".aggregate(" + json_stringify([{"$group": g}]) + ")", "rules": rs})
+  }
+  return dq_concat(scans, out)
+}
+
+# ---- running -----------------------------------------------------------------------------------------
+
+fn dq_num(v) {
+  if v == null || v == "" { return null }
+  if type(v) == "number" { return v }
+  if type(v) == "bool" { return v ? 1 : 0 }
+  try { return float(v) } catch e { return null }
+}
+
+# Case-insensitive column lookup (Snowflake returns N, R0, ...).
+fn dq_get(row, k) {
+  if type(row) != "dict" { return null }
+  if contains(row, k) { return row[k] }
+  lk = lower(k)
+  for x in keys(row) { if lower(x) == lk { return row[x] } }
+  return null
+}
+
+fn dq_round(x, digits) {
+  if x == null { return null }
+  f = pow(10, digits)
+  return round(x * f) / f
+}
+
+fn dq_fmt(v) {
+  if v == null { return "-" }
+  if type(v) == "number" { return str(dq_round(v, 2)) }
+  return str(v)
+}
+
+fn dq_opt(opts, k, dflt) {
+  if type(opts) == "dict" && opts[k] != null { return opts[k] }
+  return dflt
+}
+
+fn dq_result(r, status, value, expected) {
+  return {"id": r["id"], "name": r["name"], "check": r["check"], "table": r["table"], "column": r["column"], "columns": r["columns"], "severity": r["severity"], "status": status, "value": value, "expected": expected, "sample_rows": [], "sql": null, "ms": 0}
+}
+
+fn dq_bad_status(r) {
+  if r["severity"] == "warn" { return "warn" }
+  return "fail"
+}
+
+# Allowed failures: max_failures (rows) or max_pct (of all rows); default none.
+fn dq_allowed(r, n) {
+  a = 0
+  if r["max_failures"] != null { a = dq_num(r["max_failures"]) }
+  if r["max_pct"] != null && n != null { a = dq_num(r["max_pct"]) * n / 100.0 }
+  return a
+}
+
+fn dq_expected(r) {
+  ck = r["check"]
+  if ck == "not_null" { return "no nulls" }
+  if ck == "unique" { return "no duplicates of " + join(dq_rule_cols(r), ", ") }
+  if ck == "accepted_values" {
+    vs = []
+    for v in dq_list(r["values"]) { push(vs, str(v)) }
+    return "one of " + join(vs, ", ")
+  }
+  if ck == "range" { return "between " + dq_fmt(r["min"]) + " and " + dq_fmt(r["max"]) }
+  if ck == "regex" { return "matches " + r["pattern"] }
+  if ck == "like" { return "like " + r["pattern"] }
+  if ck == "exists_in" { return "exists in " + r["ref_table"] + "." + r["ref_column"] }
+  if ck == "row_count" { return "rows between " + dq_fmt(r["min"]) + " and " + dq_fmt(r["max"]) }
+  if ck == "freshness" { return "newest row within " + dq_fmt(r["max_age_hours"]) + " h" }
+  if ck == "custom_sql" { return "query returns no rows" }
+  return ""
+}
+
+# Judges one rule from its measured value (bad-row count, row count or age in hours).
+fn dq_judge(r, value, n) {
+  ck = r["check"]
+  res = dq_result(r, "pass", value, dq_expected(r))
+  res["rows"] = n
+  bad = false
+  if ck == "row_count" {
+    if value == null { bad = true } else {
+      if r["min"] != null && value < dq_num(r["min"]) { bad = true }
+      if r["max"] != null && value > dq_num(r["max"]) { bad = true }
+    }
+  } else if ck == "freshness" {
+    if value == null {
+      bad = true
+      res["note"] = "no rows with a value"
+    } else if value > dq_num(r["max_age_hours"]) { bad = true }
+    if value != null { res["value"] = dq_round(value, 2) }
+  } else {
+    if value == null { value = 0 }
+    res["value"] = value
+    if value > dq_allowed(r, n) { bad = true }
+  }
+  if bad { res["status"] = dq_bad_status(r) }
+  return res
+}
+
+fn dq_query(cfg, name, t, sql, max_rows, timeout) {
+  return run_query(cfg, name, t, sql, max_rows, timeout)
+}
+
+fn dq_samples(cfg, name, t, d, r, res, timeout) {
+  if res["status"] == "pass" || res["status"] == "error" { return res }
+  try {
+    q = dq_rule_sql(d, r)
+    res["sql"] = q["list_sql"]
+    if q["sample_sql"] != null {
+      res["sample_rows"] = slice(dq_query(cfg, name, t, q["sample_sql"], DQ_SAMPLE, timeout)["rows"], 0, DQ_SAMPLE)
+    }
+  } catch e { res["note"] = "sample rows: " + first_line(str(e)) }
+  return res
+}
+
+fn dq_error(r, e, ms) {
+  res = dq_result(r, "error", null, dq_expected(r))
+  res["note"] = first_line(str(e))
+  res["ms"] = ms
+  return res
+}
+
+fn dq_run_group(cfg, name, t, d, g, timeout) {
+  started = time_ms()
+  out = []
+  if g["kind"] == "unsupported" {
+    for r in g["rules"] {
+      res = dq_result(r, "skip", null, dq_expected(r))
+      res["note"] = r["check"] + " is not supported on this engine"
+      push(out, res)
+    }
+    return out
+  }
+  if g["kind"] == "scan" {
+    row = null
+    try { row = dq_query(cfg, name, t, g["sql"], 1, timeout)["rows"][0] } catch e {
+      # One bad rule must not hide the others: run them one by one.
+      if len(g["rules"]) == 1 { return [dq_error(g["rules"][0], e, time_ms() - started)] }
+      for r in g["rules"] { push(out, dq_run_group(cfg, name, t, d, {"kind": "scan", "sql": dq_pick_scan(d, r), "rules": [r]}, timeout)[0]) }
+      return out
+    }
+    n = dq_num(dq_get(row, "n"))
+    ms = time_ms() - started
+    i = 0
+    for r in g["rules"] {
+      v = dq_num(dq_get(row, "r" + str(i)))
+      res = dq_judge(r, v, n)
+      res["ms"] = ms
+      push(out, dq_samples(cfg, name, t, d, r, res, timeout))
+      i = i + 1
+    }
+    return out
+  }
+  r = g["rules"][0]
+  res = null
+  try {
+    if g["kind"] == "unique" {
+      row = dq_query(cfg, name, t, g["sql"], 1, timeout)["rows"][0]
+      groups = dq_num(dq_get(row, "g"))
+      if groups == null { groups = 0 }
+      res = dq_judge(r, dq_num(dq_get(row, "dr")), null)
+      if groups == 0 {
+        res["status"] = "pass"
+        res["value"] = 0
+      } else { res["note"] = f"{groups} duplicated key(s)" }
+    } else if g["kind"] == "custom_sql" {
+      q = dq_query(cfg, name, t, g["sql"], DQ_SAMPLE, timeout)
+      res = dq_judge(r, q["total"], null)
+      res["sample_rows"] = slice(q["rows"], 0, DQ_SAMPLE)
+      res["sql"] = r["sql"]
+    } else if g["kind"] == "client_regex" {
+      q = dq_query(cfg, name, t, g["sql"], DQ_REGEX_CLIENT, timeout)
+      bad = 0
+      samples = []
+      for row in q["rows"] {
+        v = dq_get(row, "v")
+        if !regex_match(str(v), r["pattern"]) {
+          bad = bad + 1
+          if len(samples) < DQ_SAMPLE { push(samples, {r["column"]: v}) }
+        }
+      }
+      res = dq_judge(r, bad, len(q["rows"]))
+      res["sample_rows"] = samples
+      res["note"] = f"checked client-side on {len(q['rows'])} value(s): this engine has no regex function"
+    } else {
+      # mongo single-rule queries (row_count, freshness, unique)
+      row = dq_query(cfg, name, t, g["sql"], 1, timeout)["rows"]
+      row = len(row) > 0 ? row[0] : {}
+      if r["check"] == "row_count" { res = dq_judge(r, dq_num(dq_get(row, "n")), dq_num(dq_get(row, "n"))) }
+      if r["check"] == "freshness" { res = dq_judge(r, dq_num(dq_get(row, "age_h")), dq_num(dq_get(row, "n"))) }
+      if r["check"] == "unique" { res = dq_judge(r, dq_num(dq_get(row, "dr")), null) }
+    }
+  } catch e { return [dq_error(r, e, time_ms() - started)] }
+  res["ms"] = time_ms() - started
+  if g["kind"] != "custom_sql" && g["kind"] != "client_regex" { res = dq_samples(cfg, name, t, d, r, res, timeout) }
+  if g["kind"] == "client_regex" && res["status"] != "pass" { res["sql"] = dq_rule_sql(d, r)["list_sql"] }
+  return [res]
+}
+
+fn dq_pick_scan(d, r) {
+  if d == "mongo" { return dq_mongo_checks([r])[0]["sql"] }
+  return dq_scan_sql(d, [r])
+}
+
+fn dq_table_match(rule_table, want) {
+  if blank(want) { return true }
+  a = lower(str(rule_table))
+  b = lower(str(want))
+  return a == b || dq_split_table(a)["name"] == b || a == dq_split_table(b)["name"]
+}
+
+fn dq_target_quality(t) {
+  q = t["quality"]
+  if type(q) != "dict" { return {} }
+  return q
+}
+
+fn dq_run(cfg, name, opts) {
+  started = time_ms()
+  t = get_target(cfg, name)
+  d = dq_dialect(t["type"])
+  if d == null { throw f"data quality checks are not supported for {t['type']}" }
+  timeout = dq_opt(opts, "timeout_s", 300)
+  want = dq_opt(opts, "table", null)
+  q = dq_target_quality(t)
+  rules = []
+  for r in dq_norm_rules(q["rules"]) { if dq_table_match(r["table"], want) || (r["check"] == "custom_sql" && blank(want)) { push(rules, r) } }
+  notes = []
+  results = []
+  for g in dq_checks_sql(d, rules) {
+    for res in dq_run_group(cfg, name, t, d, g, timeout) { push(results, res) }
+  }
+  auto = q["auto"]
+  if auto == null { auto = true }
+  if dq_opt(opts, "auto", null) != null { auto = dq_opt(opts, "auto", true) }
+  rows_by_table = {}
+  if auto != false {
+    if d == "mongo" {
+      push(notes, "automatic checks are SQL-only; MongoDB runs the configured rules")
+    } else {
+      a = dq_auto(cfg, name, t, d, rules, want, auto, timeout, notes)
+      for res in a["results"] { push(results, res) }
+      rows_by_table = a["rows"]
+    }
+  }
+  passed = 0
+  failed = 0
+  warned = 0
+  for res in results {
+    if res["status"] == "pass" { passed = passed + 1 }
+    if res["status"] == "warn" { warned = warned + 1 }
+    if res["status"] == "fail" || res["status"] == "error" { failed = failed + 1 }
+  }
+  if len(results) == 0 { push(notes, "no quality rules for this target: add targets." + name + ".quality.rules, or run `dbdoc quality suggest " + name + " <table>`") }
+  out = {"ok": failed == 0, "target": name, "type": t["type"], "dialect": d, "passed": passed, "failed": failed, "warned": warned, "results": results, "notes": notes, "ms": time_ms() - started, "ts": now()["iso_string"]}
+  if dq_opt(opts, "history", true) {
+    try { dq_history_add(name, out, rows_by_table) } catch e { push(notes, "history not saved: " + first_line(str(e))) }
+  }
+  return out
+}
+
+# ---- automatic checks --------------------------------------------------------------------------------
+
+fn dq_auto_opt(auto, k, dflt) {
+  if type(auto) == "dict" && auto[k] != null { return auto[k] }
+  return dflt
+}
+
+fn dq_tkey(ty, schema, tname) {
+  if ty == "sqlite" || blank(schema) { return tname }
+  return schema + "." + tname
+}
+
+fn dq_auto_tables(cfg, name, t, rules, want, auto, notes) {
+  if !blank(want) { return [want] }
+  listed = dq_auto_opt(auto, "tables", null)
+  if type(listed) == "array" && len(listed) > 0 { return listed }
+  out = []
+  for r in rules { if r["check"] != "custom_sql" && !(r["table"] in out) { push(out, r["table"]) } }
+  if len(out) > 0 { return out }
+  max_t = dq_auto_opt(auto, "max_tables", DQ_AUTO_TABLES)
+  all = []
+  for x in driver_tables(cfg, name, t) {
+    if index_of(lower(str(x["kind"])), "view") < 0 { push(all, dq_tkey(t["type"], x["schema"], x["name"])) }
+  }
+  if len(all) > max_t {
+    push(notes, f"automatic checks ran on the first {max_t} of {len(all)} tables (set quality.auto.tables)")
+    all = slice(all, 0, max_t)
+  }
+  return all
+}
+
+fn dq_default_schema(t) {
+  ty = t["type"]
+  if ty == "postgres" { return "public" }
+  if ty == "duckdb" || ty == "sqlite" { return "main" }
+  if ty == "mysql" { return t["database"] }
+  if ty == "sqlserver" { return "dbo" }
+  return ""
+}
+
+fn dq_is_numeric_type(ty) {
+  s = lower(str(ty))
+  if index_of(s, "interval") >= 0 || index_of(s, "point") >= 0 { return false }
+  for k in DQ_NUM_TYPES { if index_of(s, k) >= 0 { return true } }
+  return false
+}
+
+fn dq_skip_type(ty) {
+  s = lower(str(ty))
+  if s == "text" { return false }
+  for k in DQ_SKIP_TYPES { if index_of(s, k) >= 0 { return true } }
+  return false
+}
+
+# [{name, type, numeric}] from the catalog; falls back to a sample row for engines without one.
+fn dq_columns(cfg, name, t, d, table) {
+  p = dq_split_table(table)
+  schema = p["schema"]
+  if blank(schema) { schema = dq_default_schema(t) }
+  out = []
+  try {
+    for c in driver_columns(cfg, name, t, schema, p["name"]) { push(out, {"name": dq_get(c, "name"), "type": str(dq_get(c, "type")), "numeric": dq_is_numeric_type(dq_get(c, "type"))}) }
+  } catch e { out = [] }
+  if len(out) > 0 { return out }
+  rows = run_query(cfg, name, t, dq_select(d, "*", dq_tref(d, table), 50), 50, 120)
+  for c in rows["columns"] {
+    num = len(rows["rows"]) > 0
+    for row in rows["rows"] { if row[c] != null && type(row[c]) != "number" { num = false } }
+    push(out, {"name": c, "type": num ? "number" : "", "numeric": num})
+  }
+  return out
+}
+
+fn dq_singular(s) {
+  s = lower(s)
+  if ends_with(s, "ies") { return slice(s, 0, len(s) - 3) + "y" }
+  if ends_with(s, "ses") { return slice(s, 0, len(s) - 2) }
+  if ends_with(s, "s") { return slice(s, 0, len(s) - 1) }
+  return s
+}
+
+fn dq_auto_result(id, check, table, column, status, value, expected) {
+  return {"id": id, "check": check, "table": table, "column": column, "severity": "warn", "status": status, "value": value, "expected": expected, "sample_rows": [], "sql": null, "ms": 0, "auto": true}
+}
+
+fn dq_auto_skip(id, check, table, e) {
+  r = dq_auto_result(id, check, table, null, "skip", null, "")
+  r["note"] = first_line(str(e))
+  return r
+}
+
+fn dq_auto(cfg, name, t, d, rules, want, auto, timeout, notes) {
+  results = []
+  rows = {}
+  last = dq_last_run(name)
+  unique_done = {}
+  for r in rules { if r["check"] == "unique" { unique_done[lower(str(r["table"])) + ":" + lower(join(r["columns"], "+"))] = true } }
+  for table in dq_auto_tables(cfg, name, t, rules, want, auto, notes) {
+    cols = []
+    try { cols = dq_columns(cfg, name, t, d, table) } catch e {
+      push(results, dq_auto_skip("auto:" + table, "auto.columns", table, e))
+      cols = []
+    }
+    if len(cols) == 0 { continue }
+    tref = dq_tref(d, table)
+    # profile (row count, nulls, distinct, mean/sd, top values): drives null spikes, drift and row count change
+    prof = null
+    try {
+      started = time_ms()
+      prof = dq_profile_cols(cfg, name, t, d, table, cols, timeout)
+      rows[table] = prof["rows"]
+      prof["ms"] = time_ms() - started
+    } catch e { push(results, dq_auto_skip("auto.profile:" + table, "auto.profile", table, e)) }
+    if dq_auto_opt(auto, "duplicates", true) != false {
+      if len(cols) <= 30 {
+        all = []
+        for c in cols { if !dq_skip_type(c["type"]) { push(all, c["name"]) } }
+        if len(all) == len(cols) { push(results, dq_auto_dups(cfg, name, t, d, table, all, "auto.duplicate_rows", timeout)) }
+      }
+      for c in cols {
+        ln = lower(c["name"])
+        is_key = ln == "id" || ln == dq_singular(dq_split_table(table)["name"]) + "_id"
+        if is_key && unique_done[lower(str(table)) + ":" + ln] == null { push(results, dq_auto_dups(cfg, name, t, d, table, [c["name"]], "auto.duplicate_keys", timeout)) }
+      }
+    }
+    if dq_auto_opt(auto, "outliers", true) != false {
+      nums = []
+      for c in cols { if c["numeric"] && len(nums) < DQ_OUTLIER_COLS { push(nums, c["name"]) } }
+      for res in dq_auto_outliers(cfg, name, t, d, table, nums, timeout) { push(results, res) }
+    }
+    if prof != null {
+      base = dq_baseline_read(name, table)
+      if base != null {
+        if dq_auto_opt(auto, "null_spike", true) != false { push(results, dq_auto_null_spike(table, base, prof)) }
+        if dq_auto_opt(auto, "drift", true) != false { push(results, dq_auto_drift(table, base, prof)) }
+      }
+      if dq_auto_opt(auto, "row_count_change", true) != false && last != null && type(last["tables"]) == "dict" && last["tables"][table] != null {
+        push(results, dq_auto_rows_change(table, dq_num(last["tables"][table]), prof["rows"]))
+      }
+    }
+  }
+  return {"results": results, "rows": rows}
+}
+
+fn dq_auto_dups(cfg, name, t, d, table, cols, check, timeout) {
+  r = {"check": "unique", "table": table, "columns": cols, "severity": "warn"}
+  id = check + ":" + table
+  if check == "auto.duplicate_keys" { id = id + "." + cols[0] }
+  started = time_ms()
+  res = null
+  try {
+    row = run_query(cfg, name, t, dq_unique_sql(d, r), 1, timeout)["rows"][0]
+    g = dq_num(dq_get(row, "g"))
+    dr = dq_num(dq_get(row, "dr"))
+    if g == null { g = 0 }
+    col = null
+    if check == "auto.duplicate_keys" { col = cols[0] }
+    exp = "no duplicate rows"
+    if col != null { exp = "unique " + col }
+    res = dq_auto_result(id, check, table, col, g > 0 ? "warn" : "pass", g > 0 ? dr : 0, exp)
+    if g > 0 {
+      res["note"] = f"{g} duplicated group(s)"
+      res["sql"] = dq_unique_sample(d, r, DQ_LIST)
+      try { res["sample_rows"] = slice(run_query(cfg, name, t, dq_unique_sample(d, r, DQ_SAMPLE), DQ_SAMPLE, timeout)["rows"], 0, DQ_SAMPLE) } catch e2 { res["note"] = res["note"] + "; samples: " + first_line(str(e2)) }
+    }
+  } catch e { return dq_auto_skip(id, check, table, e) }
+  res["ms"] = time_ms() - started
+  return res
+}
+
+# ---- outliers --------------------------------------------------------------------------------------
+
+fn dq_sorted_nums(values) {
+  xs = []
+  for v in values {
+    x = dq_num(v)
+    if x != null { push(xs, x) }
+  }
+  return sorted(xs)
+}
+
+# Linear-interpolated quantile of a sorted list.
+fn dq_quantile(xs, q) {
+  n = len(xs)
+  if n == 0 { return null }
+  pos = (n - 1) * q
+  lo = floor(pos)
+  hi = lo + 1
+  if hi >= n { return xs[n - 1] }
+  return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo)
+}
+
+# Outlier fences: IQR (k=3) when the middle half has spread, else MAD (robust z > 3.5).
+fn dq_fences(values) {
+  xs = dq_sorted_nums(values)
+  if len(xs) < 8 { return null }
+  q1 = dq_quantile(xs, 0.25)
+  q3 = dq_quantile(xs, 0.75)
+  iqr = q3 - q1
+  if iqr > 0 { return {"method": "iqr", "lo": q1 - 3 * iqr, "hi": q3 + 3 * iqr, "q1": q1, "q3": q3, "n": len(xs)} }
+  med = dq_quantile(xs, 0.5)
+  dev = []
+  for x in xs { push(dev, abs(x - med)) }
+  mad = dq_quantile(sorted(dev), 0.5)
+  if mad == 0 { return null }
+  w = 3.5 * mad / 0.6745
+  return {"method": "mad", "lo": med - w, "hi": med + w, "median": med, "mad": mad, "n": len(xs)}
+}
+
+fn dq_count_outside(values, f) {
+  n = 0
+  for x in dq_sorted_nums(values) { if x < f["lo"] || x > f["hi"] { n = n + 1 } }
+  return n
+}
+
+fn dq_auto_outliers(cfg, name, t, d, table, nums, timeout) {
+  out = []
+  if len(nums) == 0 { return out }
+  started = time_ms()
+  sel = []
+  for c in nums { push(sel, "t0." + dq_q(d, c)) }
+  sample = null
+  try { sample = run_query(cfg, name, t, dq_select(d, join(sel, ", "), dq_tref(d, table) + " t0", DQ_OUTLIER_SAMPLE), DQ_OUTLIER_SAMPLE, timeout)["rows"] } catch e { return [dq_auto_skip("auto.outliers:" + table, "auto.outliers", table, e)] }
+  fences = {}
+  parts = ["count(*) as n"]
+  i = 0
+  for c in nums {
+    vals = []
+    for row in sample { push(vals, dq_get(row, c)) }
+    f = dq_fences(vals)
+    if f != null {
+      fences[c] = f
+      qc = dq_numx(d, "t0." + dq_q(d, c))
+      push(parts, "sum(case when " + qc + " < " + str(f["lo"]) + " or " + qc + " > " + str(f["hi"]) + " then 1 else 0 end) as r" + str(i))
+    }
+    i = i + 1
+  }
+  if len(parts) == 1 { return out }
+  row = null
+  try { row = run_query(cfg, name, t, "select " + join(parts, ", ") + " from " + dq_tref(d, table) + " t0", 1, timeout)["rows"][0] } catch e { return [dq_auto_skip("auto.outliers:" + table, "auto.outliers", table, e)] }
+  ms = time_ms() - started
+  i = 0
+  for c in nums {
+    f = fences[c]
+    if f != null {
+      k = dq_num(dq_get(row, "r" + str(i)))
+      if k == null { k = 0 }
+      res = dq_auto_result("auto.outliers:" + table + "." + c, "auto.outliers", table, c, k > 0 ? "warn" : "pass", k, "within " + dq_fmt(f["lo"]) + " .. " + dq_fmt(f["hi"]) + " (" + f["method"] + ")")
+      res["details"] = f
+      res["ms"] = ms
+      if k > 0 {
+        qc = dq_numx(d, "t0." + dq_q(d, c))
+        cond = qc + " < " + str(f["lo"]) + " or " + qc + " > " + str(f["hi"])
+        res["sql"] = dq_select(d, "t0.*", dq_tref(d, table) + " t0 where " + cond, DQ_LIST)
+        try { res["sample_rows"] = slice(run_query(cfg, name, t, dq_select(d, "t0.*", dq_tref(d, table) + " t0 where " + cond, DQ_SAMPLE), DQ_SAMPLE, timeout)["rows"], 0, DQ_SAMPLE) } catch e2 { res["note"] = first_line(str(e2)) }
+      }
+      push(out, res)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+# ---- profiles, baselines and drift -------------------------------------------------------------------
+
+fn dq_profile_cols(cfg, name, t, d, table, cols, timeout) {
+  use = []
+  for c in cols { if !dq_skip_type(c["type"]) && len(use) < DQ_PROFILE_COLS { push(use, c) } }
+  sel = ["count(*) as n"]
+  i = 0
+  for c in use {
+    qc = "t0." + dq_q(d, c["name"])
+    push(sel, "count(" + qc + ") as nn" + str(i))
+    push(sel, "count(distinct " + qc + ") as dc" + str(i))
+    if c["numeric"] {
+      x = dq_numx(d, qc)
+      push(sel, "avg(" + x + ") as m" + str(i))
+      push(sel, "avg(" + x + " * " + x + ") as s" + str(i))
+      push(sel, "min(" + x + ") as lo" + str(i))
+      push(sel, "max(" + x + ") as hi" + str(i))
+    }
+    i = i + 1
+  }
+  row = run_query(cfg, name, t, "select " + join(sel, ", ") + " from " + dq_tref(d, table) + " t0", 1, timeout)["rows"][0]
+  n = dq_num(dq_get(row, "n"))
+  if n == null { n = 0 }
+  out = {"table": table, "taken_ms": time_ms(), "taken": now()["iso_string"], "rows": n, "columns": {}}
+  i = 0
+  tops = 0
+  for c in use {
+    nn = dq_num(dq_get(row, "nn" + str(i)))
+    dc = dq_num(dq_get(row, "dc" + str(i)))
+    p = {"type": c["type"], "numeric": c["numeric"], "nulls": n - nn, "null_pct": n > 0 ? dq_round((n - nn) * 100.0 / n, 3) : 0, "distinct": dc, "distinct_pct": nn > 0 ? dq_round(dc * 100.0 / nn, 3) : 0}
+    if c["numeric"] {
+      m = dq_num(dq_get(row, "m" + str(i)))
+      s = dq_num(dq_get(row, "s" + str(i)))
+      p["mean"] = m
+      p["stddev"] = (m != null && s != null) ? sqrt(abs(s - m * m)) : null
+      p["min"] = dq_num(dq_get(row, "lo" + str(i)))
+      p["max"] = dq_num(dq_get(row, "hi" + str(i)))
+    }
+    if dc != null && dc <= 100 && (!c["numeric"] || dc <= 20) && tops < DQ_TOP_COLS && n > 0 {
+      tops = tops + 1
+      try { p["top"] = dq_top_values(cfg, name, t, d, table, c["name"], n, timeout) } catch e { p["top_error"] = first_line(str(e)) }
+    }
+    out["columns"][c["name"]] = p
+    i = i + 1
+  }
+  return out
+}
+
+fn dq_top_values(cfg, name, t, d, table, col, n, timeout) {
+  qc = "t0." + dq_q(d, col)
+  rest = dq_tref(d, table) + " t0 group by " + qc + " order by count(*) desc"
+  sql = ""
+  if d == "sqlserver" { sql = "select top " + str(DQ_TOP) + " " + qc + " as v, count(*) as k from " + rest } else { sql = "select " + qc + " as v, count(*) as k from " + rest + " limit " + str(DQ_TOP) }
+  out = []
+  for row in run_query(cfg, name, t, sql, DQ_TOP, timeout)["rows"] {
+    v = dq_get(row, "v")
+    k = dq_num(dq_get(row, "k"))
+    push(out, {"value": v == null ? "(null)" : str(v), "count": k, "pct": dq_round(k * 100.0 / n, 3)})
+  }
+  return out
+}
+
+fn dq_profile(cfg, name, table, timeout) {
+  t = get_target(cfg, name)
+  d = dq_dialect(t["type"])
+  if d == null || d == "mongo" { throw f"profiles for quality baselines need a SQL target, not {t['type']}" }
+  cols = dq_columns(cfg, name, t, d, table)
+  p = dq_profile_cols(cfg, name, t, d, table, cols, timeout)
+  p["target"] = name
+  return p
+}
+
+fn dq_home() { return pathJoin(dbdoc_dir(), "quality") }
+
+fn dq_safe(s) {
+  out = ""
+  for ch in split(str(s), "") {
+    if index_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-", ch) >= 0 { out = out + ch } else { out = out + "_" }
+  }
+  return out
+}
+
+fn dq_target_dir(name) { return pathJoin(dq_home(), dq_safe(name)) }
+
+fn dq_baseline_path(name, table) { return pathJoin(pathJoin(dq_target_dir(name), "baseline"), dq_safe(table) + ".json") }
+
+fn dq_baseline(cfg, name, table) {
+  p = dq_profile(cfg, name, table, 300)
+  dir = pathJoin(dq_target_dir(name), "baseline")
+  mkdir(dir)
+  path = dq_baseline_path(name, table)
+  writeFile(path, json_pretty(p) + "\n")
+  p["path"] = path
+  return p
+}
+
+fn dq_baseline_read(name, table) {
+  path = dq_baseline_path(name, table)
+  if !fileExists(path) { return null }
+  try { return json_parse(readFile(path)) } catch e { return null }
+}
+
+fn dq_baselines(name) {
+  dir = pathJoin(dq_target_dir(name), "baseline")
+  out = []
+  if !fileExists(dir) { return out }
+  for f in listDir(dir) {
+    if ends_with(f, ".json") {
+      try {
+        b = json_parse(readFile(pathJoin(dir, f)))
+        push(out, {"table": b["table"], "taken": b["taken"], "rows": b["rows"]})
+      } catch e { }
+    }
+  }
+  return out
+}
+
+# Population stability index over categorical bins. `base` and `now` are lists of {value, pct (0-100)}.
+# Values that one side's top list does not show share that side's remainder with an "other" bin.
+fn dq_psi(base, now) {
+  eps = 0.0001
+  bins = []
+  for x in base { if !(x["value"] in bins) { push(bins, x["value"]) } }
+  for x in now { if !(x["value"] in bins) { push(bins, x["value"]) } }
+  a = dq_bin_shares(base, bins)
+  b = dq_bin_shares(now, bins)
+  psi = 0
+  for k in keys(a) {
+    pa = a[k] < eps ? eps : a[k]
+    pb = b[k] < eps ? eps : b[k]
+    psi = psi + (pb - pa) * log(pb / pa)
+  }
+  return psi
+}
+
+fn dq_bin_shares(top, bins) {
+  known = {}
+  total = 0
+  for x in top {
+    known[x["value"]] = x["pct"] / 100.0
+    total = total + x["pct"] / 100.0
+  }
+  rest = 1 - total
+  if rest < 0 { rest = 0 }
+  unknown = 0
+  for v in bins { if known[v] == null { unknown = unknown + 1 } }
+  share = rest / (unknown + 1)
+  out = {}
+  for v in bins { out["v:" + v] = known[v] != null ? known[v] : share }
+  out["other"] = share
+  if unknown == 0 { out["other"] = rest }
+  return out
+}
+
+fn dq_col_view(p) {
+  if p == null { return null }
+  return {"null_pct": p["null_pct"], "distinct_pct": p["distinct_pct"], "mean": p["mean"], "stddev": p["stddev"], "top": p["top"]}
+}
+
+# Per-column drift of `now` vs `base` (profiles): PSI on top values, mean shift, null % and distinct %.
+fn dq_drift(base, now) {
+  out = []
+  for c in keys(now["columns"]) {
+    b = base["columns"][c]
+    if b != null {
+      n = now["columns"][c]
+      reasons = []
+      psi = null
+      if type(b["top"]) == "array" && type(n["top"]) == "array" && len(b["top"]) > 0 {
+        psi = dq_round(dq_psi(b["top"], n["top"]), 4)
+        if psi >= DQ_PSI_WARN { push(reasons, f"value mix changed (PSI {psi})") }
+      }
+      if b["mean"] != null && n["mean"] != null && b["stddev"] != null && b["stddev"] > 0 {
+        z = abs(n["mean"] - b["mean"]) / b["stddev"]
+        if z > 1 { push(reasons, "mean moved " + dq_fmt(z) + " sd (" + dq_fmt(b["mean"]) + " -> " + dq_fmt(n["mean"]) + ")") }
+      }
+      if abs(dq_num(n["null_pct"]) - dq_num(b["null_pct"])) > DQ_NULL_SPIKE_PP { push(reasons, "null % " + dq_fmt(b["null_pct"]) + " -> " + dq_fmt(n["null_pct"])) }
+      if abs(dq_num(n["distinct_pct"]) - dq_num(b["distinct_pct"])) > DQ_DISTINCT_PP { push(reasons, "distinct % " + dq_fmt(b["distinct_pct"]) + " -> " + dq_fmt(n["distinct_pct"])) }
+      push(out, {"column": c, "psi": psi, "drifted": len(reasons) > 0, "reasons": reasons, "base": dq_col_view(b), "now": dq_col_view(n)})
+    }
+  }
+  return out
+}
+
+fn dq_auto_drift(table, base, prof) {
+  cols = dq_drift(base, prof)
+  bad = []
+  for c in cols { if c["drifted"] { push(bad, c["column"]) } }
+  res = dq_auto_result("auto.drift:" + table, "auto.drift", table, null, len(bad) > 0 ? "warn" : "pass", len(bad), "no drift vs baseline of " + str(base["taken"]))
+  res["details"] = {"baseline": base["taken"], "base_rows": base["rows"], "rows": prof["rows"], "columns": cols}
+  if len(bad) > 0 { res["note"] = "drifted: " + join(bad, ", ") }
+  return res
+}
+
+fn dq_auto_null_spike(table, base, prof) {
+  spikes = []
+  for c in keys(prof["columns"]) {
+    b = base["columns"][c]
+    if b != null {
+      nb = dq_num(b["null_pct"])
+      nn = dq_num(prof["columns"][c]["null_pct"])
+      if nn - nb > DQ_NULL_SPIKE_PP { push(spikes, {"column": c, "base": nb, "now": nn}) }
+    }
+  }
+  res = dq_auto_result("auto.null_spike:" + table, "auto.null_spike", table, null, len(spikes) > 0 ? "warn" : "pass", len(spikes), "null % within +" + str(DQ_NULL_SPIKE_PP) + " pp of baseline")
+  res["details"] = {"columns": spikes}
+  if len(spikes) > 0 {
+    parts = []
+    for s in spikes { push(parts, s["column"] + " " + dq_fmt(s["base"]) + "% -> " + dq_fmt(s["now"]) + "%") }
+    res["note"] = join(parts, "; ")
+  }
+  return res
+}
+
+fn dq_rows_change_pct(before, after) {
+  if before == null || after == null { return null }
+  if before == 0 { return after == 0 ? 0 : 100 }
+  return (after - before) * 100.0 / before
+}
+
+fn dq_auto_rows_change(table, before, after) {
+  pct = dq_rows_change_pct(before, after)
+  bad = pct != null && abs(pct) > DQ_ROWS_CHANGE_PCT
+  res = dq_auto_result("auto.row_count_change:" + table, "auto.row_count_change", table, null, bad ? "warn" : "pass", after, "within ±" + str(DQ_ROWS_CHANGE_PCT) + "% of last run (" + dq_fmt(before) + ")")
+  res["details"] = {"before": before, "after": after, "pct": dq_round(pct, 2)}
+  if bad { res["note"] = "row count changed " + dq_fmt(pct) + "%" }
+  return res
+}
+
+# ---- history ---------------------------------------------------------------------------------------
+
+fn dq_history_path(name) { return pathJoin(dq_target_dir(name), "history.jsonl") }
+
+fn dq_history_add(name, run, rows_by_table) {
+  mkdir(dq_target_dir(name))
+  small = []
+  for r in run["results"] { push(small, {"id": r["id"], "check": r["check"], "table": r["table"], "status": r["status"], "value": r["value"]}) }
+  line = {"ts": run["ts"], "ms_at": time_ms(), "passed": run["passed"], "failed": run["failed"], "warned": run["warned"], "ms": run["ms"], "tables": rows_by_table, "results": small}
+  file_append(dq_history_path(name), json_stringify(line) + "\n")
+}
+
+fn dq_history_runs(name) {
+  path = dq_history_path(name)
+  out = []
+  if !fileExists(path) { return out }
+  for line in split(readFile(path), "\n") {
+    if trim(line) != "" {
+      try { push(out, json_parse(line)) } catch e { }
+    }
+  }
+  return out
+}
+
+fn dq_last_run(name) {
+  runs = dq_history_runs(name)
+  if len(runs) == 0 { return null }
+  return runs[len(runs) - 1]
+}
+
+fn dq_history(name, limit) {
+  if limit == null || limit < 1 { limit = 50 }
+  runs = dq_history_runs(name)
+  if len(runs) > limit { runs = slice(runs, len(runs) - limit, len(runs)) }
+  trend = {}
+  for run in runs {
+    for r in dq_list(run["results"]) {
+      if trend[r["id"]] == null { trend[r["id"]] = [] }
+      push(trend[r["id"]], {"ts": run["ts"], "status": r["status"], "value": r["value"]})
+    }
+  }
+  return {"target": name, "runs": runs, "trend": trend, "path": dq_history_path(name), "baselines": dq_baselines(name)}
+}
+
+# ---- suggestions -----------------------------------------------------------------------------------
+
+fn dq_has_rule(rules, id) {
+  for r in rules { if r["id"] == id { return true } }
+  return false
+}
+
+fn dq_nice_max(x) {
+  if x <= 0 { return 0 }
+  m = pow(10, floor(log(x) / log(10)))
+  return ceil(x * 1.5 / m) * m
+}
+
+fn dq_suggest(cfg, name, table) {
+  t = get_target(cfg, name)
+  d = dq_dialect(t["type"])
+  if d == null || d == "mongo" { throw f"suggestions need a SQL target, not {t['type']}" }
+  p = dq_split_table(table)
+  schema = p["schema"]
+  if blank(schema) { schema = dq_default_schema(t) }
+  prof = profile_table(cfg, name, t, schema, p["name"], 5000)
+  total = dq_num(dq_get(run_query(cfg, name, t, "select count(*) as n from " + dq_tref(d, table), 1, 120)["rows"][0], "n"))
+  existing = []
+  try { existing = dq_norm_rules(dq_target_quality(t)["rules"]) } catch e { existing = [] }
+  types = {}
+  try { for c in dq_columns(cfg, name, t, d, table) { types[c["name"]] = c } } catch e { types = {} }
+  tables = []
+  try { for x in driver_tables(cfg, name, t) { push(tables, lower(x["name"])) } } catch e { tables = [] }
+  n = prof["rows"]
+  out = []
+  fresh_done = false
+  tname = dq_split_table(table)["name"]
+  for c in prof["columns"] {
+    col = c["name"]
+    lc = lower(col)
+    present = n - c["nulls"]
+    ty = types[col] == null ? "" : lower(types[col]["type"])
+    numeric = c["mean"] != null
+    if n > 0 && c["nulls"] == 0 { push(out, {"rule": {"check": "not_null", "table": table, "column": col, "severity": "error"}, "reason": f"no nulls in {n} sampled rows"}) }
+    if n >= 2 && c["unique"] && present == n && (lc == "id" || ends_with(lc, "_id") || index_of(lc, "email") >= 0 || index_of(lc, "code") >= 0 || index_of(lc, "key") >= 0 || lc == dq_singular(tname) + "_id") {
+      if !(ends_with(lc, "_id") && lc != dq_singular(tname) + "_id") {
+        push(out, {"rule": {"check": "unique", "table": table, "column": col, "severity": "error"}, "reason": f"all {n} sampled values are distinct"})
+      }
+    }
+    if !numeric && n >= 10 && c["distinct"] > 0 && c["distinct"] <= 5 && c["distinct"] < present {
+      vals = []
+      for x in c["top"] { push(vals, x["value"]) }
+      push(out, {"rule": {"check": "accepted_values", "table": table, "column": col, "values": vals, "severity": "warn"}, "reason": f"only {c['distinct']} distinct values"})
+    }
+    if numeric && !(lc == "id" || ends_with(lc, "_id")) && c["min"] != null {
+      lo = c["min"] >= 0 ? 0 : c["min"]
+      push(out, {"rule": {"check": "range", "table": table, "column": col, "min": lo, "max": dq_nice_max(c["max"]), "severity": "warn"}, "reason": "observed " + dq_fmt(c["min"]) + " .. " + dq_fmt(c["max"])})
+    }
+    if index_of(lc, "email") >= 0 && !numeric { push(out, {"rule": {"check": "like", "table": table, "column": col, "pattern": "%@%", "severity": "warn"}, "reason": "looks like an email column"}) }
+    is_time = ends_with(lc, "_at") || ends_with(lc, "_date") || ends_with(lc, "_time") || index_of(ty, "timestamp") >= 0 || index_of(ty, "date") >= 0
+    if is_time && !fresh_done && present > 0 {
+      try {
+        age = dq_num(dq_get(run_query(cfg, name, t, "select " + dq_age_hours(d, "t0." + dq_q(d, col)) + " as a from " + dq_tref(d, table) + " t0", 1, 120)["rows"][0], "a"))
+        if age != null {
+          fresh_done = true
+          lim = ceil(age * 2)
+          if lim < 24 { lim = 24 }
+          push(out, {"rule": {"check": "freshness", "table": table, "column": col, "max_age_hours": lim, "severity": "warn"}, "reason": "newest value is " + dq_fmt(age) + " h old"})
+        }
+      } catch e { }
+    }
+    if ends_with(lc, "_id") && lc != dq_singular(tname) + "_id" && len(lc) > 3 {
+      base = slice(lc, 0, len(lc) - 3)
+      for cand in [base + "s", base + "es", slice(base, 0, len(base) - 1) + "ies", base] {
+        if cand in tables && cand != lower(tname) {
+          push(out, {"rule": {"check": "exists_in", "table": table, "column": col, "ref_table": dq_ref_table(table, cand), "ref_column": "id", "severity": "error"}, "reason": f"looks like a reference to {cand}.id"})
+          break
+        }
+      }
+    }
+  }
+  if total != null && total > 0 { push(out, {"rule": {"check": "row_count", "table": table, "min": floor(total * 0.5) < 1 ? 1 : floor(total * 0.5), "severity": "warn"}, "reason": f"{total} rows now"}) }
+  for s in out { s["exists"] = dq_has_rule(existing, dq_norm_rule(s["rule"])["id"]) }
+  return {"target": name, "table": table, "rows": total, "sampled": n, "suggestions": out}
+}
+
+fn dq_ref_table(table, ref) {
+  p = dq_split_table(table)
+  if blank(p["schema"]) { return ref }
+  return p["schema"] + "." + ref
+}
+
+# ---- rules in the config ---------------------------------------------------------------------------
+
+fn dq_rules_get(flag_config, name) {
+  loaded = load_config(flag_config)
+  t = get_target(loaded["config"], name)
+  q = dq_target_quality(t)
+  rules = dq_list(q["rules"])
+  problems = []
+  for r in rules { try { dq_norm_rule(r) } catch e { push(problems, str(e)) } }
+  return {"target": name, "type": t["type"], "dialect": dq_dialect(t["type"]), "rules": rules, "auto": q["auto"] == null ? true : q["auto"], "path": dq_rules_file(loaded, name), "problems": problems}
+}
+
+# The file that defines targets.<name>.quality: the .local overlay when it already has it, else the main file.
+fn dq_rules_file(loaded, name) {
+  lp = loaded["local"]
+  if lp != null {
+    raw = read_json_file(lp)
+    lt = section(raw, "targets")[name]
+    if type(lt) == "dict" && lt["quality"] != null { return lp }
+    main_t = section(read_json_file(loaded["path"]), "targets")[name]
+    if main_t == null && lt != null { return lp }
+  }
+  return loaded["path"]
+}
+
+fn dq_rules_save(flag_config, name, rules, auto) {
+  if type(rules) != "array" { throw "rules must be a list" }
+  clean = []
+  for r in rules {
+    dq_norm_rule(r)
+    c = {}
+    for k in keys(r) { if r[k] != null && k != "id" && !(k == "columns" && r["column"] != null) { c[k] = r[k] } }
+    push(clean, c)
+  }
+  loaded = load_config(flag_config)
+  get_target(loaded["config"], name)
+  path = dq_rules_file(loaded, name)
+  raw = read_json_file(path)
+  if type(raw["targets"]) != "dict" { raw["targets"] = {} }
+  if type(raw["targets"][name]) != "dict" { raw["targets"][name] = {} }
+  q = raw["targets"][name]["quality"]
+  if type(q) != "dict" { q = {} }
+  q["rules"] = clean
+  if auto != null { q["auto"] = auto }
+  raw["targets"][name]["quality"] = q
+  had = fileExists(path)
+  if had { writeFile(path + ".bak", readFile(path)) }
+  writeFile(path, json_pretty(raw) + "\n")
+  return {"target": name, "path": path, "backup": had ? path + ".bak" : null, "rules": len(clean)}
+}
+
+# ---- CLI --------------------------------------------------------------------------------------------
+
+DQ_USAGE = "usage: dbdoc quality <target> [--table T] [--json] [--no-auto]\n       dbdoc quality suggest <target> <table> [--json]\n       dbdoc quality baseline <target> <table>\n       dbdoc quality history <target> [--limit N] [--json]"
+
+fn dq_parse(argv) {
+  o = {"config": null, "table": null, "json": false, "auto": null, "limit": 20, "timeout": 300, "pos": []}
+  i = 0
+  n = len(argv)
+  while i < n {
+    a = argv[i]
+    if a in ["--config", "--table", "--limit", "--timeout"] {
+      if i + 1 >= n { throw a + " needs a value" }
+      v = argv[i + 1]
+      if a == "--config" { o["config"] = v }
+      if a == "--table" { o["table"] = v }
+      if a == "--limit" { o["limit"] = int(v) }
+      if a == "--timeout" { o["timeout"] = int(v) }
+      i = i + 2
+    } else {
+      if a == "--json" { o["json"] = true } else if a == "--no-auto" { o["auto"] = false } else if a == "--auto" { o["auto"] = true } else if starts_with(a, "--") { throw "unknown option for quality: " + a } else { push(o["pos"], a) }
+      i = i + 1
+    }
+  }
+  return o
+}
+
+fn dq_cli(argv) {
+  cmd = null
+  i = 0
+  while i < len(argv) && cmd == null {
+    a = argv[i]
+    if a == "--config" { i = i + 2 } else if starts_with(a, "--") { i = i + 1 } else { cmd = a }
+  }
+  if cmd != "quality" { return null }
+  o = dq_parse(argv)
+  pos = o["pos"]
+  if len(pos) < 2 || pos[1] == "help" {
+    println(DQ_USAGE)
+    return len(pos) < 2 ? 2 : 0
+  }
+  sub = pos[1]
+  started = time_ms()
+  target = sub in ["suggest", "baseline", "history"] ? (len(pos) > 2 ? pos[2] : null) : sub
+  code = 0
+  err = null
+  rows = null
+  try {
+    if sub == "history" { code = dq_cli_history(o, pos) } else if sub == "suggest" { code = dq_cli_suggest(o, pos) } else if sub == "baseline" { code = dq_cli_baseline(o, pos) } else {
+      r = dq_cli_run(o, target)
+      code = r["code"]
+      rows = r["rows"]
+    }
+  } catch e { err = str(e) }
+  ty = null
+  try { ty = get_target(load_config(o["config"])["config"], target)["type"] } catch e2 { ty = null }
+  text = sub in ["suggest", "baseline", "history"] ? sub + " " + join(slice(pos, 3, len(pos)), " ") : (o["table"] == null ? "run" : "run --table " + o["table"])
+  log_event({"source": "cli", "action": "quality", "target": target, "type": ty, "ok": err == null, "ms": time_ms() - started, "rows": rows, "error": err, "text": trim(text)})
+  if err != null { throw err }
+  return code
+}
+
+fn dq_cli_run(o, target) {
+  cfg = load_config(o["config"])["config"]
+  r = dq_run(cfg, target, {"table": o["table"], "auto": o["auto"], "timeout_s": o["timeout"]})
+  if o["json"] {
+    println(json_pretty(r))
+  } else {
+    rows = []
+    for x in r["results"] {
+      col = x["column"]
+      if col == null { col = "" }
+      push(rows, {"status": upper(x["status"]), "check": x["check"], "table": x["table"], "column": col, "value": dq_fmt(x["value"]), "expected": x["expected"], "note": x["note"] == null ? "" : x["note"]})
+    }
+    if len(rows) > 0 { println(format_result(["status", "check", "table", "column", "value", "expected", "note"], rows, "table")) }
+    for x in r["results"] {
+      if (x["status"] == "fail" || x["status"] == "warn") && len(dq_list(x["sample_rows"])) > 0 {
+        println("")
+        println(upper(x["status"]) + " " + x["id"] + " - sample rows:")
+        cols = keys(x["sample_rows"][0])
+        println(format_result(cols, x["sample_rows"], "table"))
+      }
+    }
+    for n in r["notes"] { eprintln("  note: " + n) }
+    println(f"{r['passed']} passed, {r['warned']} warned, {r['failed']} failed in {r['ms']} ms")
+  }
+  return {"code": r["failed"] > 0 ? 1 : 0, "rows": len(r["results"])}
+}
+
+fn dq_cli_suggest(o, pos) {
+  if len(pos) < 4 { throw "usage: dbdoc quality suggest <target> <table>" }
+  cfg = load_config(o["config"])["config"]
+  s = dq_suggest(cfg, pos[2], pos[3])
+  if o["json"] {
+    println(json_pretty(s))
+    return 0
+  }
+  rows = []
+  rules = []
+  for x in s["suggestions"] {
+    push(rows, {"check": x["rule"]["check"], "column": x["rule"]["column"] == null ? "" : x["rule"]["column"], "reason": x["reason"], "in config": x["exists"] ? "yes" : ""})
+    if !x["exists"] { push(rules, x["rule"]) }
+  }
+  println(format_result(["check", "column", "reason", "in config"], rows, "table"))
+  println("")
+  println(f"Paste into targets.{pos[2]}.quality.rules (or accept them in dbdoc ui > Quality):")
+  println(json_pretty(rules))
+  return 0
+}
+
+fn dq_cli_baseline(o, pos) {
+  if len(pos) < 4 { throw "usage: dbdoc quality baseline <target> <table>" }
+  cfg = load_config(o["config"])["config"]
+  b = dq_baseline(cfg, pos[2], pos[3])
+  println(f"baseline for {pos[2]} {pos[3]}: {b['rows']} rows, {len(keys(b['columns']))} columns")
+  println("  saved to " + b["path"])
+  return 0
+}
+
+fn dq_cli_history(o, pos) {
+  if len(pos) < 3 { throw "usage: dbdoc quality history <target>" }
+  h = dq_history(pos[2], o["limit"])
+  if o["json"] {
+    println(json_pretty(h))
+    return 0
+  }
+  if len(h["runs"]) == 0 {
+    println("no quality runs yet for " + pos[2] + " (run: dbdoc quality " + pos[2] + ")")
+    return 0
+  }
+  rows = []
+  for run in h["runs"] { push(rows, {"when": run["ts"], "passed": run["passed"], "warned": run["warned"], "failed": run["failed"], "ms": run["ms"]}) }
+  println(format_result(["when", "passed", "warned", "failed", "ms"], rows, "table"))
+  println("")
+  trows = []
+  for id in sorted(keys(h["trend"])) {
+    marks = ""
+    for p in h["trend"][id] {
+      s = p["status"]
+      marks = marks + (s == "pass" ? "." : (s == "warn" ? "w" : (s == "skip" ? "-" : "X")))
+    }
+    last = h["trend"][id][len(h["trend"][id]) - 1]
+    push(trows, {"check": id, "trend": marks, "last": last["status"], "value": dq_fmt(last["value"])})
+  }
+  println(format_result(["check", "trend", "last", "value"], trows, "table"))
+  return 0
+}

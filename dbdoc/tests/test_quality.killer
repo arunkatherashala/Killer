@@ -1,0 +1,403 @@
+import "../lib/quality.killer"
+
+fn dq_tmp(tag) {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  return pathJoin(base, "dbdoc-test-dq-" + tag + "-" + str(time_ms()))
+}
+
+# Shop fixture with deliberate problems: a duplicated order id, a null and an orphan customer_id,
+# an out-of-range and an outlier amount, an unknown status, an email without @, a stale timestamp.
+fn dq_fill(c, ts_now, ts_old) {
+  conn_exec(c, "insert into customers values (1, 'ann@example.com', 'active')")
+  conn_exec(c, "insert into customers values (2, 'bo@example.com', 'active')")
+  conn_exec(c, "insert into customers values (3, 'no-at-sign', 'closed')")
+  amounts = [10, 12, 11, 13, 9, 10, 14, 12, 11, 10, 12, 13]
+  i = 0
+  for a in amounts {
+    i = i + 1
+    conn_exec(c, f"insert into orders values ({i}, {(i % 3) + 1}, {a}, 'paid', {ts_now})")
+  }
+  conn_exec(c, f"insert into orders values (12, 2, 11, 'paid', {ts_now})")
+  conn_exec(c, f"insert into orders values (13, null, 12, 'paid', {ts_now})")
+  conn_exec(c, f"insert into orders values (14, 99, 10, 'lost', {ts_old})")
+  conn_exec(c, f"insert into orders values (15, 1, -5, 'paid', {ts_now})")
+  conn_exec(c, f"insert into orders values (16, 1, 99999, 'refunded', {ts_now})")
+}
+
+fn dq_sqlite_fixture() {
+  p = dq_tmp("shop") + ".db"
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table customers (id integer, email text, status text)")
+  conn_exec(c, "create table orders (id integer, customer_id integer, amount real, status text, created_at text)")
+  dq_fill(c, "datetime('now', '-1 hours')", "datetime('now', '-400 hours')")
+  conn_close(c)
+  return p
+}
+
+fn dq_duck_fixture() {
+  p = dq_tmp("shop") + ".duckdb"
+  c = conn_open("duckdb:" + p)
+  conn_exec(c, "create table customers (id integer, email varchar, status varchar)")
+  conn_exec(c, "create table orders (id integer, customer_id integer, amount double, status varchar, created_at timestamp)")
+  dq_fill(c, "now() - interval 1 hour", "now() - interval 400 hour")
+  conn_close(c)
+  return p
+}
+
+DQ_SHOP_RULES = [
+  {"check": "not_null", "table": "orders", "column": "customer_id"},
+  {"check": "unique", "table": "orders", "column": "id"},
+  {"check": "accepted_values", "table": "orders", "column": "status", "values": ["paid", "refunded"], "severity": "warn"},
+  {"check": "range", "table": "orders", "column": "amount", "min": 0, "max": 1000},
+  {"check": "exists_in", "table": "orders", "column": "customer_id", "ref_table": "customers", "ref_column": "id"},
+  {"check": "row_count", "table": "orders", "min": 1, "max": 1000},
+  {"check": "freshness", "table": "orders", "column": "created_at", "max_age_hours": 24},
+  {"check": "like", "table": "customers", "column": "email", "pattern": "%@%", "severity": "warn"},
+  {"check": "regex", "table": "customers", "column": "status", "pattern": "^(active|closed)$"},
+  {"check": "custom_sql", "name": "no negative paid orders", "sql": "select * from orders where status = 'paid' and amount < 0"}
+]
+
+fn dq_cfg(ty, p, rules, auto) {
+  return {"targets": {"shop": {"type": ty, "path": p, "quality": {"rules": rules, "auto": auto}}}}
+}
+
+fn dq_find(res, id) {
+  for r in res["results"] { if r["id"] == id { return r } }
+  return null
+}
+
+fn dq_check_shop(r) {
+  assert_eq(dq_find(r, "not_null:orders.customer_id")["status"], "fail")
+  assert_eq(dq_find(r, "not_null:orders.customer_id")["value"], 1)
+  u = dq_find(r, "unique:orders.id")
+  assert_eq(u["status"], "fail")
+  assert_eq(u["value"], 2)
+  assert_eq(len(u["sample_rows"]), 1)
+  av = dq_find(r, "accepted_values:orders.status")
+  assert_eq(av["status"], "warn")
+  assert_eq(av["value"], 1)
+  assert_eq(dq_get(av["sample_rows"][0], "status"), "lost")
+  rg = dq_find(r, "range:orders.amount")
+  assert_eq(rg["status"], "fail")
+  assert_eq(rg["value"], 2)
+  assert(len(rg["sample_rows"]) == 2)
+  assert(index_of(rg["sql"], "limit 100") > 0)
+  ex = dq_find(r, "exists_in:orders.customer_id")
+  assert_eq(ex["status"], "fail")
+  assert_eq(ex["value"], 1)
+  assert_eq(dq_find(r, "row_count:orders")["status"], "pass")
+  assert_eq(dq_find(r, "row_count:orders")["value"], 16)
+  f = dq_find(r, "freshness:orders.created_at")
+  assert_eq(f["status"], "pass")
+  assert(f["value"] > 0.5 && f["value"] < 2)
+  lk = dq_find(r, "like:customers.email")
+  assert_eq(lk["status"], "warn")
+  assert_eq(lk["value"], 1)
+  assert_eq(dq_find(r, "regex:customers.status")["status"], "pass")
+  cs = dq_find(r, "no negative paid orders")
+  assert_eq(cs["status"], "fail")
+  assert_eq(cs["value"], 1)
+  assert_eq(r["ok"], false)
+  assert_eq(r["warned"], 2)
+  assert_eq(r["failed"], 5)
+  assert_eq(r["passed"], 3)
+}
+
+# ---- pure SQL ---------------------------------------------------------------------------------------
+
+test "identifiers and literals are quoted per dialect" {
+  assert_eq(dq_q("postgres", "we\"ird"), "\"we\"\"ird\"")
+  assert_eq(dq_q("mysql", "a`b"), "`a``b`")
+  assert_eq(dq_q("databricks", "a`b"), "`a``b`")
+  assert_eq(dq_q("bigquery", "a`b"), "`a\\`b`")
+  assert_eq(dq_q("sqlserver", "a]b"), "[a]]b]")
+  assert_eq(dq_q("clickhouse", "a\"b"), "\"a\"\"b\"")
+  assert_eq(dq_lit("postgres", "o'k\\"), "'o''k\\'")
+  assert_eq(dq_lit("mysql", "o'k\\"), "'o''k\\\\'")
+  assert_eq(dq_lit("bigquery", "o'k"), "'o\\'k'")
+  assert_eq(dq_lit("sqlserver", "o'k"), "N'o''k'")
+  assert_eq(dq_lit("duckdb", 5), "5")
+  assert_eq(dq_tref("postgres", "sales.orders"), "\"sales\".\"orders\"")
+  assert_eq(dq_tref("sqlite", "main.orders"), "\"orders\"")
+  assert_eq(dq_tref("bigquery", "proj.ds.orders"), "`proj`.`ds`.`orders`")
+  assert_eq(dq_tref("sqlserver", "dbo.orders"), "[dbo].[orders]")
+}
+
+test "every rule builds SQL for every dialect that passes the read-only guard" {
+  rules = [
+    {"check": "not_null", "table": "s.t", "column": "c"},
+    {"check": "unique", "table": "s.t", "columns": ["a", "b"]},
+    {"check": "accepted_values", "table": "s.t", "column": "c", "values": ["x", "y'z", 3]},
+    {"check": "range", "table": "s.t", "column": "c", "min": 0, "max": 9.5},
+    {"check": "regex", "table": "s.t", "column": "c", "pattern": "^[a-z]+$"},
+    {"check": "like", "table": "s.t", "column": "c", "pattern": "%@%"},
+    {"check": "exists_in", "table": "s.t", "column": "c", "ref_table": "s.u", "ref_column": "id"},
+    {"check": "row_count", "table": "s.t", "min": 1},
+    {"check": "freshness", "table": "s.t", "column": "ts", "max_age_hours": 24},
+    {"check": "not_null", "table": "s.t", "column": "c", "where": "kind = 'x'", "name": "filtered"}
+  ]
+  for d in DQ_DIALECTS {
+    for r in rules {
+      q = dq_rule_sql(d, r)
+      assert(read_only_problem(q["fail_sql"]) == null)
+      if q["sample_sql"] != null { assert(read_only_problem(q["sample_sql"]) == null) }
+      if q["list_sql"] != null { assert(read_only_problem(q["list_sql"]) == null) }
+    }
+    for g in dq_checks_sql(d, rules) { assert(read_only_problem(g["sql"]) == null) }
+  }
+}
+
+test "rules on one table share one aggregate scan" {
+  gs = dq_checks_sql("postgres", [
+    {"check": "not_null", "table": "s.t", "column": "a"},
+    {"check": "range", "table": "s.t", "column": "b", "min": 0},
+    {"check": "row_count", "table": "s.t", "min": 1},
+    {"check": "not_null", "table": "s.u", "column": "a"}
+  ])
+  assert_eq(len(gs), 2)
+  assert_eq(gs[0]["sql"], "select count(*) as n, sum(case when t0.\"a\" is null then 1 else 0 end) as r0, sum(case when t0.\"b\" is not null and (t0.\"b\" < 0) then 1 else 0 end) as r1, count(*) as r2 from \"s\".\"t\" t0")
+  assert_eq(len(gs[0]["rules"]), 3)
+}
+
+test "dialect specifics: regex, freshness, limits, exists" {
+  assert(index_of(dq_rule_sql("postgres", {"check": "regex", "table": "t", "column": "c", "pattern": "^a"})["fail_sql"], "cast(t0.\"c\" as text) ~ '^a'") > 0)
+  assert(index_of(dq_rule_sql("duckdb", {"check": "regex", "table": "t", "column": "c", "pattern": "^a"})["fail_sql"], "regexp_matches(") > 0)
+  assert(index_of(dq_rule_sql("clickhouse", {"check": "regex", "table": "t", "column": "c", "pattern": "^a"})["fail_sql"], "match(toString(t0.\"c\"), '^a')") > 0)
+  assert(index_of(dq_rule_sql("snowflake", {"check": "regex", "table": "t", "column": "c", "pattern": "^a"})["fail_sql"], "regexp_instr(") > 0)
+  assert(index_of(dq_rule_sql("databricks", {"check": "regex", "table": "t", "column": "c", "pattern": "^a"})["fail_sql"], " rlike '^a'") > 0)
+  # SQLite and SQL Server have no regex function: values are fetched and matched client-side.
+  assert_eq(dq_rule_sql("sqlite", {"check": "regex", "table": "t", "column": "c", "pattern": "^a"})["client_regex"], true)
+  assert(starts_with(dq_rule_sql("sqlserver", {"check": "regex", "table": "t", "column": "c", "pattern": "^a"})["fail_sql"], "select top 20000 "))
+  assert(index_of(dq_rule_sql("sqlserver", {"check": "range", "table": "t", "column": "c", "max": 1})["sample_sql"], "select top 5 t0.*") == 0)
+  assert(ends_with(dq_rule_sql("trino", {"check": "range", "table": "t", "column": "c", "max": 1})["sample_sql"], " limit 5"))
+  assert(index_of(dq_rule_sql("clickhouse", {"check": "exists_in", "table": "t", "column": "c", "ref_table": "u", "ref_column": "id"})["fail_sql"], "not in (select \"id\" from \"u\")") > 0)
+  assert(index_of(dq_rule_sql("mysql", {"check": "exists_in", "table": "t", "column": "c", "ref_table": "u", "ref_column": "id"})["fail_sql"], "not exists (select 1 from `u` r1 where r1.`id` = t0.`c`)") > 0)
+  assert(index_of(dq_rule_sql("sqlserver", {"check": "freshness", "table": "t", "column": "ts", "max_age_hours": 1})["fail_sql"], "datediff_big(second, max(t0.[ts]), sysutcdatetime())") > 0)
+  assert(index_of(dq_rule_sql("bigquery", {"check": "freshness", "table": "t", "column": "ts", "max_age_hours": 1})["fail_sql"], "timestamp_diff(current_timestamp()") > 0)
+}
+
+test "MongoDB rules become aggregate pipelines" {
+  q = dq_rule_sql("mongo", {"check": "accepted_values", "table": "shop.orders", "column": "status", "values": ["paid"]})
+  assert(starts_with(q["fail_sql"], "use shop; db.getCollection(\"orders\").aggregate("))
+  assert(index_of(q["fail_sql"], "\"$in\":[\"$status\",[\"paid\"]]") > 0)
+  assert(index_of(q["sample_sql"], "\"$limit\":5") > 0)
+  u = dq_rule_sql("mongo", {"check": "unique", "table": "orders", "column": "sku"})
+  assert(index_of(u["fail_sql"], "\"$match\":{\"k\":{\"$gt\":1}}") > 0)
+  f = dq_rule_sql("mongo", {"check": "freshness", "table": "orders", "column": "ts", "max_age_hours": 2})
+  assert(index_of(f["fail_sql"], "$$NOW") > 0)
+  gs = dq_checks_sql("mongo", [{"check": "not_null", "table": "orders", "column": "a"}, {"check": "like", "table": "orders", "column": "e", "pattern": "%@%"}, {"check": "exists_in", "table": "orders", "column": "a", "ref_table": "x", "ref_column": "id"}])
+  assert_eq(gs[0]["kind"], "scan")
+  assert_eq(len(gs[0]["rules"]), 2)
+  assert_eq(gs[1]["kind"], "unsupported")
+  assert_eq(dq_like_regex("%@%.c_m"), "^.*@.*\\.c.m$")
+  assert(mongo_problem(q["fail_sql"]) == null)
+}
+
+test "bad rules are rejected with a clear message" {
+  e = ""
+  try { dq_norm_rule({"check": "nope", "table": "t"}) } catch x { e = str(x) }
+  assert(index_of(e, "unknown quality check") >= 0)
+  try { dq_norm_rule({"check": "range", "table": "t", "column": "c"}) } catch x { e = str(x) }
+  assert(index_of(e, "min and/or max") >= 0)
+  try { dq_norm_rule({"check": "not_null", "table": "t", "column": "c", "severity": "bad"}) } catch x { e = str(x) }
+  assert(index_of(e, "severity") >= 0)
+  assert_eq(dq_norm_rule({"check": "unique", "table": "t", "columns": ["a", "b"]})["id"], "unique:t.a+b")
+  assert_eq(dq_norm_rule({"check": "row_count", "table": "t", "min": 1})["severity"], "error")
+}
+
+# ---- math -------------------------------------------------------------------------------------------
+
+test "IQR fences flag a far outlier, MAD takes over when the middle half is flat" {
+  f = dq_fences([10, 12, 11, 13, 9, 10, 14, 12, 11, 10, 12, 13, 99999])
+  assert_eq(f["method"], "iqr")
+  assert_eq(dq_count_outside([10, 12, 11, 13, 9, 10, 14, 12, 11, 10, 12, 13, 99999], f), 1)
+  m = dq_fences([5, 5, 5, 5, 5, 5, 5, 5, 6, 4, 5, 500])
+  assert_eq(m["method"], "mad")
+  assert_eq(dq_count_outside([5, 5, 5, 5, 5, 5, 5, 5, 6, 4, 5, 500], m), 1)
+  assert_eq(dq_fences([1, 1, 1, 1, 1, 1, 1, 1, 1]), null)
+  assert_eq(dq_fences([1, 2]), null)
+  assert_eq(dq_quantile([1, 2, 3, 4], 0.5), 2.5)
+}
+
+test "PSI is zero for the same mix and large for a shifted one" {
+  a = [{"value": "paid", "pct": 80}, {"value": "refunded", "pct": 20}]
+  assert(dq_psi(a, a) < 0.000001)
+  b = [{"value": "paid", "pct": 30}, {"value": "refunded", "pct": 70}]
+  assert(dq_psi(a, b) > DQ_PSI_WARN)
+  c = [{"value": "paid", "pct": 78}, {"value": "refunded", "pct": 22}]
+  assert(dq_psi(a, c) < 0.01)
+  # a brand-new value takes share from the others
+  assert(dq_psi(a, [{"value": "paid", "pct": 40}, {"value": "lost", "pct": 60}]) > 1)
+}
+
+test "drift compares null %, distinct %, mean and top values" {
+  base = {"rows": 100, "columns": {"amount": {"null_pct": 0, "distinct_pct": 50, "mean": 10, "stddev": 2}, "status": {"null_pct": 0, "distinct_pct": 2, "top": [{"value": "paid", "pct": 90}, {"value": "refunded", "pct": 10}]}}}
+  now = {"rows": 100, "columns": {"amount": {"null_pct": 25, "distinct_pct": 50, "mean": 15, "stddev": 2}, "status": {"null_pct": 0, "distinct_pct": 2, "top": [{"value": "paid", "pct": 89}, {"value": "refunded", "pct": 11}]}}}
+  ds = dq_drift(base, now)
+  assert_eq(len(ds), 2)
+  for x in ds {
+    if x["column"] == "amount" {
+      assert(x["drifted"])
+      assert_eq(len(x["reasons"]), 2)
+    } else { assert(!x["drifted"]) }
+  }
+  assert_eq(dq_auto_drift("t", base, now)["status"], "warn")
+  assert_eq(dq_auto_null_spike("t", base, now)["value"], 1)
+  assert_eq(dq_auto_rows_change("t", 100, 160)["status"], "warn")
+  assert_eq(dq_auto_rows_change("t", 100, 120)["status"], "pass")
+  assert_eq(dq_rows_change_pct(0, 0), 0)
+}
+
+# ---- live runs --------------------------------------------------------------------------------------
+
+test "live run on SQLite finds the planted problems" {
+  env_set("DBDOC_HOME", dq_tmp("home"))
+  p = dq_sqlite_fixture()
+  r = dq_run(dq_cfg("sqlite", p, DQ_SHOP_RULES, false), "shop", {"history": false})
+  dq_check_shop(r)
+  # client-side regex on SQLite, with a failing row
+  r2 = dq_run(dq_cfg("sqlite", p, [{"check": "regex", "table": "customers", "column": "status", "pattern": "^active$"}], false), "shop", {"history": false})
+  x = r2["results"][0]
+  assert_eq(x["status"], "fail")
+  assert_eq(x["value"], 1)
+  assert_eq(x["sample_rows"][0]["status"], "closed")
+  assert(index_of(x["note"], "client-side") >= 0)
+}
+
+test "live run on DuckDB finds the planted problems" {
+  env_set("DBDOC_HOME", dq_tmp("home"))
+  p = dq_duck_fixture()
+  r = dq_run(dq_cfg("duckdb", p, DQ_SHOP_RULES, false), "shop", {"history": false})
+  dq_check_shop(r)
+}
+
+test "a broken rule is reported without hiding the rest of its table scan" {
+  env_set("DBDOC_HOME", dq_tmp("home"))
+  p = dq_sqlite_fixture()
+  r = dq_run(dq_cfg("sqlite", p, [{"check": "not_null", "table": "orders", "column": "customer_id"}, {"check": "not_null", "table": "orders", "column": "no_such_col"}], false), "shop", {"history": false})
+  assert_eq(r["results"][0]["status"], "fail")
+  assert_eq(r["results"][1]["status"], "error")
+  assert_eq(r["failed"], 2)
+}
+
+test "freshness fails on stale data, --table filters rules" {
+  env_set("DBDOC_HOME", dq_tmp("home"))
+  p = dq_sqlite_fixture()
+  rules = [{"check": "freshness", "table": "orders", "column": "created_at", "max_age_hours": 100, "where": "status = 'lost'"}, {"check": "not_null", "table": "customers", "column": "id"}]
+  r = dq_run(dq_cfg("sqlite", p, rules, false), "shop", {"history": false, "table": "orders"})
+  assert_eq(len(r["results"]), 1)
+  assert_eq(r["results"][0]["status"], "fail")
+  assert(r["results"][0]["value"] > 390)
+}
+
+test "automatic checks: duplicates, outliers, drift, null spike and row count change" {
+  env_set("DBDOC_HOME", dq_tmp("home"))
+  p = dq_sqlite_fixture()
+  cfg = dq_cfg("sqlite", p, [], {"tables": ["orders"]})
+  b = dq_baseline(cfg, "shop", "orders")
+  assert_eq(b["rows"], 16)
+  assert(fileExists(b["path"]))
+  assert_eq(b["columns"]["customer_id"]["nulls"], 1)
+  assert(b["columns"]["amount"]["mean"] > 0)
+  r1 = dq_run(cfg, "shop", {})
+  assert_eq(dq_find(r1, "auto.duplicate_keys:orders.id")["status"], "warn")
+  assert_eq(dq_find(r1, "auto.duplicate_keys:orders.id")["value"], 2)
+  assert_eq(dq_find(r1, "auto.duplicate_rows:orders")["status"], "pass")
+  assert_eq(dq_find(r1, "auto.outliers:orders.amount")["status"], "warn")
+  assert_eq(dq_find(r1, "auto.outliers:orders.amount")["value"], 2)
+  assert_eq(dq_find(r1, "auto.drift:orders")["status"], "pass")
+  assert_eq(dq_find(r1, "auto.null_spike:orders")["status"], "pass")
+  assert_eq(r1["failed"], 0)
+  # change the data: many new rows with null customers and a new status
+  c = conn_open("sqlite:" + p)
+  i = 100
+  while i < 130 {
+    conn_exec(c, f"insert into orders values ({i}, null, 11, 'lost', datetime('now'))")
+    i = i + 1
+  }
+  conn_close(c)
+  r2 = dq_run(cfg, "shop", {})
+  assert_eq(dq_find(r2, "auto.drift:orders")["status"], "warn")
+  assert_eq(dq_find(r2, "auto.null_spike:orders")["status"], "warn")
+  rc = dq_find(r2, "auto.row_count_change:orders")
+  assert_eq(rc["status"], "warn")
+  assert_eq(rc["details"]["before"], 16)
+  assert_eq(rc["value"], 46)
+  d = dq_find(r2, "auto.drift:orders")["details"]
+  found = false
+  for col in d["columns"] { if col["column"] == "status" { found = col["drifted"] && col["psi"] > DQ_PSI_WARN } }
+  assert(found)
+  h = dq_history("shop", 10)
+  assert_eq(len(h["runs"]), 2)
+  assert_eq(len(h["trend"]["auto.drift:orders"]), 2)
+  assert_eq(h["trend"]["auto.drift:orders"][1]["status"], "warn")
+  assert_eq(len(h["baselines"]), 1)
+}
+
+test "automatic checks on DuckDB" {
+  env_set("DBDOC_HOME", dq_tmp("home"))
+  p = dq_duck_fixture()
+  r = dq_run(dq_cfg("duckdb", p, [], {"tables": ["orders"]}), "shop", {"history": false})
+  assert_eq(dq_find(r, "auto.duplicate_keys:orders.id")["status"], "warn")
+  assert_eq(dq_find(r, "auto.outliers:orders.amount")["value"], 2)
+}
+
+test "suggestions propose rules from a profile" {
+  env_set("DBDOC_HOME", dq_tmp("home"))
+  p = dq_sqlite_fixture()
+  s = dq_suggest(dq_cfg("sqlite", p, [{"check": "not_null", "table": "customers", "column": "id"}], false), "shop", "customers")
+  ids = {}
+  for x in s["suggestions"] { ids[dq_norm_rule(x["rule"])["id"]] = x }
+  assert(ids["not_null:customers.id"]["exists"])
+  assert(ids["unique:customers.id"] != null)
+  assert(ids["like:customers.email"] != null)
+  assert(ids["row_count:customers"] != null)
+  o = dq_suggest(dq_cfg("sqlite", p, [], false), "shop", "orders")
+  oid = {}
+  for x in o["suggestions"] { oid[dq_norm_rule(x["rule"])["id"]] = x["rule"] }
+  assert_eq(oid["exists_in:orders.customer_id"]["ref_table"], "customers")
+  assert(oid["freshness:orders.created_at"] != null)
+  assert_eq(oid["range:orders.amount"]["min"], -5)
+  assert_eq(oid["not_null:orders.customer_id"], null)
+  assert(oid["accepted_values:orders.status"] != null)
+  assert_eq(oid["unique:orders.id"], null)
+}
+
+test "rules save to the config with a backup, into the local overlay when it owns them" {
+  d = dq_tmp("cfg")
+  mkdir(d)
+  main = pathJoin(d, "dbdoc.json")
+  writeFile(main, json_pretty({"targets": {"shop": {"type": "sqlite", "path": "x.db"}, "other": {"type": "sqlite", "path": "y.db"}}}))
+  r = dq_rules_save(main, "shop", [{"check": "not_null", "table": "orders", "column": "id", "id": "ignored"}], null)
+  assert_eq(r["path"], main)
+  assert(fileExists(main + ".bak"))
+  saved = json_parse(readFile(main))
+  assert_eq(saved["targets"]["shop"]["quality"]["rules"][0]["column"], "id")
+  assert_eq(saved["targets"]["shop"]["quality"]["rules"][0]["id"], null)
+  assert_eq(saved["targets"]["shop"]["path"], "x.db")
+  assert_eq(dq_rules_get(main, "shop")["rules"][0]["check"], "not_null")
+  e = ""
+  try { dq_rules_save(main, "shop", [{"check": "range", "table": "t", "column": "c"}], null) } catch x { e = str(x) }
+  assert(index_of(e, "min and/or max") >= 0)
+  writeFile(pathJoin(d, "dbdoc.local.json"), json_pretty({"targets": {"other": {"quality": {"rules": []}}}}))
+  r2 = dq_rules_save(main, "other", [{"check": "row_count", "table": "t", "min": 1}], false)
+  assert(ends_with(r2["path"], "dbdoc.local.json"))
+  loc = json_parse(readFile(r2["path"]))
+  assert_eq(loc["targets"]["other"]["quality"]["auto"], false)
+  assert_eq(len(loc["targets"]["other"]["quality"]["rules"]), 1)
+}
+
+test "quality CLI returns 1 on error-severity failures and 0 when only warnings" {
+  env_set("DBDOC_HOME", dq_tmp("home"))
+  p = dq_sqlite_fixture()
+  d = dq_tmp("cli")
+  mkdir(d)
+  cp = pathJoin(d, "dbdoc.json")
+  writeFile(cp, json_pretty(dq_cfg("sqlite", p, [{"check": "not_null", "table": "orders", "column": "customer_id"}, {"check": "like", "table": "customers", "column": "email", "pattern": "%@%", "severity": "warn"}], false)))
+  assert_eq(dq_cli(["query", "shop"]), null)
+  assert_eq(dq_cli(["quality", "shop", "--config", cp, "--json"]), 1)
+  assert_eq(dq_cli(["--config", cp, "quality", "shop", "--table", "customers"]), 0)
+  assert_eq(dq_cli(["quality", "history", "shop", "--config", cp]), 0)
+  assert_eq(len(dq_history("shop", 10)["runs"]), 2)
+}

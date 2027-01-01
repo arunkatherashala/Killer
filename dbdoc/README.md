@@ -204,13 +204,102 @@ dbdoc is written in Killer and runs on the Killer runtime.
   activity log again on a target and compares their p50/p95 with the recorded times, to catch
   regressions after a migration or upgrade. Writes are never replayed.
 
+### Warehouses: Trino / Presto, Snowflake, BigQuery, Databricks SQL
+
+dbdoc talks to these over their REST APIs, so no client library or driver needs installing. Queries are
+read-only (SELECT / WITH / SHOW / DESCRIBE / EXPLAIN). Tokens come from an environment variable or AWS
+Secrets Manager and are never printed. When a query passes its timeout, dbdoc cancels it on the server.
+
+```json
+{
+  "targets": {
+    "trino": {
+      "type": "trino", "host": "trino.example.test", "port": 443, "user": "analyst",
+      "catalog": "hive", "schema": "sales", "tls": {"mode": "require"},
+      "auth": {"type": "env", "var": "TRINO_PASSWORD"}
+    },
+    "snowflake": {
+      "type": "snowflake", "account": "xy12345.us-east-1", "warehouse": "ANALYTICS_WH",
+      "role": "ANALYST_RO", "database": "ANALYTICS", "schema": "SALES",
+      "auth": {"type": "env", "var": "SNOWFLAKE_TOKEN", "token_type": "programmatic"}
+    },
+    "bigquery": {
+      "type": "bigquery", "project": "example-analytics", "dataset": "sales", "location": "US",
+      "maximum_bytes_billed": 10000000000, "auth": {"type": "gcloud"}
+    },
+    "databricks": {
+      "type": "databricks", "host": "workspace.example.test", "warehouse_id": "abcdef1234567890",
+      "catalog": "main", "schema": "sales", "auth": {"type": "env", "var": "DATABRICKS_TOKEN"}
+    }
+  }
+}
+```
+
+- **Trino / Presto**: Basic auth (password) or `"auth": {..., "scheme": "jwt"}`. Set `"flavor": "presto"` for
+  `X-Presto-*` headers. Explain draws the distributed plan.
+- **Snowflake**: SQL API v2 with a programmatic access token or OAuth token (`token_type` `programmatic` or `oauth`).
+  Statements carry the query tag `dbdoc`. Key-pair JWT sign-in is not supported yet.
+- **BigQuery**: the token comes from `gcloud auth print-access-token` (or env / secret). Every query is dry-run first, and
+  anything over `maximum_bytes_billed` is refused before it runs.
+  `dbdoc estimate bigquery "select ..."` prints how much a query would scan, and the UI shows it while you type.
+- **Databricks SQL**: Statement Execution API 2.0 with a personal access token. Set
+  `"disposition": "EXTERNAL_LINKS"` for large results (the download links are fetched without your token).
+- `dbdoc doctor` checks that each token is present and warns when a BigQuery target has no byte cap.
+
+### More sources: Cassandra, S3 files, Iceberg, ODBC / Oracle
+
+- **cassandra** (Cassandra / ScyllaDB):
+  `{"type":"cassandra","host":"db.example","port":9042,"keyspace":"shop","user":"reader","password_env":"CAS_PW","page_size":500}`.
+  Read-only (SELECT / DESCRIBE). Username/password sign-in only; Amazon Keyspaces (needs TLS) is not supported yet.
+- **s3**: `{"type":"s3","url":"s3://bucket/prefix/","format":"parquet|csv|json","aws_profile":"dev"}`.
+  For local folders use `"path"` instead of `"url"`. Optional: `"endpoint"`, `"anonymous": true`, and `"tables"` to
+  name groups of files. Queried through DuckDB httpfs; credentials come from the profile and stay in memory.
+- **iceberg**: `{"type":"iceberg","path":"C:/warehouse"}` (or `"url": "s3://..."`, or `"catalog_uri"` + `"warehouse"`).
+  Table details list snapshots. Time travel: `SELECT * FROM iceberg_scan('<table dir>', snapshot_from_id = N)`.
+  Needs DuckDB's iceberg/avro/httpfs extensions (installed on first use unless `"install_extensions": false`).
+- **odbc**: `{"type":"odbc","dsn":"MyDsn"}` or `{"type":"odbc","connection_string":"Driver={...};Server=..."}`
+  (passwords go in `password_env`, not the string).
+- **oracle**: `{"type":"oracle","host":"db.example","port":1521,"service":"ORCLPDB1","user":"reader","password_env":"ORA_PW"}`
+  (uses an Oracle ODBC driver). ODBC and Oracle need ODBC support in the Killer runtime; without it they fail
+  with the ODBC driver error.
+
+### Host metrics and `dbdoc top`
+
+`dbdoc top <target> [--interval 5] [--once] [--json] [--no-db]` shows a live, htop-style dashboard of the
+host (CPU, memory, disks, IO, network) next to key database numbers. Press q or Ctrl+C to quit. The source
+is picked per target:
+
+- this computer: SQLite, DuckDB and localhost targets (Windows performance counters, Linux `/proc`, macOS `vm_stat`/`iostat`)
+- CloudWatch: RDS, Aurora and DocumentDB (plus RDS Enhanced Monitoring when it is enabled)
+- kube: `kubectl top pod` and the pod's limits, for targets reached through kube
+- none: other servers show database-side numbers only
+
+Override the choice with `"host_metrics": "local" | "cloudwatch" | "kube" | "none"` on a target. In the UI,
+Monitor has a Host section and Home cards show CPU/mem for local targets. Alert rules can use the `host.*`
+metric names (`host.cpu_pct`, `host.mem_pct`, `host.disk_pct`, ...).
+
+### Saved queries
+
+Team queries live in `dbdoc.queries.kore` next to the config (commit it); personal ones stay in the browser or
+`dbdoc.queries.local.kore`. Queries have a folder, tags, a description, a target type and `{{name}}` parameters.
+In the UI: Tools -> Saved queries (Team / Mine tabs, search, copy/move), and Ctrl+K "Team query: ...".
+The `.kore` file is binary, so git cannot merge concurrent edits to it.
+
 ## Install
 
-1. Install the Killer runtime and put `killer` on your PATH, or set `KILLER` to the binary's path.
-2. Clone this repository and add it to your PATH. Use `dbdoc.cmd` on Windows and `dbdoc` on
-   macOS/Linux (`chmod +x dbdoc`).
+1. Install the Killer runtime and put `killer` on your PATH, or set `KILLER` to the binary's path
+   (the launchers look at `$KILLER`, then next to the launcher, then PATH).
+2. Install dbdoc without admin rights:
+   `powershell -ExecutionPolicy Bypass -File install.ps1 [-Dir D] [-NoPath] [-Uninstall]` on Windows, or
+   `sh install.sh [--no-path] [--uninstall]` on macOS/Linux. You can also clone this repository and add it to
+   your PATH (`dbdoc.cmd` on Windows, `dbdoc` on macOS/Linux after `chmod +x dbdoc`).
 3. Install the tools your targets need: the AWS CLI v2 (for Athena, Secrets Manager, IAM and EKS)
    and `kubectl` (for tunnels).
+
+Updates: `dbdoc version --check`, `dbdoc update [--yes]` and `dbdoc update --rollback`. The feed comes from
+`--url`, `$DBDOC_UPDATE_URL`, or config `"update": {"url": "https://api.github.com/repos/<org>/dbdoc/releases/latest"}`
+(GitHub releases format, a `latest.json`, or a local folder). Downloads are SHA256-verified, the previous
+version is kept for rollback, and nothing updates without asking.
 
 ## Configure
 
@@ -228,7 +317,7 @@ The matching `*.local.json` file is merged on top.
 | --- | --- |
 | `aws.profile`, `aws.region` | Defaults for every AWS call; a target or kube entry can set `aws_profile` / `aws_region` |
 | `kube.<name>` | `kubeconfig`, `context`, `namespace`, `aws_profile` (passed as `AWS_PROFILE` for EKS logins) |
-| `targets.<name>.type` | `postgres`, `mysql`, `sqlite`, `duckdb`, `redis`, `athena`, `mongodb`, `dynamodb`, `elasticsearch`, `opensearch`, `clickhouse`, `sqlserver` or `kore` |
+| `targets.<name>.type` | `postgres`, `mysql`, `sqlite`, `duckdb`, `redis`, `athena`, `mongodb`, `dynamodb`, `elasticsearch`, `opensearch`, `clickhouse`, `sqlserver`, `trino`, `presto`, `snowflake`, `bigquery`, `databricks`, `cassandra`, `s3`, `iceberg`, `odbc`, `oracle` or `kore` |
 | `host`, `port` | The real server (default port per type). When tunnelling, `host` is the name checked on the TLS certificate |
 | `via` | `{ "kube", "resource" (svc/x or pod/x), "remote_port" }` to go through `kubectl port-forward` |
 | `local_port` | Local end of the tunnel (default: `remote_port`) |
@@ -287,6 +376,11 @@ dbdoc indexlab orders-dev "select * from orders where status = 'open'" --measure
 dbdoc diagnose orders-dev --cloudwatch 60
 dbdoc pii orders-dev
 dbdoc replay orders-new --from orders-dev --days 7
+dbdoc estimate bigquery "select ..."  bytes a BigQuery query would scan (dry run)
+dbdoc top orders-dev [--once] [--json] [--no-db]   live host + database dashboard
+dbdoc saved list | run <name> [target] --param status=open | add <name> "<sql>" [--folder F --tags a,b --mine] | rm <name>
+dbdoc version [--check]               version, and whether an update is available
+dbdoc update [--yes] | --rollback     install the latest release (asks first) or go back
 dbdoc ui [--port N] [--no-open]       local web page (127.0.0.1 only)
 dbdoc config path | check | show
 ```
@@ -336,11 +430,21 @@ to one JavaScript page at startup with Killer's `js_compile_file`; set `DBDOC_UI
 recompile on every page load while you edit it. To see the generated page,
 run `killer js ui_app/main.killer --html -o page.html`.
 
+A prebuilt page speeds up startup: `killer run tools\release.killer ui` writes `ui_app\page.html` and
+`page.hash`, and `dbdoc ui` uses it while the sources hash matches (`DBDOC_UI_DEV=1` always compiles).
+
+Browser end-to-end tests: `node tests\ui_e2e\run.js --killer <path-to-killer>` (Node 22+, Edge or Chrome, no npm
+packages; options `--browser`, `--headed`, `--keep`, `--only`, `--port`).
+
+Releases: `killer run tools\release.killer [--out D] [--killer EXE] [--platforms ...]` builds
+`dist\dbdoc-<ver>-windows-x64.zip`, the Linux/macOS `.tar.gz` files, `SHA256SUMS` and `latest.json`. The version
+lives in `DBDOC_VERSION` in `lib\util.killer`.
+
 ## Roadmap
 
-- Trino, Snowflake, BigQuery, Databricks (over HTTP)
-- Oracle, Cassandra, and an ODBC driver for everything else
-- Release packages
+- Snowflake key-pair (JWT) sign-in, which needs RSA signing in Killer
+- Amazon Keyspaces (Cassandra over TLS)
+- Oracle / ODBC, which needs ODBC support in the Killer runtime
 
 ## License
 

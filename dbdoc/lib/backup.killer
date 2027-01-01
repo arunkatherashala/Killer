@@ -1,0 +1,2326 @@
+# Local operations: backups, verify, restore and import.
+#
+#   bk_backup(cfg, name, opts)                 -> {ok, id, path, bytes, ms, notes, error, manifest}
+#        opts: {tables: [..], exclude: [..], out: dir, compress: bool, keep: N, days: N, method, source, job}
+#   bk_list(target=null, out=null)             -> [{id, target, type, method, created_at, created_ms, bytes, tables, rows, path, complete}]
+#   bk_verify(ref)                             -> {ok, path, checks: [{name, ok, detail}], problems}
+#   bk_restore_plan(cfg, ref, to, opts)        -> {backup, to, type, mode, path, actions, danger, notes}
+#   bk_restore(cfg, ref, to, opts)             -> {ok, committed, needs_confirm, plan, path, ms, notes}
+#        opts: {commit, confirm (== target name for replacing), confirm_prod, replace, source}
+#   bk_import_preview(cfg, src, to, table, opts) -> {format, columns, schema, rows, total, exists, mode, sql, notes}
+#   bk_import(cfg, src, to, table, opts)       -> {ok, rows, table, mode, committed, dry_run, ms, notes}
+#        src:  {path} or {name, content, encoding: "text"|"base64"}
+#        opts: {mode: create|append|auto, schema: [{name, type}], dry_run, confirm_prod, format, source}
+#
+# Backups never change the source: SQLite is copied and compacted from the copy, DuckDB is exported
+# from a read-only connection, PostgreSQL/MySQL are read in one read-only transaction (or by
+# pg_dump/mysqldump, password only through the environment / a temporary defaults file), MongoDB is
+# read with find(). Every backup lives in DBDOC_HOME/backups/<target>/<timestamp>/ with manifest.kore.
+# Restores and imports only go to targets with "access": "write".
+
+import "write.killer"
+import "schema.killer"
+
+BK_FORMAT = "dbdoc-backup-1"
+BK_MANIFEST = "manifest.kore"
+BK_BATCH = 500
+BK_IMPORT_PREVIEW = 20
+BK_UI_MAX_BYTES = 20 * 1024 * 1024
+BK_MONGO_MAX_DOCS = 1000000
+BK_TYPES = ["sqlite", "duckdb", "postgres", "mysql", "mongodb"]
+BK_IMPORT_TYPES = ["sqlite", "duckdb", "postgres", "mysql"]
+BK_IMPORT_FORMATS = ["csv", "tsv", "json", "jsonl", "parquet", "kore"]
+BK_COL_TYPES = ["integer", "real", "boolean", "date", "timestamp", "text", "json"]
+BK_DIGITS = "0123456789"
+BK_HEX = "0123456789abcdef"
+BK_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+BK_SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+BK_BINARY_TYPES = ["blob", "bytea", "binary", "varbinary", "tinyblob", "mediumblob", "longblob", "image"]
+
+fn bk_opt(o, k, d) {
+  if o == null || o[k] == null { return d }
+  return o[k]
+}
+
+fn bk_is_num(v) {
+  t = type(v)
+  return t == "int" || t == "float" || t == "number"
+}
+
+# ---- paths and names -----------------------------------------------------------------------------
+
+fn bk_safe(name) {
+  out = ""
+  for ch in str(name) {
+    if index_of(BK_SAFE, ch) >= 0 { out = out + ch } else { out = out + "_" }
+  }
+  if out == "" || out == "." || out == ".." { out = "_" }
+  return out
+}
+
+fn bk_root(out=null) {
+  if !blank(out) { return expand_home(out) }
+  return pathJoin(dbdoc_dir(), "backups")
+}
+
+fn bk_mkdirs(p) {
+  if fileExists(p) { return p }
+  parent = pathDirname(p)
+  if !blank(parent) && parent != p && !fileExists(parent) { bk_mkdirs(parent) }
+  mkdir(p)
+  return p
+}
+
+fn bk_iso(ms) {
+  s = int(ms / 1000) % 86400
+  return ms_day(ms) + " " + pad2(int(s / 3600)) + ":" + pad2(int(s / 60) % 60) + ":" + pad2(s % 60) + " UTC"
+}
+
+# A new, unique backup directory for a target: <root>/<target>/<YYYY-MM-DDTHHMMSSZ>[-n].
+fn bk_new_dir(name, out, ms) {
+  base = pathJoin(bk_root(out), bk_safe(name))
+  bk_mkdirs(base)
+  stamp = schema_stamp(ms)
+  dir = pathJoin(base, stamp)
+  n = 2
+  while fileExists(dir) {
+    dir = pathJoin(base, stamp + "-" + str(n))
+    n = n + 1
+  }
+  mkdir(dir)
+  return dir
+}
+
+fn bk_basename(p) {
+  s = replace(str(p), "\\", "/")
+  while ends_with(s, "/") && len(s) > 1 { s = slice(s, 0, len(s) - 1) }
+  i = len(s) - 1
+  while i >= 0 && s[i] != "/" { i = i - 1 }
+  return slice(s, i + 1, len(s))
+}
+
+# "<target>/<stamp>", a backup directory, or a target name (its newest backup).
+fn bk_resolve(ref, out=null) {
+  if blank(ref) { throw "which backup? give <target>/<timestamp> (see dbdoc backups) or a backup folder" }
+  r = expand_home(str(ref))
+  if fileExists(pathJoin(r, BK_MANIFEST)) { return r }
+  p = pathJoin(bk_root(out), replace(r, "\\", "/"))
+  if fileExists(pathJoin(p, BK_MANIFEST)) { return p }
+  list = bk_list(r, out)
+  if len(list) > 0 { return list[0]["path"] }
+  throw f"no backup {ref} (see dbdoc backups)"
+}
+
+fn bk_id(dir) {
+  return bk_basename(pathDirname(dir)) + "/" + bk_basename(dir)
+}
+
+# ---- manifest ------------------------------------------------------------------------------------
+
+BK_MANIFEST_KEYS = ["format", "id", "target", "type", "method", "created_at", "created_ms", "dbdoc_version", "duration_ms", "bytes", "compressed", "database", "files", "tables", "notes", "options"]
+
+# key/value rows with JSON-encoded values, so nested lists survive the columnar KORE format.
+fn bk_manifest_write(dir, m) {
+  rows = []
+  for k in keys(m) { push(rows, {"key": k, "value": json_stringify(m[k])}) }
+  tmp = pathJoin(dir, BK_MANIFEST + ".tmp")
+  kore2_write(tmp, ["key", "value"], rows)
+  final = pathJoin(dir, BK_MANIFEST)
+  if fileExists(final) { deleteFile(final) }
+  renameFile(tmp, final)
+  return final
+}
+
+fn bk_manifest_read(dir) {
+  p = pathJoin(dir, BK_MANIFEST)
+  if !fileExists(p) { throw f"{dir} has no {BK_MANIFEST} (not a dbdoc backup, or it did not finish)" }
+  m = {}
+  for row in kore2_read(p) {
+    v = null
+    if row[1] != null { v = json_parse(row[1]) }
+    m[row[0]] = v
+  }
+  if m["format"] != BK_FORMAT { throw f"{p} is not a {BK_FORMAT} manifest" }
+  return m
+}
+
+fn bk_file_entry(dir, fname) {
+  p = pathJoin(dir, fname)
+  return {"name": fname, "bytes": fileSize(p), "sha256": secure_hash_file(p)}
+}
+
+# ---- progress (the UI polls it while a backup runs) ----------------------------------------------
+
+fn bk_progress_path(job) {
+  return pathJoin(bk_root(null), ".progress-" + bk_safe(job) + ".json")
+}
+
+fn bk_progress(job, stage, done, total, item) {
+  if blank(job) { return null }
+  try {
+    bk_mkdirs(bk_root(null))
+    writeFile(bk_progress_path(job), json_stringify({"stage": stage, "done": done, "total": total, "item": item, "ts": time_ms()}))
+  } catch e { }
+}
+
+fn bk_progress_read(job) {
+  p = bk_progress_path(job)
+  if !fileExists(p) { return {"stage": "waiting", "done": 0, "total": 0} }
+  try { return json_parse(readFile(p)) } catch e { return {"stage": "waiting", "done": 0, "total": 0} }
+}
+
+fn bk_progress_end(job) {
+  if blank(job) { return null }
+  try { if fileExists(bk_progress_path(job)) { deleteFile(bk_progress_path(job)) } } catch e { }
+}
+
+# ---- table filters -------------------------------------------------------------------------------
+
+fn bk_list_opt(v) {
+  if v == null { return [] }
+  if type(v) == "array" { return filter(map(v, fn(x) { return trim(str(x)) }), fn(x) { return x != "" }) }
+  return filter(map(split(str(v), ","), fn(x) { return trim(x) }), fn(x) { return x != "" })
+}
+
+# A table matches "name" or "schema.name" (case-insensitive); "*" at the end is a prefix match.
+fn bk_name_match(pat, schema, name) {
+  p = lower(pat)
+  full = lower(blank(schema) ? name : schema + "." + name)
+  n = lower(name)
+  if ends_with(p, "*") {
+    pre = slice(p, 0, len(p) - 1)
+    return starts_with(n, pre) || starts_with(full, pre)
+  }
+  return p == n || p == full
+}
+
+fn bk_wanted(opts, schema, name) {
+  inc = bk_list_opt(bk_opt(opts, "tables", null))
+  exc = bk_list_opt(bk_opt(opts, "exclude", null))
+  if len(inc) > 0 {
+    hit = false
+    for p in inc { if bk_name_match(p, schema, name) { hit = true } }
+    if !hit { return false }
+  }
+  for p in exc { if bk_name_match(p, schema, name) { return false } }
+  return true
+}
+
+# ---- SQL values for dumps ------------------------------------------------------------------------
+
+fn bk_b64_to_hex(b64) {
+  out = ""
+  buf = 0
+  bits = 0
+  for ch in b64 {
+    if ch == "=" { break }
+    v = index_of(BK_B64, ch)
+    if v < 0 { continue }
+    buf = buf * 64 + v
+    bits = bits + 6
+    if bits >= 8 {
+      bits = bits - 8
+      byte = int(buf / bk_pow2(bits)) % 256
+      buf = buf % bk_pow2(bits)
+      out = out + BK_HEX[int(byte / 16)] + BK_HEX[byte % 16]
+    }
+  }
+  return out
+}
+
+fn bk_confirm(text) {
+  line = null
+  try { line = readline_prompt(text + " [y/N] ") } catch e { line = null }
+  return line != null && (lower(trim(line)) == "y" || lower(trim(line)) == "yes")
+}
+
+fn bk_pow2(n) {
+  r = 1
+  i = 0
+  while i < n {
+    r = r * 2
+    i = i + 1
+  }
+  return r
+}
+
+fn bk_is_hex(s) {
+  if len(s) % 2 != 0 { return false }
+  for ch in lower(s) { if index_of(BK_HEX, ch) < 0 { return false } }
+  return true
+}
+
+fn bk_binary_type(coltype) {
+  if blank(coltype) { return false }
+  t = lower(str(coltype))
+  for b in BK_BINARY_TYPES { if starts_with(t, b) { return true } }
+  return false
+}
+
+fn bk_hex_literal(hex, dialect) {
+  h = lower(hex)
+  if dialect == "postgres" { return "'\\x" + h + "'::bytea" }
+  if dialect == "duckdb" {
+    out = ""
+    i = 0
+    while i < len(h) {
+      out = out + "\\x" + slice(h, i, i + 2)
+      i = i + 2
+    }
+    return "'" + out + "'::BLOB"
+  }
+  return "X'" + h + "'"
+}
+
+# One value as a SQL literal. Drivers return binary columns as "0x.." (files) or "\x.." (postgres)
+# text, so the column type decides whether such text is turned back into bytes.
+fn bk_sql_value(v, coltype, dialect) {
+  if v == null { return "NULL" }
+  t = type(v)
+  if t == "bool" || t == "boolean" {
+    if dialect == "sqlite" { return v ? "1" : "0" }
+    return v ? "TRUE" : "FALSE"
+  }
+  if bk_is_num(v) { return str(v) }
+  if t == "bytes" { return bk_hex_literal(bk_b64_to_hex(base64_encode(v)), dialect) }
+  if t == "dict" || t == "array" { v = json_stringify(v) }
+  s = str(v)
+  if bk_binary_type(coltype) {
+    h = null
+    if starts_with(s, "0x") || starts_with(s, "\\x") { h = slice(s, 2, len(s)) }
+    if h != null && bk_is_hex(h) { return bk_hex_literal(h, dialect) }
+  }
+  s = replace(s, "'", "''")
+  if dialect == "mysql" { s = replace(s, "\\", "\\\\") }
+  return "'" + s + "'"
+}
+
+fn bk_qname(target, schema, name) {
+  q = quote_ident(target, name)
+  if !blank(schema) && !(target["type"] in ["sqlite"]) && !(target["type"] == "duckdb" && schema == "main") { q = quote_ident(target, schema) + "." + q }
+  return q
+}
+
+# INSERT statements of up to `batch` rows each; rows are dicts or arrays in column order.
+fn bk_insert_sql(target, qtable, columns, coltypes, rows, batch) {
+  dialect = target["type"]
+  cols = join(map(columns, fn(c) { return quote_ident(target, c) }), ", ")
+  out = []
+  cur = []
+  for r in rows {
+    vals = []
+    i = 0
+    for c in columns {
+      v = null
+      if type(r) == "array" { v = r[i] } else { v = r[c] }
+      ct = null
+      if coltypes != null { ct = coltypes[i] }
+      push(vals, bk_sql_value(v, ct, dialect))
+      i = i + 1
+    }
+    push(cur, "(" + join(vals, ", ") + ")")
+    if len(cur) >= batch {
+      push(out, "INSERT INTO " + qtable + " (" + cols + ") VALUES\n" + join(cur, ",\n"))
+      cur = []
+    }
+  }
+  if len(cur) > 0 { push(out, "INSERT INTO " + qtable + " (" + cols + ") VALUES\n" + join(cur, ",\n")) }
+  return out
+}
+
+fn bk_strip_semi(s) {
+  t = trim(str(s))
+  while ends_with(t, ";") { t = trim(slice(t, 0, len(t) - 1)) }
+  return t
+}
+
+# ---- logical dump (PostgreSQL, MySQL; also SQLite/DuckDB on request) -----------------------------
+
+# One read-only connection with a consistent snapshot, shaped like inspect_open's ctx.
+fn bk_snapshot_open(cfg, name, target) {
+  ctx = {"cfg": cfg, "name": name, "target": target, "conn": null}
+  ty = target["type"]
+  if ty == "postgres" {
+    ctx["conn"] = pg_open(cfg, name, target, 3600000)
+    pg_exec(ctx["conn"], "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+  } else if ty == "mysql" {
+    ctx["conn"] = mysql_open(cfg, name, target)
+    mysql_exec(ctx["conn"], "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+  } else if ty == "sqlite" || ty == "duckdb" {
+    ctx["conn"] = file_open(target)
+  } else {
+    throw f"a logical dump of {ty} is not supported"
+  }
+  return ctx
+}
+
+fn bk_is_view(kind) {
+  k = lower(str(kind))
+  return index_of(k, "view") >= 0
+}
+
+# Tables ordered so that referenced tables come first (FOREIGN KEY targets before their users).
+fn bk_fk_order(items) {
+  byname = {}
+  for it in items { byname[lower(it["name"])] = it }
+  done = {}
+  out = []
+  guard = 0
+  while len(out) < len(items) && guard <= len(items) {
+    guard = guard + 1
+    for it in items {
+      k = lower(it["name"])
+      if done[k] != null { continue }
+      ready = true
+      for dep in it["deps"] {
+        d = lower(dep)
+        if d != k && byname[d] != null && done[d] == null { ready = false }
+      }
+      if ready {
+        done[k] = true
+        push(out, it)
+      }
+    }
+  }
+  for it in items { if done[lower(it["name"])] == null { push(out, it) } }
+  return out
+}
+
+fn bk_fk_deps(info) {
+  deps = []
+  for fk in info["foreign_keys"] {
+    rt = fk["ref_table"]
+    if blank(rt) && !blank(fk["definition"]) {
+      d = lower(fk["definition"])
+      i = index_of(d, "references ")
+      if i >= 0 {
+        rest = trim(slice(fk["definition"], i + 11, len(fk["definition"])))
+        j = index_of(rest, "(")
+        if j > 0 { rest = slice(rest, 0, j) }
+        rt = replace(replace(replace(trim(rest), "\"", ""), "`", ""), "main.", "")
+        if index_of(rt, ".") >= 0 { rt = split(rt, ".")[len(split(rt, ".")) - 1] }
+      }
+    }
+    if !blank(rt) { push(deps, rt) }
+  }
+  return deps
+}
+
+fn bk_order_by(target, info) {
+  pk = []
+  for c in info["columns"] { if c["pk"] == true { push(pk, quote_ident(target, c["name"])) } }
+  if len(pk) > 0 { return " ORDER BY " + join(pk, ", ") }
+  return ""
+}
+
+# Writes <dir>/dump.sql. Returns {tables: [{schema, name, kind, rows}], bytes}.
+fn bk_logical_dump(cfg, name, target, dir, opts) {
+  ty = target["type"]
+  path = pathJoin(dir, "dump.sql")
+  ctx = bk_snapshot_open(cfg, name, target)
+  tables = []
+  err = null
+  job = bk_opt(opts, "job", null)
+  try {
+    listed = driver_tables(cfg, name, target)
+    items = []
+    views = []
+    for t in listed {
+      if ty == "mysql" && !blank(target["database"]) && t["schema"] != target["database"] { continue }
+      if !bk_wanted(opts, t["schema"], t["name"]) { continue }
+      info = table_info_ctx(ctx, t["schema"], t["name"])
+      it = {"schema": t["schema"], "name": t["name"], "kind": t["kind"], "info": info, "deps": bk_fk_deps(info)}
+      if bk_is_view(t["kind"]) { push(views, it) } else { push(items, it) }
+    }
+    items = bk_fk_order(items)
+    writeFile(path, f"-- dbdoc {DBDOC_VERSION} logical dump of {name} ({ty}) taken {bk_iso(time_ms())}\n-- restore with: dbdoc restore <backup> --to <write target>\n\n")
+    if ty == "mysql" { file_append(path, "SET FOREIGN_KEY_CHECKS = 0;\n\n") }
+    i = len(views) - 1
+    while i >= 0 {
+      file_append(path, "DROP VIEW IF EXISTS " + bk_qname(target, views[i]["schema"], views[i]["name"]) + ";\n")
+      i = i - 1
+    }
+    i = len(items) - 1
+    while i >= 0 {
+      file_append(path, "DROP TABLE IF EXISTS " + bk_qname(target, items[i]["schema"], items[i]["name"]) + ";\n")
+      i = i - 1
+    }
+    file_append(path, "\n")
+    n = 0
+    for it in items {
+      n = n + 1
+      bk_progress(job, "dumping", n, len(items), it["name"])
+      info = it["info"]
+      q = bk_qname(target, it["schema"], it["name"])
+      ddl = info["ddl"]
+      if blank(ddl) { ddl = generated_ddl(target, info) }
+      file_append(path, "-- table " + q + "\n" + bk_strip_semi(ddl) + ";\n")
+      cols = map(info["columns"], fn(c) { return c["name"] })
+      ctypes = map(info["columns"], fn(c) { return c["type"] })
+      order = bk_order_by(target, info)
+      rows_n = 0
+      off = 0
+      more = len(cols) > 0
+      while more {
+        page = ctx_rows(ctx, "SELECT * FROM " + q + order + " LIMIT " + str(BK_BATCH) + " OFFSET " + str(off))
+        if len(page) > 0 {
+          stmts = bk_insert_sql(target, q, cols, ctypes, page, BK_BATCH)
+          file_append(path, join(stmts, ";\n") + ";\n")
+        }
+        rows_n = rows_n + len(page)
+        off = off + BK_BATCH
+        more = len(page) == BK_BATCH
+      }
+      file_append(path, "\n")
+      push(tables, {"schema": it["schema"], "name": it["name"], "kind": "table", "rows": rows_n})
+    }
+    for v in views {
+      ddl = v["info"]["ddl"]
+      if blank(ddl) { ddl = generated_ddl(target, v["info"]) }
+      file_append(path, "-- view " + bk_qname(target, v["schema"], v["name"]) + "\n" + bk_strip_semi(ddl) + ";\n\n")
+      push(tables, {"schema": v["schema"], "name": v["name"], "kind": "view", "rows": null})
+    }
+    if ty == "mysql" { file_append(path, "SET FOREIGN_KEY_CHECKS = 1;\n") }
+    file_append(path, "-- dbdoc: end of dump\n")
+  } catch e { err = e }
+  inspect_close(ctx)
+  if err != null { throw err }
+  return {"tables": tables, "file": "dump.sql"}
+}
+
+# ---- per-engine backups --------------------------------------------------------------------------
+
+fn bk_file_path(target) {
+  p = target["path"]
+  if blank(p) {
+    if target["type"] == "duckdb" { throw "this DuckDB target has no \"path\" (it is an in-memory database over files), so there is nothing to back up" }
+    throw "this target needs \"path\" (the database file)"
+  }
+  path = expand_home(p)
+  if !fileExists(path) { throw f"{target['type']} file not found: {p}" }
+  return path
+}
+
+fn bk_sqlite_tables(c) {
+  out = []
+  for r in conn_query(c, "select name, type from sqlite_master where type in ('table', 'view') and name not like 'sqlite_%' order by name") {
+    rows = null
+    if r["type"] == "table" { rows = int(conn_query(c, "select count(*) as n from " + quote_ident({"type": "sqlite"}, r["name"]))[0]["n"]) }
+    push(out, {"schema": "main", "name": r["name"], "kind": r["type"], "rows": rows})
+  }
+  return out
+}
+
+# The source file is only read (copied); the copy is compacted with VACUUM INTO.
+fn bk_backup_sqlite(target, dir, opts, notes) {
+  src = bk_file_path(target)
+  stage = pathJoin(dir, ".stage.db")
+  fileCopy(src, stage)
+  for sfx in ["-wal"] {
+    if fileExists(src + sfx) { fileCopy(src + sfx, stage + sfx) }
+  }
+  out = pathJoin(dir, "database.db")
+  err = null
+  c = conn_open("sqlite:" + stage)
+  try {
+    for t in bk_sqlite_tables(c) {
+      if !bk_wanted(opts, "main", t["name"]) {
+        kw = t["kind"] == "view" ? "VIEW" : "TABLE"
+        conn_exec(c, f"DROP {kw} " + quote_ident({"type": "sqlite"}, t["name"]))
+      }
+    }
+    conn_exec(c, "VACUUM INTO " + sql_literal(out))
+  } catch e { err = e }
+  try { conn_close(c) } catch e2 { }
+  for sfx in ["", "-wal", "-shm", "-journal"] {
+    try { if fileExists(stage + sfx) { deleteFile(stage + sfx) } } catch e3 { }
+  }
+  if err != null { throw err }
+  ro = conn_open("sqlite:" + out + "?mode=ro")
+  tables = null
+  try { tables = bk_sqlite_tables(ro) } catch e4 { err = e4 }
+  conn_close(ro)
+  if err != null { throw err }
+  if fileExists(src + "-wal") { push(notes, "the source had a write-ahead log; it was copied with the file and folded into the backup") }
+  return {"tables": tables, "files": ["database.db"], "method": "vacuum"}
+}
+
+fn bk_duck_tables(c, opts) {
+  out = []
+  for r in conn_query(c, "select schema_name as s, table_name as t from duckdb_tables() where not internal and not temporary order by 1, 2") {
+    if !bk_wanted(opts, r["s"], r["t"]) { continue }
+    q = bk_qname({"type": "duckdb"}, r["s"], r["t"])
+    n = int(conn_query(c, "select count(*) as n from " + q)[0]["n"])
+    push(out, {"schema": r["s"], "name": r["t"], "kind": "table", "rows": n})
+  }
+  for r in conn_query(c, "select schema_name as s, view_name as t from duckdb_views() where not internal and not temporary order by 1, 2") {
+    if bk_wanted(opts, r["s"], r["t"]) { push(out, {"schema": r["s"], "name": r["t"], "kind": "view", "rows": null}) }
+  }
+  return out
+}
+
+fn bk_list_files(dir, prefix) {
+  out = []
+  for f in listDir(dir) {
+    p = pathJoin(dir, f)
+    if isDir(p) {
+      for g in bk_list_files(p, prefix + f + "/") { push(out, g) }
+    } else {
+      push(out, prefix + f)
+    }
+  }
+  return sorted(out, fn(x) { return x })
+}
+
+# DuckDB: EXPORT DATABASE to Parquet from a read-only connection (with a table filter, each table
+# is copied to Parquet and schema.sql holds its CREATE statement). method "copy" copies the file.
+fn bk_backup_duckdb(target, dir, opts, notes) {
+  src = bk_file_path(target)
+  if bk_opt(opts, "method", null) == "copy" {
+    fileCopy(src, pathJoin(dir, "database.duckdb"))
+    c0 = conn_open("duckdb:" + pathJoin(dir, "database.duckdb") + "?mode=ro")
+    t0 = null
+    err0 = null
+    try { t0 = bk_duck_tables(c0, {}) } catch e0 { err0 = e0 }
+    conn_close(c0)
+    if err0 != null { throw err0 }
+    return {"tables": t0, "files": ["database.duckdb"], "method": "copy"}
+  }
+  exp = pathJoin(dir, "export")
+  c = conn_open("duckdb:" + src + "?mode=ro")
+  tables = null
+  err = null
+  try {
+    tables = bk_duck_tables(c, opts)
+    filtered = len(bk_list_opt(bk_opt(opts, "tables", null))) > 0 || len(bk_list_opt(bk_opt(opts, "exclude", null))) > 0
+    if !filtered {
+      conn_exec(c, "EXPORT DATABASE " + sql_literal(exp) + " (FORMAT parquet)")
+    } else {
+      mkdir(exp)
+      schema_sql = []
+      load_sql = []
+      schemas = {}
+      i = 0
+      for t in tables {
+        q = bk_qname({"type": "duckdb"}, t["schema"], t["name"])
+        if t["schema"] != "main" && schemas[t["schema"]] == null {
+          schemas[t["schema"]] = true
+          push(schema_sql, "CREATE SCHEMA IF NOT EXISTS " + quote_ident({"type": "duckdb"}, t["schema"]) + ";")
+        }
+        if t["kind"] == "view" {
+          v = conn_query(c, "select sql from duckdb_views() where schema_name = " + sql_literal(t["schema"]) + " and view_name = " + sql_literal(t["name"]))
+          if len(v) > 0 { push(schema_sql, bk_strip_semi(v[0]["sql"]) + ";") }
+          continue
+        }
+        d = conn_query(c, "select sql from duckdb_tables() where schema_name = " + sql_literal(t["schema"]) + " and table_name = " + sql_literal(t["name"]))
+        push(schema_sql, bk_strip_semi(d[0]["sql"]) + ";")
+        fname = bk_safe(t["schema"] + "__" + t["name"]) + ".parquet"
+        conn_exec(c, "COPY (SELECT * FROM " + q + ") TO " + sql_literal(pathJoin(exp, fname)) + " (FORMAT parquet)")
+        push(load_sql, "COPY " + q + " FROM " + sql_literal(pathJoin(exp, fname)) + " (FORMAT 'parquet');")
+        i = i + 1
+      }
+      writeFile(pathJoin(exp, "schema.sql"), join(schema_sql, "\n") + "\n")
+      writeFile(pathJoin(exp, "load.sql"), join(load_sql, "\n") + "\n")
+    }
+  } catch e { err = e }
+  try { conn_close(c) } catch e2 { }
+  if err != null { throw err }
+  files = map(bk_list_files(exp, ""), fn(f) { return "export/" + f })
+  return {"tables": tables, "files": files, "method": "export"}
+}
+
+fn bk_tool(cfg, key, names) {
+  try { return tool_path(cfg, key, names) } catch e { return null }
+}
+
+fn bk_pg_sslmode(target) {
+  m = tls_mode(target)
+  if m == "disable" || m == "require" { return m }
+  return "prefer"
+}
+
+fn bk_row_counts(cfg, name, target, tables) {
+  ctx = null
+  try { ctx = inspect_open(cfg, name, target) } catch e { return null }
+  for t in tables {
+    if t["kind"] == "view" { continue }
+    try { t["rows"] = int(ctx_rows(ctx, "SELECT count(*) AS n FROM " + bk_qname(target, t["schema"], t["name"]))[0]["n"]) } catch e2 { t["rows"] = null }
+  }
+  inspect_close(ctx)
+  return tables
+}
+
+fn bk_tool_tables(cfg, name, target, opts) {
+  out = []
+  for t in driver_tables(cfg, name, target) {
+    if target["type"] == "mysql" && !blank(target["database"]) && t["schema"] != target["database"] { continue }
+    if !bk_wanted(opts, t["schema"], t["name"]) { continue }
+    push(out, {"schema": t["schema"], "name": t["name"], "kind": bk_is_view(t["kind"]) ? "view" : "table", "rows": null})
+  }
+  return out
+}
+
+# pg_dump / mysqldump. The password goes through PGPASSWORD or a temporary defaults file that is
+# deleted right after; it never appears on the command line.
+fn bk_backup_tool(cfg, name, target, dir, opts, notes, exe) {
+  ty = target["type"]
+  ep = ensure_reachable(cfg, name, target)
+  creds = resolve_credentials(cfg, target)
+  if blank(creds["user"]) { throw f"no user for target '{name}'" }
+  tables = bk_tool_tables(cfg, name, target, opts)
+  filtered = len(bk_list_opt(bk_opt(opts, "tables", null))) > 0 || len(bk_list_opt(bk_opt(opts, "exclude", null))) > 0
+  out = pathJoin(dir, "dump.sql")
+  r = null
+  if ty == "postgres" {
+    db = target["database"]
+    if blank(db) { db = "postgres" }
+    args = [exe, "-h", str(ep["host"]), "-p", str(ep["port"]), "-U", creds["user"], "-d", db, "--format=plain", "--no-owner", "--no-privileges", "--clean", "--if-exists", "--inserts", "--rows-per-insert=" + str(BK_BATCH), "-f", out]
+    if filtered {
+      for t in tables { push(args, "--table=" + t["schema"] + "." + t["name"]) }
+    }
+    env = {"PGSSLMODE": bk_pg_sslmode(target), "PGAPPNAME": "dbdoc-backup", "PGCONNECT_TIMEOUT": "15"}
+    if creds["password"] != null { env["PGPASSWORD"] = creds["password"] }
+    r = proc_run(args, {"env": env, "timeout_ms": 6 * 3600 * 1000})
+  } else {
+    cnf = pathJoin(dir, ".client-" + slice(replace(uuid(), "-", ""), 0, 12) + ".cnf")
+    lines = ["[client]", "user=\"" + bk_cnf_escape(creds["user"]) + "\"", "host=" + str(ep["host"]), "port=" + str(ep["port"])]
+    if creds["password"] != null { push(lines, "password=\"" + bk_cnf_escape(creds["password"]) + "\"") }
+    if tls_mode(target) == "require" { push(lines, "ssl-mode=REQUIRED") }
+    if tls_mode(target) == "disable" { push(lines, "ssl-mode=DISABLED") }
+    writeFile(cnf, join(lines, "\n") + "\n")
+    try {
+      db = target["database"]
+      if blank(db) { throw "mysqldump needs \"database\" in the target" }
+      args = [exe, "--defaults-extra-file=" + cnf, "--single-transaction", "--skip-lock-tables", "--no-tablespaces", "--add-drop-table", "--skip-extended-insert", "--result-file=" + out, db]
+      if filtered {
+        for t in tables { push(args, t["name"]) }
+      }
+      r = proc_run(args, {"timeout_ms": 6 * 3600 * 1000})
+    } catch e {
+      if fileExists(cnf) { deleteFile(cnf) }
+      throw e
+    }
+    if fileExists(cnf) { deleteFile(cnf) }
+  }
+  if !r["ok"] {
+    msg = trim(str(r["stderr"]))
+    if r["timed_out"] { msg = "timed out" }
+    throw f"{bk_basename(exe)} failed: " + first_line(msg)
+  }
+  bk_row_counts(cfg, name, target, tables)
+  push(notes, "dumped with " + bk_basename(exe))
+  return {"tables": tables, "files": ["dump.sql"], "method": ty == "postgres" ? "pg_dump" : "mysqldump"}
+}
+
+fn bk_cnf_escape(s) {
+  return replace(replace(str(s), "\\", "\\\\"), "\"", "\\\"")
+}
+
+fn bk_backup_sqlserver_like(cfg, name, target, dir, opts, notes) {
+  ty = target["type"]
+  method = bk_opt(opts, "method", null)
+  if method != "logical" {
+    key = ty == "postgres" ? "pg_dump" : "mysqldump"
+    exe = bk_tool(cfg, key, [key])
+    if exe != null { return bk_backup_tool(cfg, name, target, dir, opts, notes, exe) }
+    push(notes, f"{key} was not found, so dbdoc wrote a logical dump (CREATE + INSERT) itself")
+  }
+  d = bk_logical_dump(cfg, name, target, dir, opts)
+  return {"tables": d["tables"], "files": ["dump.sql"], "method": "logical"}
+}
+
+fn bk_backup_mongo(cfg, name, target, dir, opts, notes) {
+  colls = []
+  for t in mongo_tables(cfg, name, target) {
+    if bk_wanted(opts, t["schema"], t["name"]) && t["kind"] != "view" { push(colls, t) }
+  }
+  job = bk_opt(opts, "job", null)
+  tables = []
+  files = []
+  mongo_with(cfg, name, target, fn(c) {
+    n = 0
+    for t in colls {
+      n = n + 1
+      bk_progress(job, "dumping", n, len(colls), t["name"])
+      fname = bk_safe(t["schema"] + "." + t["name"]) + ".jsonl"
+      p = pathJoin(dir, fname)
+      docs = mongo_cursor(c, t["schema"], "find", t["name"], {"filter": {}}, BK_MONGO_MAX_DOCS)["docs"]
+      writeFile(p, "")
+      buf = []
+      for d in docs {
+        push(buf, json_stringify(d))
+        if len(buf) >= 1000 {
+          file_append(p, join(buf, "\n") + "\n")
+          buf = []
+        }
+      }
+      if len(buf) > 0 { file_append(p, join(buf, "\n") + "\n") }
+      if len(docs) >= BK_MONGO_MAX_DOCS { push(notes, f"{t['schema']}.{t['name']}: stopped at {BK_MONGO_MAX_DOCS} documents") }
+      push(tables, {"schema": t["schema"], "name": t["name"], "kind": "collection", "rows": len(docs), "file": fname})
+      push(files, fname)
+    }
+    return null
+  })
+  return {"tables": tables, "files": files, "method": "jsonl"}
+}
+
+# ---- compression (tar.gz through the system tar, when there is one) ------------------------------
+
+fn bk_tar() {
+  return which("tar")
+}
+
+fn bk_pack(dir, files) {
+  tar = bk_tar()
+  if tar == null { return null }
+  args = [tar, "-czf", "data.tar.gz"]
+  for f in files { push(args, f) }
+  r = proc_run(args, {"cwd": dir, "timeout_ms": 6 * 3600 * 1000})
+  if !r["ok"] { throw "tar failed: " + first_line(trim(str(r["stderr"]))) }
+  for f in files {
+    p = pathJoin(dir, f)
+    if fileExists(p) { deleteFile(p) }
+  }
+  if fileExists(pathJoin(dir, "export")) { deleteFile(pathJoin(dir, "export")) }
+  return "data.tar.gz"
+}
+
+# Unpacks a compressed backup into <dir>/.work and returns that folder (or dir when not compressed).
+fn bk_data_dir(dir, m) {
+  if m["compressed"] != true { return dir }
+  work = pathJoin(dir, ".work")
+  if fileExists(work) { deleteFile(work) }
+  mkdir(work)
+  tar = bk_tar()
+  if tar == null { throw "this backup is compressed, and no tar program was found to unpack it" }
+  r = proc_run([tar, "-xzf", pathJoin(dir, "data.tar.gz"), "-C", work], {"timeout_ms": 6 * 3600 * 1000})
+  if !r["ok"] { throw "tar failed: " + first_line(trim(str(r["stderr"]))) }
+  return work
+}
+
+fn bk_data_done(dir, data) {
+  if data != dir {
+    try { deleteFile(data) } catch e { }
+  }
+}
+
+# ---- backup --------------------------------------------------------------------------------------
+
+fn bk_supported(ty) {
+  return ty in BK_TYPES
+}
+
+fn bk_backup(cfg, name, opts) {
+  if opts == null { opts = {} }
+  started = time_ms()
+  notes = []
+  dir = null
+  t = null
+  out = {"ok": false, "id": null, "path": null, "bytes": 0, "ms": 0, "notes": notes, "error": null}
+  job = bk_opt(opts, "job", null)
+  try {
+    t = get_target(cfg, name)
+    ty = t["type"]
+    if !bk_supported(ty) { throw f"backups of {driver_info(ty)['label']} targets are not supported yet (supported: sqlite, duckdb, postgres, mysql, mongodb)" }
+    bk_progress(job, "starting", 0, 0, name)
+    dir = bk_new_dir(name, bk_opt(opts, "out", null), started)
+    out["path"] = dir
+    r = null
+    if ty == "sqlite" {
+      if bk_opt(opts, "method", null) == "logical" {
+        d = bk_logical_dump(cfg, name, t, dir, opts)
+        r = {"tables": d["tables"], "files": ["dump.sql"], "method": "logical"}
+      } else {
+        r = bk_backup_sqlite(t, dir, opts, notes)
+      }
+    }
+    if ty == "duckdb" {
+      if bk_opt(opts, "method", null) == "logical" {
+        d = bk_logical_dump(cfg, name, t, dir, opts)
+        r = {"tables": d["tables"], "files": ["dump.sql"], "method": "logical"}
+      } else {
+        r = bk_backup_duckdb(t, dir, opts, notes)
+      }
+    }
+    if ty == "postgres" || ty == "mysql" { r = bk_backup_sqlserver_like(cfg, name, t, dir, opts, notes) }
+    if ty == "mongodb" { r = bk_backup_mongo(cfg, name, t, dir, opts, notes) }
+    bk_progress(job, "checksums", 0, 0, null)
+    files = r["files"]
+    compressed = false
+    if bk_opt(opts, "compress", false) == true {
+      if r["method"] == "export" {
+        push(notes, "Parquet files are already compressed; not packed again")
+      } else {
+        packed = bk_pack(dir, files)
+        if packed == null {
+          push(notes, "compress: no tar program found, stored uncompressed")
+        } else {
+          files = [packed]
+          compressed = true
+        }
+      }
+    }
+    entries = map(files, fn(f) { return bk_file_entry(dir, f) })
+    total = 0
+    for e in entries { total = total + e["bytes"] }
+    m = {
+      "format": BK_FORMAT, "id": bk_id(dir), "target": name, "type": ty, "method": r["method"],
+      "created_at": bk_iso(started), "created_ms": started, "dbdoc_version": DBDOC_VERSION,
+      "duration_ms": time_ms() - started, "bytes": total, "compressed": compressed,
+      "database": blank(t["database"]) ? t["path"] : t["database"],
+      "files": entries, "tables": r["tables"], "notes": notes,
+      "options": {"tables": bk_list_opt(bk_opt(opts, "tables", null)), "exclude": bk_list_opt(bk_opt(opts, "exclude", null))}
+    }
+    bk_manifest_write(dir, m)
+    out["ok"] = true
+    out["id"] = m["id"]
+    out["bytes"] = total
+    out["manifest"] = m
+    keep = bk_opt(opts, "keep", null)
+    days = bk_opt(opts, "days", null)
+    if keep != null || days != null {
+      gone = bk_prune(name, keep, days, bk_opt(opts, "out", null), time_ms())
+      if len(gone) > 0 { push(notes, f"retention removed {len(gone)} older backup(s)") }
+    }
+  } catch e {
+    out["error"] = str(e)
+    if dir != null {
+      try { deleteFile(dir) } catch e2 { }
+      out["path"] = null
+    }
+  }
+  bk_progress_end(job)
+  out["ms"] = time_ms() - started
+  rows = null
+  if out["manifest"] != null { rows = bk_sum_rows(out["manifest"]["tables"]) }
+  log_event({"source": bk_opt(opts, "source", "cli"), "action": "backup", "target": name, "type": t == null ? null : t["type"], "ok": out["ok"], "ms": out["ms"], "rows": rows, "error": out["error"], "text": out["ok"] ? "backup " + str(out["id"]) + " (" + str(out["bytes"]) + " bytes)" : "backup failed"})
+  return out
+}
+
+fn bk_sum_rows(tables) {
+  n = 0
+  for t in tables { if bk_is_num(t["rows"]) { n = n + t["rows"] } }
+  return n
+}
+
+# ---- list, delete, retention ---------------------------------------------------------------------
+
+fn bk_summary(dir) {
+  m = null
+  try { m = bk_manifest_read(dir) } catch e { m = null }
+  if m == null {
+    return {"id": bk_id(dir), "target": bk_basename(pathDirname(dir)), "type": null, "method": null, "created_at": null, "created_ms": null, "bytes": null, "tables": null, "rows": null, "path": dir, "complete": false, "compressed": false}
+  }
+  return {"id": bk_id(dir), "target": m["target"], "type": m["type"], "method": m["method"], "created_at": m["created_at"], "created_ms": m["created_ms"], "bytes": m["bytes"], "tables": len(m["tables"]), "rows": bk_sum_rows(m["tables"]), "path": dir, "complete": true, "compressed": m["compressed"] == true, "duration_ms": m["duration_ms"]}
+}
+
+# Newest first. target = a target name (or null for all).
+fn bk_list(target=null, out=null) {
+  root = bk_root(out)
+  if !fileExists(root) { return [] }
+  dirs = []
+  if !blank(target) {
+    d = pathJoin(root, bk_safe(target))
+    if fileExists(d) { dirs = [d] }
+  } else {
+    for f in listDir(root) {
+      p = pathJoin(root, f)
+      if !starts_with(f, ".") && isDir(p) { push(dirs, p) }
+    }
+  }
+  items = []
+  for d in dirs {
+    for f in listDir(d) {
+      p = pathJoin(d, f)
+      if !starts_with(f, ".") && isDir(p) { push(items, bk_summary(p)) }
+    }
+  }
+  return sorted(items, fn(x) { return x["id"] == null ? "" : bk_sort_key(x) })
+}
+
+# Sorts newest first: the key is the inverted timestamp text.
+fn bk_sort_key(x) {
+  ms = x["created_ms"]
+  if ms == null { ms = 0 }
+  return str(9999999999999 - ms) + bk_basename(x["path"])
+}
+
+fn bk_delete(ref, out=null) {
+  dir = bk_resolve_dir(ref, out)
+  deleteFile(dir)
+  return {"deleted": bk_id(dir)}
+}
+
+# Like bk_resolve, but also accepts incomplete backups (no manifest), so they can be removed.
+fn bk_resolve_dir(ref, out) {
+  if blank(ref) || index_of(str(ref), "..") >= 0 { throw "which backup?" }
+  p = pathJoin(bk_root(out), replace(str(ref), "\\", "/"))
+  if fileExists(p) && isDir(p) && index_of(replace(str(ref), "\\", "/"), "/") > 0 { return p }
+  return bk_resolve(ref, out)
+}
+
+# Keeps the newest `keep` backups and those younger than `days` (when both are given, a backup is
+# removed only if both rules allow it). Returns the removed ids.
+fn bk_prune(target, keep, days, out, now_ms) {
+  list = filter(bk_list(target, out), fn(x) { return x["complete"] })
+  gone = []
+  i = 0
+  for b in list {
+    old_by_count = keep != null && i >= int(keep)
+    old_by_age = days != null && b["created_ms"] != null && now_ms - b["created_ms"] > float(days) * 86400000
+    drop = false
+    if keep != null && days != null { drop = old_by_count && old_by_age } else { drop = old_by_count || old_by_age }
+    if drop {
+      try {
+        deleteFile(b["path"])
+        push(gone, b["id"])
+      } catch e { }
+    }
+    i = i + 1
+  }
+  return gone
+}
+
+# ---- verify --------------------------------------------------------------------------------------
+
+fn bk_check(checks, name, ok, detail) {
+  push(checks, {"name": name, "ok": ok, "detail": detail})
+}
+
+fn bk_count_lines(p) {
+  n = 0
+  for line in split(replace(readFile(p), "\r\n", "\n"), "\n") { if trim(line) != "" { n = n + 1 } }
+  return n
+}
+
+fn bk_verify(ref, out=null) {
+  started = time_ms()
+  dir = bk_resolve(ref, out)
+  checks = []
+  m = bk_manifest_read(dir)
+  bk_check(checks, "manifest", true, f"{m['type']} backup of {m['target']} taken {m['created_at']} by dbdoc {m['dbdoc_version']}")
+  for f in m["files"] {
+    p = pathJoin(dir, f["name"])
+    if !fileExists(p) {
+      bk_check(checks, f["name"], false, "missing")
+      continue
+    }
+    size = fileSize(p)
+    if size != f["bytes"] {
+      bk_check(checks, f["name"], false, f"size {size} bytes, the manifest says {f['bytes']}")
+      continue
+    }
+    h = secure_hash_file(p)
+    bk_check(checks, f["name"], h == f["sha256"], h == f["sha256"] ? f"sha256 ok, {size} bytes" : "sha256 differs from the manifest")
+  }
+  data = null
+  try {
+    data = bk_data_dir(dir, m)
+    bk_verify_data(data, m, checks)
+  } catch e { bk_check(checks, "content", false, first_line(str(e))) }
+  if data != null { bk_data_done(dir, data) }
+  problems = filter(checks, fn(c) { return !c["ok"] })
+  r = {"ok": len(problems) == 0, "id": bk_id(dir), "path": dir, "checks": checks, "problems": len(problems), "ms": time_ms() - started}
+  return r
+}
+
+fn bk_table_rows(m) {
+  d = {}
+  for t in m["tables"] { if t["kind"] != "view" && t["kind"] != "collection" { d[lower(t["name"])] = t["rows"] } }
+  return d
+}
+
+fn bk_verify_data(data, m, checks) {
+  method = m["method"]
+  if method == "vacuum" || (method == "copy" && m["type"] == "sqlite") {
+    c = conn_open("sqlite:" + pathJoin(data, "database.db") + "?mode=ro")
+    err = null
+    try {
+      ic = conn_query(c, "PRAGMA integrity_check")
+      msg = str(ic[0][keys(ic[0])[0]])
+      bk_check(checks, "integrity_check", msg == "ok", msg)
+      bk_verify_counts(checks, m, bk_sqlite_tables(c))
+    } catch e { err = e }
+    conn_close(c)
+    if err != null { throw err }
+    return null
+  }
+  if method == "copy" {
+    c = conn_open("duckdb:" + pathJoin(data, "database.duckdb") + "?mode=ro")
+    err = null
+    try { bk_verify_counts(checks, m, bk_duck_tables(c, {})) } catch e { err = e }
+    conn_close(c)
+    if err != null { throw err }
+    return null
+  }
+  if method == "export" {
+    exp = pathJoin(data, "export")
+    load = readFile(pathJoin(exp, "load.sql"))
+    c = conn_open("duckdb::memory:")
+    found = []
+    err = null
+    try {
+      for st in bk_duck_load_statements(load, exp) {
+        n = int(conn_query(c, "SELECT count(*) AS n FROM read_parquet(" + sql_literal(st["file"]) + ")")[0]["n"])
+        push(found, {"name": st["table_name"], "kind": "table", "rows": n})
+      }
+    } catch e { err = e }
+    conn_close(c)
+    if err != null { throw err }
+    bk_verify_counts(checks, m, found)
+    return null
+  }
+  if method == "jsonl" {
+    for t in m["tables"] {
+      p = pathJoin(data, t["file"])
+      n = bk_count_lines(p)
+      bk_check(checks, t["schema"] + "." + t["name"], n == t["rows"], f"{n} documents" + (n == t["rows"] ? "" : f", the manifest says {t['rows']}"))
+    }
+    return null
+  }
+  # SQL dumps: the file must be complete (the dump tools write a trailer line last).
+  p = pathJoin(data, "dump.sql")
+  text = readFile(p)
+  tail = slice(text, len(text) > 400 ? len(text) - 400 : 0, len(text))
+  ok = index_of(tail, "dbdoc: end of dump") >= 0 || index_of(tail, "PostgreSQL database dump complete") >= 0 || index_of(tail, "Dump completed") >= 0
+  bk_check(checks, "dump.sql", ok, ok ? "complete (ends with the dump trailer)" : "the dump looks cut off (no end-of-dump line)")
+  if method == "logical" {
+    counts = bk_dump_row_counts(text)
+    found = []
+    for k in keys(counts) { push(found, {"name": k, "kind": "table", "rows": counts[k]}) }
+    bk_verify_counts(checks, m, found)
+  }
+}
+
+fn bk_verify_counts(checks, m, found) {
+  want = bk_table_rows(m)
+  got = {}
+  for t in found { if t["kind"] != "view" { got[lower(t["name"])] = t["rows"] } }
+  bad = []
+  for k in keys(want) {
+    if want[k] == null { continue }
+    if got[k] == null && want[k] != 0 {
+      push(bad, f"{k}: missing")
+    } else if got[k] != null && int(got[k]) != int(want[k]) {
+      push(bad, f"{k}: {got[k]} rows, the manifest says {want[k]}")
+    }
+  }
+  n = len(keys(want))
+  bk_check(checks, "row counts", len(bad) == 0, len(bad) == 0 ? f"{n} table(s) match the manifest" : join(bad, "; "))
+}
+
+# Rows per table in a dbdoc logical dump: each "-- table <q>" section is followed by INSERT
+# statements of one row per line "(...)," / "(...);".
+fn bk_dump_row_counts(text) {
+  counts = {}
+  cur = null
+  in_insert = false
+  for line in split(replace(text, "\r\n", "\n"), "\n") {
+    if starts_with(line, "-- table ") {
+      cur = bk_unquote_last(slice(line, 9, len(line)))
+      counts[lower(cur)] = 0
+      in_insert = false
+      continue
+    }
+    if starts_with(line, "-- view ") {
+      cur = null
+      continue
+    }
+    if cur == null { continue }
+    if starts_with(line, "INSERT INTO ") {
+      in_insert = true
+      continue
+    }
+    if in_insert && starts_with(line, "(") {
+      counts[lower(cur)] = counts[lower(cur)] + 1
+      if ends_with(line, ";") { in_insert = false }
+    }
+  }
+  return counts
+}
+
+# `"s"."t"` / `t` -> t
+fn bk_unquote_last(q) {
+  s = trim(q)
+  if ends_with(s, "\"") || ends_with(s, "`") {
+    qc = s[len(s) - 1]
+    i = len(s) - 2
+    while i >= 0 {
+      if s[i] == qc {
+        if i > 0 && s[i - 1] == qc {
+          i = i - 2
+          continue
+        }
+        break
+      }
+      i = i - 1
+    }
+    return replace(slice(s, i + 1, len(s) - 1), qc + qc, qc)
+  }
+  parts = split(s, ".")
+  return parts[len(parts) - 1]
+}
+
+# DuckDB load.sql lines -> [{table, table_name, file}], with each file path moved into `exp` (so a
+# backup still restores after the folder was moved or copied).
+fn bk_duck_load_statements(load, exp) {
+  out = []
+  for line in split(replace(load, "\r\n", "\n"), "\n") {
+    l = trim(line)
+    if !starts_with(upper(l), "COPY ") { continue }
+    i = index_of(upper(l), " FROM '")
+    if i < 0 { continue }
+    table = trim(slice(l, 5, i))
+    rest = slice(l, i + 7, len(l))
+    j = index_of(rest, "'")
+    if j < 0 { continue }
+    file = slice(rest, 0, j)
+    push(out, {"table": table, "table_name": bk_unquote_last(table), "file": pathJoin(exp, bk_basename(file))})
+  }
+  return out
+}
+
+# ---- executing scripts on a write target ---------------------------------------------------------
+
+fn bk_write_check(cfg, name, opts) {
+  t = get_target(cfg, name)
+  if target_access(t) != "write" {
+    throw f"target '{name}' is read-only in dbdoc; add \"access\": \"write\" to it in the config to restore or import into it"
+  }
+  if t["prod"] == true && bk_opt(opts, "confirm_prod", false) != true {
+    throw f"'{name}' is a production target: confirm it (--yes on the command line, \"I know this is production\" in the page)"
+  }
+  return t
+}
+
+# Runs statements in one transaction (MySQL: DDL commits implicitly, so a failed MySQL import drops
+# the table it created). commit=false runs everything and rolls back (a real dry run).
+fn bk_exec(cfg, name, target, stmts, commit) {
+  ty = target["type"]
+  done = 0
+  if ty == "sqlite" || ty == "duckdb" {
+    c = wsql_file_open(target)
+    err = null
+    in_tx = false
+    try {
+      conn_exec(c, "BEGIN TRANSACTION")
+      in_tx = true
+      for st in stmts {
+        try { conn_exec(c, st) } catch e { throw bk_stmt_error(e, done, st) }
+        done = done + 1
+      }
+      conn_exec(c, commit ? "COMMIT" : "ROLLBACK")
+      in_tx = false
+    } catch e2 { err = e2 }
+    if in_tx { try { conn_exec(c, "ROLLBACK") } catch e3 { } }
+    try { conn_close(c) } catch e4 { }
+    if err != null { throw err }
+    return done
+  }
+  if ty == "postgres" {
+    conn = pg_open(cfg, name, target, 3600000)
+    err = null
+    in_tx = false
+    try {
+      pg_exec(conn, "BEGIN")
+      in_tx = true
+      for st in stmts {
+        try { pg_exec(conn, st) } catch e { throw bk_stmt_error(e, done, st) }
+        done = done + 1
+      }
+      if commit {
+        r = pg_query(conn, "COMMIT")
+        in_tx = false
+        if upper(str(r["command"])) == "ROLLBACK" { throw "the server rolled the transaction back instead of committing it" }
+      } else {
+        pg_exec(conn, "ROLLBACK")
+        in_tx = false
+      }
+    } catch e2 { err = e2 }
+    if in_tx { try { pg_exec(conn, "ROLLBACK") } catch e3 { } }
+    try { pg_close(conn) } catch e4 { }
+    if err != null { throw err }
+    return done
+  }
+  if ty == "mysql" {
+    c = wsql_mysql_open(cfg, name, target, 3600000)
+    err = null
+    in_tx = false
+    try {
+      mysql_exec(c, "START TRANSACTION")
+      in_tx = true
+      for st in stmts {
+        try { mysql_exec(c, st) } catch e { throw bk_stmt_error(e, done, st) }
+        done = done + 1
+      }
+      mysql_exec(c, commit ? "COMMIT" : "ROLLBACK")
+      in_tx = false
+    } catch e2 { err = e2 }
+    if in_tx { try { mysql_exec(c, "ROLLBACK") } catch e3 { } }
+    try { mysql_close(c) } catch e4 { }
+    if err != null { throw err }
+    return done
+  }
+  throw f"dbdoc cannot write to {driver_info(ty)['label']} targets here"
+}
+
+fn bk_stmt_error(e, i, st) {
+  head = first_line(trim(str(st)))
+  if len(head) > 80 { head = slice(head, 0, 80) + "..." }
+  return f"statement {i + 1} failed ({head}): " + first_line(str(e)) + " - everything was rolled back"
+}
+
+fn bk_existing(cfg, name, target) {
+  d = {}
+  try {
+    for t in driver_tables(cfg, name, target) { d[lower(t["name"])] = t }
+  } catch e { }
+  return d
+}
+
+# ---- restore -------------------------------------------------------------------------------------
+
+fn bk_stem(p) {
+  b = bk_basename(p)
+  ext = pathExtension(b)
+  if !blank(ext) {
+    e = ext
+    if !starts_with(e, ".") { e = "." + e }
+    if ends_with(b, e) { return slice(b, 0, len(b) - len(e)) }
+  }
+  return b
+}
+
+fn bk_restore_plan(cfg, ref, to, opts) {
+  if opts == null { opts = {} }
+  if blank(to) { throw "restore needs --to <target> (a target with \"access\": \"write\")" }
+  dir = bk_resolve(ref, bk_opt(opts, "out", null))
+  m = bk_manifest_read(dir)
+  t = get_target(cfg, to)
+  if target_access(t) != "write" {
+    throw f"target '{to}' is read-only in dbdoc; restores only go to targets with \"access\": \"write\""
+  }
+  ty = t["type"]
+  if ty != m["type"] { throw f"this is a {m['type']} backup; '{to}' is a {ty} target" }
+  plan = {"backup": bk_id(dir), "path": dir, "to": to, "type": ty, "method": m["method"], "prod": t["prod"] == true, "mode": null, "file": null, "actions": [], "danger": [], "notes": []}
+  replace_ = bk_opt(opts, "replace", false) == true
+  if ty == "sqlite" || ty == "duckdb" {
+    cur = expand_home(t["path"])
+    if blank(t["path"]) { throw f"'{to}' has no \"path\" to restore into" }
+    if replace_ {
+      plan["mode"] = "replace_file"
+      plan["file"] = cur
+      push(plan["danger"], f"replaces the whole file {cur}; the current file is kept next to it as .before-restore")
+      for x in m["tables"] { push(plan["actions"], {"action": "replace", "kind": x["kind"], "name": x["name"], "rows": x["rows"]}) }
+    } else {
+      stamp = schema_stamp(time_ms())
+      ext = pathExtension(cur)
+      if blank(ext) { ext = ty == "sqlite" ? "db" : "duckdb" }
+      if starts_with(ext, ".") { ext = slice(ext, 1, len(ext)) }
+      plan["mode"] = "new_file"
+      plan["file"] = pathJoin(pathDirname(cur), bk_stem(cur) + ".restored-" + stamp + "." + ext)
+      push(plan["notes"], f"restores into a NEW file next to the target; {cur} is not touched (use --replace to overwrite it)")
+      for x in m["tables"] { push(plan["actions"], {"action": "create", "kind": x["kind"], "name": x["name"], "rows": x["rows"]}) }
+    }
+    return plan
+  }
+  if ty == "postgres" || ty == "mysql" {
+    plan["mode"] = "script"
+    have = bk_existing(cfg, to, t)
+    hit = []
+    for x in m["tables"] {
+      act = have[lower(x["name"])] != null ? "replace" : "create"
+      if act == "replace" { push(hit, x["name"]) }
+      push(plan["actions"], {"action": act, "kind": x["kind"], "name": x["name"], "rows": x["rows"]})
+    }
+    if len(hit) > 0 { push(plan["danger"], f"drops and recreates {len(hit)} existing table(s) in '{to}': " + join(slice(hit, 0, 20), ", ") + (len(hit) > 20 ? ", ..." : "")) }
+    push(plan["notes"], ty == "mysql" ? "MySQL commits each CREATE/DROP at once, so a failure part-way leaves the tables restored so far" : "runs in one transaction: all or nothing")
+    return plan
+  }
+  if ty == "mongodb" {
+    plan["mode"] = "collections"
+    have = bk_existing(cfg, to, t)
+    hit = []
+    for x in m["tables"] {
+      act = have[lower(x["name"])] != null ? "replace" : "create"
+      if act == "replace" { push(hit, x["name"]) }
+      push(plan["actions"], {"action": act, "kind": "collection", "name": x["name"], "rows": x["rows"]})
+    }
+    if len(hit) > 0 { push(plan["danger"], f"drops and refills {len(hit)} existing collection(s): " + join(hit, ", ")) }
+    return plan
+  }
+  throw f"restoring {ty} backups is not supported yet"
+}
+
+fn bk_restore(cfg, ref, to, opts) {
+  if opts == null { opts = {} }
+  started = time_ms()
+  plan = bk_restore_plan(cfg, ref, to, opts)
+  t = get_target(cfg, to)
+  out = {"ok": false, "committed": false, "needs_confirm": false, "plan": plan, "path": null, "ms": 0, "notes": plan["notes"]}
+  if bk_opt(opts, "commit", false) != true { return out }
+  if t["prod"] == true && bk_opt(opts, "confirm_prod", false) != true {
+    throw f"'{to}' is a production target: confirm it (--yes on the command line, \"I know this is production\" in the page)"
+  }
+  if len(plan["danger"]) > 0 && bk_opt(opts, "confirm", null) != to {
+    out["needs_confirm"] = true
+    return out
+  }
+  err = null
+  try {
+    out["path"] = bk_restore_run(cfg, plan, t, opts)
+    out["ok"] = true
+    out["committed"] = true
+  } catch e { err = str(e) }
+  out["ms"] = time_ms() - started
+  log_event({"source": bk_opt(opts, "source", "cli"), "action": "restore", "target": to, "type": t["type"], "ok": err == null, "ms": out["ms"], "rows": bk_sum_rows(filter(plan["actions"], fn(a) { return a["rows"] != null })), "error": err, "text": "restore " + plan["backup"] + " (" + plan["mode"] + ")" + (plan["file"] == null ? "" : " -> " + plan["file"])})
+  if err != null { throw err }
+  return out
+}
+
+fn bk_restore_run(cfg, plan, t, opts) {
+  dir = plan["path"]
+  m = bk_manifest_read(dir)
+  data = bk_data_dir(dir, m)
+  err = null
+  res = null
+  try {
+    ty = t["type"]
+    if ty == "sqlite" || ty == "duckdb" {
+      dest = plan["file"]
+      tmp = dest + ".restoring"
+      if fileExists(tmp) { deleteFile(tmp) }
+      if m["method"] == "vacuum" || m["method"] == "copy" {
+        fileCopy(pathJoin(data, m["method"] == "vacuum" || ty == "sqlite" ? "database.db" : "database.duckdb"), tmp)
+      } else if m["method"] == "export" {
+        bk_duck_import(pathJoin(data, "export"), tmp)
+      } else if m["method"] == "logical" {
+        c = conn_open(ty + ":" + tmp)
+        conn_close(c)
+        bk_exec(cfg, plan["to"], {"type": ty, "path": tmp}, bk_script_statements(readFile(pathJoin(data, "dump.sql")), ty), true)
+      } else {
+        throw f"cannot restore a {m['method']} backup into {ty}"
+      }
+      if plan["mode"] == "replace_file" && fileExists(dest) {
+        keep = dest + ".before-restore-" + schema_stamp(time_ms())
+        renameFile(dest, keep)
+        push(plan["notes"], "the previous file is kept as " + keep)
+      }
+      renameFile(tmp, dest)
+      res = dest
+    } else if ty == "postgres" || ty == "mysql" {
+      stmts = bk_script_statements(readFile(pathJoin(data, "dump.sql")), ty)
+      bk_exec(cfg, plan["to"], t, stmts, true)
+      res = plan["to"]
+    } else if ty == "mongodb" {
+      bk_mongo_restore(cfg, plan["to"], t, data, m)
+      res = plan["to"]
+    }
+  } catch e { err = e }
+  bk_data_done(dir, data)
+  if err != null { throw err }
+  return res
+}
+
+# A dump file as statements: psql meta-commands (\connect, \restrict, ...) are dropped.
+fn bk_script_statements(text, ty) {
+  lines = []
+  for line in split(replace(text, "\r\n", "\n"), "\n") {
+    if starts_with(line, "\\") { continue }
+    push(lines, line)
+  }
+  dialect = ty
+  if ty == "sqlite" || ty == "duckdb" { dialect = "file" }
+  out = []
+  for st in wsql_split(join(lines, "\n"), dialect) {
+    s = bk_strip_comments(st)
+    if s != "" { push(out, st) }
+  }
+  return out
+}
+
+fn bk_strip_comments(st) {
+  keep = []
+  for line in split(st, "\n") { if !starts_with(trim(line), "--") { push(keep, line) } }
+  return trim(join(keep, "\n"))
+}
+
+# Builds a new DuckDB file from an EXPORT DATABASE folder (paths taken from the folder itself).
+fn bk_duck_import(exp, dest) {
+  c = conn_open("duckdb:" + dest)
+  err = null
+  try {
+    conn_exec(c, "BEGIN TRANSACTION")
+    schema = readFile(pathJoin(exp, "schema.sql"))
+    loads = bk_duck_load_statements(readFile(pathJoin(exp, "load.sql")), exp)
+    views = []
+    for st in wsql_split(schema, "file") {
+      if starts_with(upper(trim(st)), "CREATE VIEW") || starts_with(upper(trim(st)), "CREATE OR REPLACE VIEW") { push(views, st) } else { conn_exec(c, st) }
+    }
+    for l in loads { conn_exec(c, "COPY " + l["table"] + " FROM " + sql_literal(l["file"]) + " (FORMAT 'parquet')") }
+    for v in views { conn_exec(c, v) }
+    conn_exec(c, "COMMIT")
+  } catch e { err = e }
+  if err != null { try { conn_exec(c, "ROLLBACK") } catch e2 { } }
+  try { conn_close(c) } catch e3 { }
+  if err != null {
+    try { deleteFile(dest) } catch e4 { }
+    throw err
+  }
+}
+
+fn bk_mongo_restore(cfg, name, target, data, m) {
+  mongo_with(cfg, name, target, fn(c) {
+    for t in m["tables"] {
+      db = t["schema"]
+      if !blank(target["database"]) { db = target["database"] }
+      try { mongo_command(c, db, "drop", t["name"]) } catch e { }
+      batch = []
+      for line in split(replace(readFile(pathJoin(data, t["file"])), "\r\n", "\n"), "\n") {
+        if trim(line) == "" { continue }
+        push(batch, json_parse(line))
+        if len(batch) >= 1000 {
+          mongo_command(c, db, "insert", t["name"], {"documents": batch})
+          batch = []
+        }
+      }
+      if len(batch) > 0 { mongo_command(c, db, "insert", t["name"], {"documents": batch}) }
+    }
+    return null
+  })
+}
+
+# ---- import: reading files -----------------------------------------------------------------------
+
+fn bk_format_of(name, fmt) {
+  if !blank(fmt) {
+    f = lower(fmt)
+    if f == "ndjson" { f = "jsonl" }
+    if !(f in BK_IMPORT_FORMATS) { throw "format must be one of " + join(BK_IMPORT_FORMATS, ", ") }
+    return f
+  }
+  n = lower(str(name))
+  if ends_with(n, ".csv") || ends_with(n, ".txt") { return "csv" }
+  if ends_with(n, ".tsv") || ends_with(n, ".tab") { return "tsv" }
+  if ends_with(n, ".jsonl") || ends_with(n, ".ndjson") { return "jsonl" }
+  if ends_with(n, ".json") { return "json" }
+  if ends_with(n, ".parquet") { return "parquet" }
+  if ends_with(n, ".kore") { return "kore" }
+  throw f"cannot tell the format of {name}; use --format csv|tsv|json|jsonl|parquet|kore"
+}
+
+fn bk_strip_bom(text) {
+  if len(text) > 0 && text[0] == chr(65279) { return slice(text, 1, len(text)) }
+  return text
+}
+
+fn bk_header(cols) {
+  out = []
+  seen = {}
+  i = 0
+  for c in cols {
+    i = i + 1
+    n = trim(str(c == null ? "" : c))
+    if n == "" { n = "col_" + str(i) }
+    base = n
+    k = 2
+    while seen[lower(n)] != null {
+      n = base + "_" + str(k)
+      k = k + 1
+    }
+    seen[lower(n)] = true
+    push(out, n)
+  }
+  return out
+}
+
+# CSV/TSV text -> {columns, rows (arrays of strings)}. Handles a BOM, "" escapes, quoted separators
+# and newlines, CRLF line ends and a missing final newline. Blank lines are skipped.
+fn bk_parse_delimited(text, sep) {
+  s = bk_strip_bom(replace(str(text), "\r\n", "\n"))
+  records = []
+  if index_of(s, "\"") < 0 {
+    for line in split(s, "\n") {
+      if trim(line) == "" { continue }
+      push(records, split(line, sep))
+    }
+  } else {
+    records = bk_parse_quoted(s, sep)
+  }
+  if len(records) == 0 { throw "the file is empty" }
+  cols = bk_header(records[0])
+  rows = []
+  ln = 1
+  for r in slice(records, 1, len(records)) {
+    ln = ln + 1
+    if len(r) > len(cols) {
+      extra = slice(r, len(cols), len(r))
+      if len(filter(extra, fn(x) { return trim(x) != "" })) > 0 { throw f"record {ln} has {len(r)} fields, the header has {len(cols)}" }
+      r = slice(r, 0, len(cols))
+    }
+    while len(r) < len(cols) { push(r, null) }
+    push(rows, r)
+  }
+  return {"columns": cols, "rows": rows}
+}
+
+fn bk_parse_quoted(s, sep) {
+  records = []
+  rec = []
+  field = ""
+  quoted = false
+  was_quoted = false
+  i = 0
+  n = len(s)
+  chars = split(s, "")
+  while i < n {
+    ch = chars[i]
+    if quoted {
+      if ch == "\"" {
+        if i + 1 < n && chars[i + 1] == "\"" {
+          field = field + "\""
+          i = i + 2
+          continue
+        }
+        quoted = false
+        i = i + 1
+        continue
+      }
+      field = field + ch
+      i = i + 1
+      continue
+    }
+    if ch == "\"" && field == "" {
+      quoted = true
+      was_quoted = true
+    } else if ch == sep {
+      push(rec, field)
+      field = ""
+      was_quoted = false
+    } else if ch == "\n" {
+      push(rec, field)
+      if !(len(rec) == 1 && rec[0] == "" && !was_quoted) { push(records, rec) }
+      rec = []
+      field = ""
+      was_quoted = false
+    } else {
+      field = field + ch
+    }
+    i = i + 1
+  }
+  if quoted { throw "a quoted field is not closed (missing \")" }
+  if field != "" || len(rec) > 0 || was_quoted {
+    push(rec, field)
+    push(records, rec)
+  }
+  return records
+}
+
+fn bk_rows_from_dicts(list) {
+  cols = []
+  seen = {}
+  for d in list {
+    if type(d) != "dict" { throw "each record must be a JSON object" }
+    for k in keys(d) {
+      if seen[k] == null {
+        seen[k] = true
+        push(cols, k)
+      }
+    }
+  }
+  rows = []
+  for d in list { push(rows, map(cols, fn(c) { return d[c] })) }
+  return {"columns": cols, "rows": rows}
+}
+
+fn bk_parse_json(text) {
+  v = json_parse(bk_strip_bom(str(text)))
+  if type(v) == "dict" {
+    found = null
+    for k in ["rows", "data", "items", "records"] { if type(v[k]) == "array" && found == null { found = v[k] } }
+    if found == null { found = [v] }
+    v = found
+  }
+  if type(v) != "array" { throw "the JSON must be an array of objects" }
+  return bk_rows_from_dicts(v)
+}
+
+fn bk_parse_jsonl(text) {
+  list = []
+  ln = 0
+  for line in split(replace(bk_strip_bom(str(text)), "\r\n", "\n"), "\n") {
+    ln = ln + 1
+    if trim(line) == "" { continue }
+    d = null
+    try { d = json_parse(line) } catch e { throw f"line {ln} is not valid JSON: " + first_line(str(e)) }
+    push(list, d)
+  }
+  return bk_rows_from_dicts(list)
+}
+
+# src: {path} or {name, content, encoding}. Returns {format, columns, rows, name}.
+fn bk_read_source(src, fmt) {
+  name = src["path"]
+  if blank(name) { name = src["name"] }
+  f = bk_format_of(name, fmt)
+  path = src["path"]
+  tmp = null
+  text = null
+  if blank(path) {
+    content = src["content"]
+    if content == null { throw "no file content was sent" }
+    if len(content) > BK_UI_MAX_BYTES * 4 / 3 + 16 { throw f"the file is too big for the page (over {BK_UI_MAX_BYTES / 1048576} MB); use dbdoc import on the command line" }
+    if src["encoding"] == "base64" {
+      raw = base64_decode(content)
+      if f == "parquet" || f == "kore" {
+        bk_mkdirs(pathJoin(dbdoc_dir(), "tmp"))
+        tmp = pathJoin(pathJoin(dbdoc_dir(), "tmp"), "import-" + slice(replace(uuid(), "-", ""), 0, 12) + "." + f)
+        if type(raw) == "bytes" { writeBytes(tmp, raw) } else { writeFile(tmp, raw) }
+        path = tmp
+      } else {
+        if type(raw) == "bytes" { throw "the file is not UTF-8 text" }
+        text = raw
+      }
+    } else {
+      if f == "parquet" || f == "kore" { throw f"{f} files must be sent base64-encoded" }
+      text = content
+    }
+  } else {
+    path = expand_home(path)
+    if !fileExists(path) { throw f"file not found: {src['path']}" }
+    if !(f == "parquet" || f == "kore") { text = readFile(path) }
+  }
+  r = null
+  err = null
+  try {
+    if f == "csv" { r = bk_parse_delimited(text, ",") }
+    if f == "tsv" { r = bk_parse_delimited(text, "\t") }
+    if f == "json" { r = bk_parse_json(text) }
+    if f == "jsonl" { r = bk_parse_jsonl(text) }
+    if f == "parquet" { r = bk_read_parquet(path) }
+    if f == "kore" {
+      cols = map(kore2_schema(path), fn(c) { return c["name"] })
+      r = {"columns": cols, "rows": kore2_read(path)}
+    }
+  } catch e { err = e }
+  if tmp != null { try { deleteFile(tmp) } catch e2 { } }
+  if err != null { throw err }
+  r["format"] = f
+  r["name"] = bk_basename(name)
+  return r
+}
+
+# Parquet through DuckDB (keeps the column order and types).
+fn bk_read_parquet(path) {
+  c = conn_open("duckdb::memory:")
+  rows = null
+  cols = null
+  err = null
+  try {
+    cols = map(conn_query(c, "DESCRIBE SELECT * FROM read_parquet(" + sql_literal(path) + ")"), fn(r) { return r["column_name"] })
+    rows = conn_query(c, "SELECT * FROM read_parquet(" + sql_literal(path) + ")")
+  } catch e { err = e }
+  conn_close(c)
+  if err != null { throw err }
+  return {"columns": cols, "rows": map(rows, fn(r) { return map(cols, fn(k) { return r[k] }) })}
+}
+
+# ---- import: types -------------------------------------------------------------------------------
+
+fn bk_all_digits(s) {
+  if s == "" { return false }
+  for ch in s { if index_of(BK_DIGITS, ch) < 0 { return false } }
+  return true
+}
+
+fn bk_is_int_text(s) {
+  t = s
+  if starts_with(t, "-") || starts_with(t, "+") { t = slice(t, 1, len(t)) }
+  if !bk_all_digits(t) { return false }
+  # Leading zeros (zip codes, ids like 007) and very long numbers stay text.
+  if len(t) > 1 && t[0] == "0" { return false }
+  return len(t) <= 18
+}
+
+fn bk_is_real_text(s) {
+  t = lower(s)
+  if starts_with(t, "-") || starts_with(t, "+") { t = slice(t, 1, len(t)) }
+  if t == "" { return false }
+  e = index_of(t, "e")
+  mant = t
+  if e >= 0 {
+    mant = slice(t, 0, e)
+    ex = slice(t, e + 1, len(t))
+    if starts_with(ex, "-") || starts_with(ex, "+") { ex = slice(ex, 1, len(ex)) }
+    if !bk_all_digits(ex) { return false }
+  }
+  d = index_of(mant, ".")
+  if d < 0 { return bk_all_digits(mant) && (e >= 0) }
+  a = slice(mant, 0, d)
+  b = slice(mant, d + 1, len(mant))
+  if a == "" && b == "" { return false }
+  return (a == "" || bk_all_digits(a)) && (b == "" || bk_all_digits(b))
+}
+
+fn bk_is_date_text(s) {
+  if len(s) != 10 || s[4] != "-" || s[7] != "-" { return false }
+  if !bk_all_digits(slice(s, 0, 4)) || !bk_all_digits(slice(s, 5, 7)) || !bk_all_digits(slice(s, 8, 10)) { return false }
+  mo = int(slice(s, 5, 7))
+  dd = int(slice(s, 8, 10))
+  return mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31
+}
+
+fn bk_is_ts_text(s) {
+  if len(s) < 16 || !bk_is_date_text(slice(s, 0, 10)) { return false }
+  if s[10] != "T" && s[10] != " " { return false }
+  rest = slice(s, 11, len(s))
+  if len(rest) < 5 || rest[2] != ":" || !bk_all_digits(slice(rest, 0, 2)) || !bk_all_digits(slice(rest, 3, 5)) { return false }
+  rest = slice(rest, 5, len(rest))
+  if starts_with(rest, ":") {
+    if len(rest) < 3 || !bk_all_digits(slice(rest, 1, 3)) { return false }
+    rest = slice(rest, 3, len(rest))
+    if starts_with(rest, ".") {
+      j = 1
+      while j < len(rest) && index_of(BK_DIGITS, rest[j]) >= 0 { j = j + 1 }
+      if j == 1 { return false }
+      rest = slice(rest, j, len(rest))
+    }
+  }
+  if rest == "" || rest == "Z" { return true }
+  if (starts_with(rest, "+") || starts_with(rest, "-")) && len(rest) >= 3 {
+    z = replace(slice(rest, 1, len(rest)), ":", "")
+    return bk_all_digits(z) && (len(z) == 2 || len(z) == 4)
+  }
+  return false
+}
+
+fn bk_value_type(v) {
+  if v == null { return null }
+  t = type(v)
+  if t == "bool" || t == "boolean" { return "boolean" }
+  if t == "int" { return "integer" }
+  if t == "float" || t == "number" {
+    if v == int(v) && str(v) == str(int(v)) { return "integer" }
+    return "real"
+  }
+  if t == "dict" || t == "array" { return "json" }
+  s = trim(str(v))
+  if s == "" { return null }
+  l = lower(s)
+  if l == "true" || l == "false" { return "boolean" }
+  if bk_is_int_text(s) { return "integer" }
+  if bk_is_real_text(s) { return "real" }
+  if bk_is_date_text(s) { return "date" }
+  if bk_is_ts_text(s) { return "timestamp" }
+  return "text"
+}
+
+fn bk_merge_type(a, b) {
+  if a == null { return b }
+  if b == null || a == b { return a }
+  if (a == "integer" && b == "real") || (a == "real" && b == "integer") { return "real" }
+  if (a == "date" && b == "timestamp") || (a == "timestamp" && b == "date") { return "timestamp" }
+  return "text"
+}
+
+# [{name, type, nullable, sample}] from every value of every row.
+fn bk_infer_types(columns, rows) {
+  out = []
+  i = 0
+  for c in columns {
+    ty = null
+    nulls = 0
+    sample = null
+    for r in rows {
+      v = r[i]
+      vt = bk_value_type(v)
+      if vt == null {
+        nulls = nulls + 1
+        continue
+      }
+      if sample == null { sample = v }
+      ty = bk_merge_type(ty, vt)
+    }
+    if ty == null { ty = "text" }
+    push(out, {"name": c, "type": ty, "nullable": nulls > 0, "sample": sample})
+    i = i + 1
+  }
+  return out
+}
+
+fn bk_sql_type(ty, dialect) {
+  if ty == "integer" { return dialect == "sqlite" ? "INTEGER" : "BIGINT" }
+  if ty == "real" {
+    if dialect == "postgres" { return "DOUBLE PRECISION" }
+    if dialect == "sqlite" { return "REAL" }
+    return "DOUBLE"
+  }
+  if ty == "boolean" { return "BOOLEAN" }
+  if ty == "date" { return "DATE" }
+  if ty == "timestamp" { return dialect == "mysql" ? "DATETIME" : "TIMESTAMP" }
+  if ty == "json" {
+    if dialect == "postgres" { return "JSONB" }
+    if dialect == "mysql" { return "JSON" }
+    return dialect == "duckdb" ? "VARCHAR" : "TEXT"
+  }
+  return dialect == "duckdb" ? "VARCHAR" : "TEXT"
+}
+
+# A value converted to the column type; throws a readable error for a value that does not fit.
+fn bk_convert(v, ty, row_no, col) {
+  if v == null { return null }
+  if ty == "json" {
+    if type(v) == "dict" || type(v) == "array" { return json_stringify(v) }
+    return str(v)
+  }
+  t = type(v)
+  if t == "dict" || t == "array" {
+    if ty == "text" { return json_stringify(v) }
+    throw f"row {row_no}, column {col}: an object cannot be stored as {ty}"
+  }
+  s = str(v)
+  if t == "string" && trim(s) == "" && ty != "text" { return null }
+  if ty == "text" { return s }
+  if ty == "integer" {
+    if bk_is_num(v) && v == int(v) { return int(v) }
+    st = trim(s)
+    if bk_is_int_text(st) || (bk_all_digits(replace(replace(st, "-", ""), "+", "")) && len(st) <= 19) { return int(st) }
+    throw f"row {row_no}, column {col}: '{s}' is not an integer"
+  }
+  if ty == "real" {
+    if bk_is_num(v) { return v }
+    st = trim(s)
+    if bk_is_int_text(st) || bk_is_real_text(st) || bk_all_digits(st) { return parse_float(st) }
+    throw f"row {row_no}, column {col}: '{s}' is not a number"
+  }
+  if ty == "boolean" {
+    if t == "bool" || t == "boolean" { return v }
+    l = lower(trim(s))
+    if l in ["true", "t", "yes", "y", "1"] { return true }
+    if l in ["false", "f", "no", "n", "0"] { return false }
+    throw f"row {row_no}, column {col}: '{s}' is not true/false"
+  }
+  if ty == "date" {
+    if bk_is_date_text(trim(s)) { return trim(s) }
+    throw f"row {row_no}, column {col}: '{s}' is not a date (YYYY-MM-DD)"
+  }
+  if ty == "timestamp" {
+    st = trim(s)
+    if bk_is_ts_text(st) || bk_is_date_text(st) { return st }
+    throw f"row {row_no}, column {col}: '{s}' is not a timestamp (YYYY-MM-DD HH:MM:SS)"
+  }
+  return s
+}
+
+fn bk_table_ref(target, table) {
+  if blank(table) { throw "import needs --table <name>" }
+  parts = split(str(table), ".")
+  if len(parts) == 2 && !(target["type"] == "sqlite") { return {"schema": trim(parts[0]), "name": trim(parts[1])} }
+  return {"schema": null, "name": trim(str(table))}
+}
+
+fn bk_create_sql(target, qtable, schema) {
+  cols = map(schema, fn(c) { return "  " + quote_ident(target, c["name"]) + " " + bk_sql_type(c["type"], target["type"]) })
+  return "CREATE TABLE " + qtable + " (\n" + join(cols, ",\n") + "\n)"
+}
+
+# Applies the (possibly edited) schema: [{name, type}] by column name, or the inferred one.
+fn bk_apply_schema(inferred, edited) {
+  if edited == null || type(edited) != "array" || len(edited) == 0 { return inferred }
+  by = {}
+  for e in edited { if e != null && e["name"] != null { by[str(e["name"])] = e } }
+  out = []
+  for c in inferred {
+    e = by[c["name"]]
+    nc = {"name": c["name"], "type": c["type"], "nullable": c["nullable"], "sample": c["sample"], "source": c["name"]}
+    if e != null {
+      if !blank(e["type"]) {
+        if !(e["type"] in BK_COL_TYPES) { throw f"column {c['name']}: type must be one of " + join(BK_COL_TYPES, ", ") }
+        nc["type"] = e["type"]
+      }
+      if !blank(e["rename"]) { nc["name"] = trim(str(e["rename"])) }
+      if e["skip"] == true { nc["skip"] = true }
+    }
+    push(out, nc)
+  }
+  if len(filter(out, fn(c) { return c["skip"] != true })) == 0 { throw "every column is skipped" }
+  return out
+}
+
+# Everything an import needs, without touching the target: {plan, data, statements}.
+fn bk_import_build(cfg, src, to, table, opts) {
+  if opts == null { opts = {} }
+  t = get_target(cfg, to)
+  ty = t["type"]
+  if !(ty in BK_IMPORT_TYPES) { throw f"importing into {driver_info(ty)['label']} targets is not supported yet (supported: " + join(BK_IMPORT_TYPES, ", ") + ")" }
+  data = bk_read_source(src, bk_opt(opts, "format", null))
+  inferred = bk_infer_types(data["columns"], data["rows"])
+  schema = bk_apply_schema(inferred, bk_opt(opts, "schema", null))
+  ref = bk_table_ref(t, table)
+  qtable = bk_qname(t, ref["schema"], ref["name"])
+  have = bk_existing(cfg, to, t)
+  exists = have[lower(ref["name"])] != null
+  mode = bk_opt(opts, "mode", "auto")
+  if mode == "auto" || blank(mode) { mode = exists ? "append" : "create" }
+  if mode == "create" && exists { throw f"table {table} already exists in '{to}'; use --append to add the rows to it" }
+  if mode == "append" && !exists { throw f"table {table} does not exist in '{to}'; use --create" }
+  notes = []
+  used = filter(schema, fn(c) { return c["skip"] != true })
+  if mode == "append" {
+    try {
+      tcols = map(driver_columns(cfg, to, t, have[lower(ref["name"])]["schema"], have[lower(ref["name"])]["name"]), fn(c) { return lower(c["name"]) })
+      missing = filter(used, fn(c) { return !(lower(c["name"]) in tcols) })
+      if len(missing) > 0 { throw f"table {table} has no column(s) " + join(map(missing, fn(c) { return c["name"] }), ", ") + " (rename or skip them)" }
+    } catch e {
+      if index_of(str(e), "has no column") >= 0 { throw e }
+      push(notes, "could not read the table's columns: " + first_line(str(e)))
+    }
+  }
+  idx = []
+  i = 0
+  for c in schema {
+    if c["skip"] != true { push(idx, i) }
+    i = i + 1
+  }
+  rows = []
+  rn = 0
+  for r in data["rows"] {
+    rn = rn + 1
+    push(rows, map(idx, fn(j) { return bk_convert(r[j], schema[j]["type"], rn, schema[j]["source"]) }))
+  }
+  stmts = []
+  if mode == "create" { push(stmts, bk_create_sql(t, qtable, used)) }
+  names = map(used, fn(c) { return c["name"] })
+  ctypes = map(used, fn(c) { return c["type"] == "json" ? "text" : c["type"] })
+  for s in bk_insert_sql(t, qtable, names, ctypes, rows, bk_opt(opts, "batch", BK_BATCH)) { push(stmts, s) }
+  preview = []
+  for r in slice(data["rows"], 0, BK_IMPORT_PREVIEW) { push(preview, r) }
+  plan = {"format": data["format"], "file": data["name"], "columns": data["columns"], "schema": schema, "rows": preview, "total": len(data["rows"]), "to": to, "type": ty, "table": table, "exists": exists, "mode": mode, "prod": t["prod"] == true, "statements": len(stmts), "sql": slice(join(slice(stmts, 0, 2), ";\n\n"), 0, 4000), "notes": notes}
+  return {"plan": plan, "statements": stmts, "target": t}
+}
+
+fn bk_import_preview(cfg, src, to, table, opts) {
+  return bk_import_build(cfg, src, to, table, opts)["plan"]
+}
+
+fn bk_import(cfg, src, to, table, opts) {
+  if opts == null { opts = {} }
+  started = time_ms()
+  dry = bk_opt(opts, "dry_run", false) == true
+  t = bk_write_check(cfg, to, opts)
+  b = null
+  err = null
+  out = {"ok": false, "rows": 0, "table": table, "to": to, "mode": null, "committed": false, "dry_run": dry, "ms": 0, "notes": []}
+  try {
+    b = bk_import_build(cfg, src, to, table, opts)
+    out["mode"] = b["plan"]["mode"]
+    out["notes"] = b["plan"]["notes"]
+    bk_import_exec(cfg, to, t, b, !dry)
+    out["ok"] = true
+    out["rows"] = b["plan"]["total"]
+    out["committed"] = !dry
+    if dry { push(out["notes"], "dry run: every row was inserted and then rolled back; nothing changed") }
+  } catch e { err = str(e) }
+  out["ms"] = time_ms() - started
+  log_event({"source": bk_opt(opts, "source", "cli"), "action": dry ? "import dry run" : "import", "target": to, "type": t["type"], "ok": err == null, "ms": out["ms"], "rows": out["rows"], "error": err, "text": "import " + str(src["path"] == null ? src["name"] : src["path"]) + " -> " + str(table)})
+  if err != null { throw err }
+  return out
+}
+
+# MySQL commits CREATE TABLE at once: the table is created first and dropped again when the rows fail.
+fn bk_import_exec(cfg, to, t, b, commit) {
+  stmts = b["statements"]
+  if t["type"] == "mysql" && b["plan"]["mode"] == "create" {
+    create = stmts[0]
+    rest = slice(stmts, 1, len(stmts))
+    bk_exec(cfg, to, t, [create], true)
+    err = null
+    try { bk_exec(cfg, to, t, rest, commit) } catch e { err = e }
+    if err != null || !commit {
+      ref = bk_table_ref(t, b["plan"]["table"])
+      try { bk_exec(cfg, to, t, ["DROP TABLE " + bk_qname(t, ref["schema"], ref["name"])], true) } catch e2 { }
+    }
+    if err != null { throw err }
+    return null
+  }
+  bk_exec(cfg, to, t, stmts, commit)
+}
+
+# ---- CLI -----------------------------------------------------------------------------------------
+
+BK_CMDS = ["backup", "backups", "verify", "restore", "import"]
+
+fn bk_cmd_of(argv) {
+  i = 0
+  while i < len(argv) {
+    a = argv[i]
+    if a == "--config" {
+      i = i + 2
+    } else if starts_with(a, "--") {
+      i = i + 1
+    } else {
+      return a
+    }
+  }
+  return null
+}
+
+fn bk_parse(argv) {
+  o = {"config": null, "tables": null, "exclude": null, "out": null, "to": null, "table": null, "keep": null, "days": null, "method": null, "format": null,
+    "yes": false, "create": false, "append": false, "dry_run": false, "compress": false, "replace": false, "json": false, "pos": []}
+  takes = ["--config", "--tables", "--exclude", "--out", "--to", "--table", "--keep", "--days", "--method", "--format"]
+  flags = {"--yes": "yes", "-y": "yes", "--create": "create", "--append": "append", "--dry-run": "dry_run", "--compress": "compress", "--replace": "replace", "--json": "json"}
+  i = 0
+  n = len(argv)
+  while i < n {
+    a = argv[i]
+    if a in takes {
+      if i + 1 >= n || starts_with(argv[i + 1], "--") { throw a + " needs a value" }
+      o[replace(a, "--", "")] = argv[i + 1]
+      i = i + 2
+    } else {
+      i = i + 1
+      if flags[a] != null {
+        o[flags[a]] = true
+      } else if starts_with(a, "--") {
+        throw "unknown option " + a
+      } else {
+        push(o["pos"], a)
+      }
+    }
+  }
+  for k in ["keep", "days"] {
+    if o[k] != null {
+      v = null
+      try { v = int(o[k]) } catch e { v = null }
+      if v == null || v < 1 { throw "--" + k + " needs a positive number" }
+      o[k] = v
+    }
+  }
+  return o
+}
+
+fn bk_cfg(o) {
+  loaded = load_config(o["config"])
+  problems = validate_config(loaded["config"])
+  if len(problems) > 0 { throw "config problems in " + loaded["path"] + ": " + join(problems, "; ") }
+  return loaded["config"]
+}
+
+fn bk_size(n) {
+  if n == null { return "" }
+  if n >= 1073741824 { return str(round(n / 107374182.4) / 10) + " GB" }
+  if n >= 1048576 { return str(round(n / 104857.6) / 10) + " MB" }
+  if n >= 1024 { return str(round(n / 102.4) / 10) + " KB" }
+  return str(n) + " B"
+}
+
+# Handles backup/backups/verify/restore/import; returns null for every other command.
+fn bk_cli(argv) {
+  cmd = bk_cmd_of(argv)
+  if cmd == null || !(cmd in BK_CMDS) { return null }
+  o = bk_parse(argv)
+  pos = o["pos"]
+  if cmd == "backups" {
+    if len(pos) > 1 && pos[1] == "rm" {
+      if len(pos) < 3 { throw "backups rm needs <target>/<timestamp>" }
+      r = bk_delete(pos[2], o["out"])
+      println("deleted " + r["deleted"])
+      return 0
+    }
+    if len(pos) > 1 && pos[1] == "prune" {
+      if len(pos) < 3 || (o["keep"] == null && o["days"] == null) { throw "backups prune <target> needs --keep N and/or --days N" }
+      gone = bk_prune(pos[2], o["keep"], o["days"], o["out"], time_ms())
+      println(f"removed {len(gone)} backup(s)" + (len(gone) > 0 ? ": " + join(gone, ", ") : ""))
+      return 0
+    }
+    list = bk_list(len(pos) > 1 ? pos[1] : null, o["out"])
+    if o["json"] {
+      println(json_pretty(list))
+      return 0
+    }
+    if len(list) == 0 {
+      println("no backups yet under " + bk_root(o["out"]) + " (dbdoc backup <target> makes one)")
+      return 0
+    }
+    rows = map(list, fn(b) { return {"backup": b["id"], "type": str(b["type"]), "method": str(b["method"]), "taken": str(b["created_at"]), "size": bk_size(b["bytes"]), "tables": b["tables"] == null ? "" : str(b["tables"]), "rows": b["rows"] == null ? "" : str(b["rows"]), "state": b["complete"] ? "ok" : "incomplete"} })
+    println(format_result(["backup", "type", "method", "taken", "size", "tables", "rows", "state"], rows, "table"))
+    return 0
+  }
+  if cmd == "backup" {
+    if len(pos) < 2 { throw "backup needs a target name" }
+    name = pos[1]
+    cfg = bk_cfg(o)
+    r = bk_backup(cfg, name, {"tables": o["tables"], "exclude": o["exclude"], "out": o["out"], "compress": o["compress"], "keep": o["keep"], "days": o["days"], "method": o["method"], "source": "cli"})
+    if o["json"] {
+      println(json_pretty(r))
+      return r["ok"] ? 0 : 1
+    }
+    if !r["ok"] {
+      eprintln(f"{name}: backup failed: {r['error']}")
+      return 1
+    }
+    m = r["manifest"]
+    println(f"{name}: backup {r['id']} ({m['method']}, {len(m['tables'])} tables, {bk_sum_rows(m['tables'])} rows, {bk_size(r['bytes'])}) in {r['ms']} ms")
+    println("  " + r["path"])
+    for n in r["notes"] { println("  note: " + n) }
+    return 0
+  }
+  if cmd == "verify" {
+    if len(pos) < 2 { throw "verify needs a backup (<target>/<timestamp>, a folder, or a target for its newest)" }
+    r = bk_verify(pos[1], o["out"])
+    if o["json"] {
+      println(json_pretty(r))
+      return r["ok"] ? 0 : 1
+    }
+    for c in r["checks"] { println((c["ok"] ? "  ok    " : "  FAIL  ") + c["name"] + ": " + str(c["detail"])) }
+    println(r["ok"] ? f"{r['id']}: verified" : f"{r['id']}: {r['problems']} problem(s)")
+    return r["ok"] ? 0 : 1
+  }
+  if cmd == "restore" {
+    if len(pos) < 2 { throw "restore needs a backup and --to <target>" }
+    cfg = bk_cfg(o)
+    to = o["to"]
+    plan = bk_restore_plan(cfg, pos[1], to, {"replace": o["replace"], "out": o["out"]})
+    println(f"restore {plan['backup']} -> {to} ({plan['type']}, {plan['mode']})" + (plan["file"] == null ? "" : ": " + plan["file"]))
+    for a in plan["actions"] { println(f"  {a['action']}  {a['kind']} {a['name']}" + (a["rows"] == null ? "" : f" ({a['rows']} rows)")) }
+    for n in plan["notes"] { println("  note: " + n) }
+    for d in plan["danger"] { println("  !! " + d) }
+    if plan["prod"] { println(f"  !! '{to}' is a PRODUCTION target") }
+    if !o["yes"] {
+      if !bk_confirm("Restore now?") {
+        println("nothing changed")
+        return 1
+      }
+      if plan["prod"] || len(plan["danger"]) > 0 {
+        typed = null
+        try { typed = readline_prompt(f"Type the target name ({to}) to confirm: ") } catch e { typed = null }
+        if typed == null || trim(typed) != to {
+          println("nothing changed")
+          return 1
+        }
+      }
+    }
+    r = bk_restore(cfg, pos[1], to, {"replace": o["replace"], "out": o["out"], "commit": true, "confirm": to, "confirm_prod": true, "source": "cli"})
+    println(f"{to}: restored {plan['backup']} in {r['ms']} ms" + (r["path"] != null && r["path"] != to ? " -> " + r["path"] : ""))
+    return 0
+  }
+  if cmd == "import" {
+    if len(pos) < 2 { throw "import needs a file: dbdoc import <file> --to <target> --table <name>" }
+    if blank(o["to"]) { throw "import needs --to <target> (a target with \"access\": \"write\")" }
+    if o["create"] && o["append"] { throw "use either --create or --append" }
+    cfg = bk_cfg(o)
+    mode = "auto"
+    if o["create"] { mode = "create" }
+    if o["append"] { mode = "append" }
+    src = {"path": pos[1]}
+    iopts = {"mode": mode, "format": o["format"], "dry_run": o["dry_run"], "confirm_prod": true, "source": "cli"}
+    p = bk_import_preview(cfg, src, o["to"], o["table"], iopts)
+    println(f"{p['file']} ({p['format']}, {p['total']} rows) -> {o['to']}.{p['table']} ({p['mode']})")
+    for c in p["schema"] { println(f"  {c['name']}  {c['type']}" + (c["nullable"] ? "  null" : "")) }
+    shown = slice(p["rows"], 0, 5)
+    if len(shown) > 0 { println(format_result(p["columns"], map(shown, fn(r) { return bk_row_dict(p["columns"], r) }), "table")) }
+    for n in p["notes"] { println("  note: " + n) }
+    if p["prod"] && !o["yes"] && !o["dry_run"] {
+      println(f"  !! '{o['to']}' is a PRODUCTION target")
+      if !bk_confirm("Import into production?") {
+        println("nothing changed")
+        return 1
+      }
+    }
+    r = bk_import(cfg, src, o["to"], o["table"], iopts)
+    if o["dry_run"] {
+      println(f"{o['to']}: DRY RUN, {r['rows']} rows would be imported into {o['table']}; rolled back, nothing changed")
+    } else {
+      println(f"{o['to']}: imported {r['rows']} rows into {o['table']} ({r['mode']}) in {r['ms']} ms")
+    }
+    return 0
+  }
+  return null
+}
+
+fn bk_row_dict(cols, r) {
+  d = {}
+  i = 0
+  for c in cols {
+    d[c] = r[i]
+    i = i + 1
+  }
+  return d
+}
+
+# ---- API (called from lib\ui.killer with the loaded config) --------------------------------------
+
+BK_API_PATHS = ["/api/backup", "/api/backups", "/api/backup/verify", "/api/backup/delete", "/api/backup/prune", "/api/backup/progress", "/api/restore", "/api/import/preview", "/api/import"]
+
+fn bk_api_path(path) {
+  return path in BK_API_PATHS
+}
+
+fn bk_body_src(body) {
+  if blank(body["name"]) { throw "choose a file first" }
+  if body["content"] == null { throw "no file content was sent" }
+  if len(body["content"]) > BK_UI_MAX_BYTES * 4 / 3 + 16 { throw f"the file is too big for the page (over {BK_UI_MAX_BYTES / 1048576} MB); use dbdoc import on the command line" }
+  return {"name": body["name"], "content": body["content"], "encoding": body["encoding"] == "base64" ? "base64" : "text"}
+}
+
+fn bk_check_prod_body(t, body) {
+  if t["prod"] == true && body["confirm_prod"] != true {
+    throw "this is a production target: tick \"I know this is production\" to run it"
+  }
+}
+
+fn bk_api(cfg_fn, method, path, query, body) {
+  if method == "GET" {
+    if path == "/api/backups" {
+      target = query["target"]
+      return {"backups": bk_list(blank(target) ? null : target, null), "root": bk_root(null), "tar": bk_tar() != null}
+    }
+    if path == "/api/backup/progress" { return bk_progress_read(str(query["job"])) }
+    return null
+  }
+  if method != "POST" { return null }
+  if path == "/api/backups" { return {"backups": bk_list(blank(body["target"]) ? null : body["target"], null), "root": bk_root(null), "tar": bk_tar() != null} }
+  if path == "/api/backup/verify" { return bk_verify(body["id"], null) }
+  if path == "/api/backup/delete" {
+    r = bk_delete(body["id"], null)
+    log_event({"source": "ui", "action": "backup delete", "target": split(r["deleted"], "/")[0], "type": null, "ok": true, "ms": 0, "rows": null, "error": null, "text": "deleted backup " + r["deleted"]})
+    return r
+  }
+  if path == "/api/backup/prune" {
+    if blank(body["target"]) { throw "choose a target first" }
+    keep = body["keep"] == null || body["keep"] == "" ? null : int(body["keep"])
+    days = body["days"] == null || body["days"] == "" ? null : int(body["days"])
+    if keep == null && days == null { throw "set keep and/or days" }
+    gone = bk_prune(body["target"], keep, days, null, time_ms())
+    return {"removed": gone}
+  }
+  cfg = cfg_fn()
+  if path == "/api/backup" {
+    name = body["target"]
+    if blank(name) { throw "choose a target first" }
+    t = get_target(cfg, name)
+    bk_check_prod_body(t, body)
+    keep = body["keep"] == null || body["keep"] == "" ? null : int(body["keep"])
+    days = body["days"] == null || body["days"] == "" ? null : int(body["days"])
+    r = bk_backup(cfg, name, {"tables": body["tables"], "exclude": body["exclude"], "compress": body["compress"] == true, "keep": keep, "days": days, "method": blank(body["method"]) ? null : body["method"], "source": "ui", "job": body["job"]})
+    if !r["ok"] { throw r["error"] }
+    return r
+  }
+  if path == "/api/restore" {
+    to = body["to"]
+    opts = {"replace": body["replace"] == true, "commit": body["commit"] == true, "confirm": body["confirm"], "confirm_prod": body["confirm_prod"] == true, "source": "ui"}
+    return bk_restore(cfg, body["id"], to, opts)
+  }
+  if path == "/api/import/preview" {
+    return bk_import_preview(cfg, bk_body_src(body), body["to"], body["table"], {"mode": blank(body["mode"]) ? "auto" : body["mode"], "schema": body["schema"], "format": body["format"]})
+  }
+  if path == "/api/import" {
+    to = body["to"]
+    if blank(to) { throw "choose a write target first" }
+    t = get_target(cfg, to)
+    bk_check_prod_body(t, body)
+    return bk_import(cfg, bk_body_src(body), to, body["table"], {"mode": blank(body["mode"]) ? "auto" : body["mode"], "schema": body["schema"], "format": body["format"], "dry_run": body["dry_run"] == true, "confirm_prod": true, "source": "ui"})
+  }
+  return null
+}

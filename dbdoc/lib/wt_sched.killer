@@ -1,0 +1,317 @@
+# Time for `dbdoc watch`: durations ("90s", "15m", "1h30m"), 5-field cron expressions, calendar
+# arithmetic and the local UTC offset. Killer's clock is UTC only (now() / time_ms()), so cron
+# schedules are evaluated in a fixed offset: "watch": {"timezone": "local" | "UTC" | "+05:30"}.
+# "local" asks the operating system for the current offset (re-checked every hour), so a DST change
+# is picked up within an hour; DBDOC_TZ (same syntax) overrides it.
+
+WT_TZ_CACHE = {"at": 0, "off": null, "note": null}
+WT_UNITS = {"ms": 0.001, "s": 1, "sec": 1, "m": 60, "min": 60, "h": 3600, "d": 86400, "w": 604800}
+WT_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+WT_DAYS = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
+WT_CRON_ALIASES = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@weekly": "0 0 * * 0", "@monthly": "0 0 1 * *", "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *"}
+
+fn wt_idiv(a, b) {
+  return int(floor(a / b))
+}
+
+fn wt_is_digits(s) {
+  if s == "" { return false }
+  i = 0
+  while i < len(s) {
+    if index_of("0123456789", slice(s, i, i + 1)) < 0 { return false }
+    i = i + 1
+  }
+  return true
+}
+
+# "15m" / "1h30m" / "90" (seconds) / 90 -> seconds. Throws on anything else.
+fn wt_duration_s(v) {
+  if v == null { return null }
+  if type(v) == "number" {
+    if v < 0 { throw "a duration cannot be negative" }
+    return v
+  }
+  s = lower(trim(str(v)))
+  if s == "" { throw "empty duration" }
+  if wt_is_digits(s) { return int(s) }
+  total = 0
+  num = ""
+  unit = ""
+  i = 0
+  parts = 0
+  while i <= len(s) {
+    ch = i < len(s) ? slice(s, i, i + 1) : ""
+    isnum = ch != "" && index_of("0123456789.", ch) >= 0
+    if isnum && unit != "" {
+      total = total + wt_duration_part(num, unit, v)
+      parts = parts + 1
+      num = ""
+      unit = ""
+    }
+    if ch == "" {
+      if num != "" || unit != "" {
+        if unit == "" { throw f"duration '{v}' needs a unit (s, m, h, d), e.g. 15m" }
+        total = total + wt_duration_part(num, unit, v)
+        parts = parts + 1
+      }
+    } else if isnum {
+      num = num + ch
+    } else if ch != " " {
+      unit = unit + ch
+    }
+    i = i + 1
+  }
+  if parts == 0 { throw f"bad duration '{v}' (use e.g. 30s, 15m, 2h, 1d)" }
+  return total
+}
+
+fn wt_duration_part(num, unit, whole) {
+  f = WT_UNITS[unit]
+  if f == null || num == "" { throw f"bad duration '{whole}' (use e.g. 30s, 15m, 2h, 1d)" }
+  n = null
+  try { n = float(num) } catch e { throw f"bad duration '{whole}'" }
+  return n * f
+}
+
+fn wt_duration_text(sec) {
+  if sec == null { return "-" }
+  s = int(sec)
+  if s < 60 { return str(s) + "s" }
+  if s < 3600 { return s % 60 == 0 ? str(wt_idiv(s, 60)) + "m" : str(wt_idiv(s, 60)) + "m" + str(s % 60) + "s" }
+  if s < 86400 { return s % 3600 == 0 ? str(wt_idiv(s, 3600)) + "h" : str(wt_idiv(s, 3600)) + "h" + str(wt_idiv(s % 3600, 60)) + "m" }
+  return s % 86400 == 0 ? str(wt_idiv(s, 86400)) + "d" : str(wt_idiv(s, 86400)) + "d" + str(wt_idiv(s % 86400, 3600)) + "h"
+}
+
+# ---- calendar (days since 1970-01-01, proleptic Gregorian) ------------------------------------------
+
+fn wt_days_from_civil(y, m, d) {
+  if m <= 2 { y = y - 1 }
+  era = wt_idiv(y, 400)
+  yoe = y - era * 400
+  mp = m > 2 ? m - 3 : m + 9
+  doy = wt_idiv(153 * mp + 2, 5) + d - 1
+  doe = yoe * 365 + wt_idiv(yoe, 4) - wt_idiv(yoe, 100) + doy
+  return era * 146097 + doe - 719468
+}
+
+fn wt_civil_from_days(z) {
+  z = z + 719468
+  era = wt_idiv(z, 146097)
+  doe = z - era * 146097
+  yoe = wt_idiv(doe - wt_idiv(doe, 1460) + wt_idiv(doe, 36524) - wt_idiv(doe, 146096), 365)
+  y = yoe + era * 400
+  doy = doe - (365 * yoe + wt_idiv(yoe, 4) - wt_idiv(yoe, 100))
+  mp = wt_idiv(5 * doy + 2, 153)
+  d = doy - wt_idiv(153 * mp + 2, 5) + 1
+  m = mp < 10 ? mp + 3 : mp - 9
+  if m <= 2 { y = y + 1 }
+  return {"year": y, "month": m, "day": d, "dow": (z - 719468 + 4) % 7 < 0 ? (z - 719468 + 4) % 7 + 7 : (z - 719468 + 4) % 7}
+}
+
+# Wall-clock fields of an epoch-ms time in a fixed UTC offset (minutes).
+fn wt_civil(ms, off_min) {
+  lm = wt_idiv(ms, 60000) + off_min
+  days = wt_idiv(lm, 1440)
+  c = wt_civil_from_days(days)
+  rem = lm - days * 1440
+  c["hour"] = wt_idiv(rem, 60)
+  c["minute"] = rem % 60
+  return c
+}
+
+fn wt_pad2(n) {
+  return n < 10 ? "0" + str(n) : str(n)
+}
+
+fn wt_off_text(off) {
+  sign = off < 0 ? "-" : "+"
+  a = abs(off)
+  return sign + wt_pad2(wt_idiv(a, 60)) + ":" + wt_pad2(a % 60)
+}
+
+# "2027-01-31 14:05" in the given offset.
+fn wt_time_text(ms, off_min) {
+  if ms == null { return "-" }
+  c = wt_civil(ms, off_min)
+  return str(c["year"]) + "-" + wt_pad2(c["month"]) + "-" + wt_pad2(c["day"]) + " " + wt_pad2(c["hour"]) + ":" + wt_pad2(c["minute"])
+}
+
+# 20270131-140500 (UTC), for file names.
+fn wt_stamp(ms) {
+  c = wt_civil(ms, 0)
+  s = wt_idiv(ms, 1000) % 60
+  return str(c["year"]) + wt_pad2(c["month"]) + wt_pad2(c["day"]) + "-" + wt_pad2(c["hour"]) + wt_pad2(c["minute"]) + wt_pad2(s)
+}
+
+# ---- UTC offset ------------------------------------------------------------------------------------
+
+# "+05:30" / "-0800" / "+2" / "UTC" -> minutes; null when it is not an explicit offset.
+fn wt_parse_offset(spec) {
+  s = upper(trim(str(spec)))
+  if s == "UTC" || s == "Z" || s == "GMT" || s == "0" { return 0 }
+  if starts_with(s, "UTC") || starts_with(s, "GMT") { s = slice(s, 3, len(s)) }
+  if s == "" || (slice(s, 0, 1) != "+" && slice(s, 0, 1) != "-") { return null }
+  sign = slice(s, 0, 1) == "-" ? -1 : 1
+  body = replace(slice(s, 1, len(s)), ":", "")
+  if !wt_is_digits(body) || len(body) > 4 { return null }
+  h = 0
+  m = 0
+  if len(body) <= 2 { h = int(body) } else {
+    h = int(slice(body, 0, len(body) - 2))
+    m = int(slice(body, len(body) - 2, len(body)))
+  }
+  if h > 14 || m > 59 { return null }
+  return sign * (h * 60 + m)
+}
+
+fn wt_detect_offset() {
+  if env_get("OS") == "Windows_NT" {
+    r = proc_run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "[int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::UtcNow).TotalMinutes"], {"timeout_ms": 15000})
+    if r["ok"] { return int(trim(r["stdout"])) }
+    throw "powershell could not tell the time zone"
+  }
+  r = proc_run(["date", "+%z"], {"timeout_ms": 5000})
+  if r["ok"] {
+    o = wt_parse_offset(trim(r["stdout"]))
+    if o != null { return o }
+  }
+  throw "`date +%z` could not tell the time zone"
+}
+
+# Minutes east of UTC for a "timezone" setting. Detection failures fall back to UTC (with a note).
+fn wt_tz_offset(spec) {
+  e = env_get("DBDOC_TZ")
+  if (spec == null || lower(str(spec)) == "local") && !blank(e) { spec = e }
+  if spec != null && lower(str(spec)) != "local" {
+    o = wt_parse_offset(spec)
+    if o == null { throw f"watch.timezone '{spec}' must be local, UTC or an offset like +05:30" }
+    return o
+  }
+  now = time_ms()
+  if WT_TZ_CACHE["off"] != null && now - WT_TZ_CACHE["at"] < 3600000 { return WT_TZ_CACHE["off"] }
+  off = 0
+  note = null
+  try { off = wt_detect_offset() } catch e {
+    off = 0
+    note = "local time zone unknown (" + first_line(str(e)) + "); cron uses UTC. Set watch.timezone to an offset like +01:00"
+  }
+  WT_TZ_CACHE["off"] = off
+  WT_TZ_CACHE["at"] = now
+  WT_TZ_CACHE["note"] = note
+  return off
+}
+
+# ---- cron ------------------------------------------------------------------------------------------
+
+fn wt_cron_value(tok, names, lo, hi, expr) {
+  t = lower(tok)
+  if names != null && names[t] != null { return names[t] }
+  if !wt_is_digits(t) { throw f"cron '{expr}': '{tok}' is not a number" + (names == null ? "" : " or name") }
+  n = int(t)
+  if n < lo || n > hi { throw f"cron '{expr}': {n} is outside {lo}-{hi}" }
+  return n
+}
+
+# One field -> list of booleans indexed lo..hi (index = value).
+fn wt_cron_field(text, lo, hi, names, expr) {
+  out = []
+  i = 0
+  while i <= hi {
+    push(out, false)
+    i = i + 1
+  }
+  for item in split(text, ",") {
+    if item == "" { throw f"cron '{expr}': empty list item" }
+    step = 1
+    range = item
+    j = index_of(item, "/")
+    if j >= 0 {
+      st = slice(item, j + 1, len(item))
+      if !wt_is_digits(st) || int(st) < 1 { throw f"cron '{expr}': bad step '{st}'" }
+      step = int(st)
+      range = slice(item, 0, j)
+    }
+    a = lo
+    b = hi
+    if range != "*" {
+      k = index_of(range, "-")
+      if k > 0 {
+        a = wt_cron_value(slice(range, 0, k), names, lo, hi, expr)
+        b = wt_cron_value(slice(range, k + 1, len(range)), names, lo, hi, expr)
+        if b < a { throw f"cron '{expr}': range {range} goes backwards" }
+      } else {
+        a = wt_cron_value(range, names, lo, hi, expr)
+        b = j >= 0 ? hi : a
+      }
+    }
+    v = a
+    while v <= b {
+      out[v] = true
+      v = v + step
+    }
+  }
+  return out
+}
+
+# "*/15 8-18 * * mon-fri" -> parsed form. Day of month and day of week combine like Vixie cron:
+# when both are restricted, either one matching is enough.
+fn wt_cron_parse(expr) {
+  e = trim(str(expr))
+  if WT_CRON_ALIASES[lower(e)] != null { e = WT_CRON_ALIASES[lower(e)] }
+  f = []
+  for p in split(replace(e, "\t", " "), " ") { if p != "" { push(f, p) } }
+  if len(f) != 5 { throw f"cron '{expr}' needs 5 fields: minute hour day-of-month month day-of-week" }
+  dow = wt_cron_field(f[4], 0, 7, WT_DAYS, expr)
+  if dow[7] { dow[0] = true }
+  return {"expr": e, "minute": wt_cron_field(f[0], 0, 59, null, expr), "hour": wt_cron_field(f[1], 0, 23, null, expr),
+    "dom": wt_cron_field(f[2], 1, 31, null, expr), "month": wt_cron_field(f[3], 1, 12, WT_MONTHS, expr), "dow": dow,
+    "dom_any": starts_with(f[2], "*"), "dow_any": starts_with(f[4], "*")}
+}
+
+fn wt_cron_day_ok(c, civ) {
+  dm = c["dom"][civ["day"]]
+  dw = c["dow"][civ["dow"]]
+  if c["dom_any"] && c["dow_any"] { return true }
+  if c["dom_any"] { return dw }
+  if c["dow_any"] { return dm }
+  return dm || dw
+}
+
+fn wt_cron_matches(c, ms, off_min) {
+  civ = wt_civil(ms, off_min)
+  return c["month"][civ["month"]] && wt_cron_day_ok(c, civ) && c["hour"][civ["hour"]] && c["minute"][civ["minute"]]
+}
+
+# The first matching minute strictly after `after_ms` (epoch ms), or null within ~5 years.
+fn wt_cron_next(c, after_ms, off_min) {
+  lm = wt_idiv(after_ms, 60000) + off_min + 1
+  guard = 0
+  while guard < 200000 {
+    guard = guard + 1
+    days = wt_idiv(lm, 1440)
+    civ = wt_civil_from_days(days)
+    if !c["month"][civ["month"]] {
+      ny = civ["month"] == 12 ? civ["year"] + 1 : civ["year"]
+      nm = civ["month"] == 12 ? 1 : civ["month"] + 1
+      if ny > civ["year"] + 5 { return null }
+      lm = wt_days_from_civil(ny, nm, 1) * 1440
+      continue
+    }
+    if !wt_cron_day_ok(c, civ) {
+      lm = (days + 1) * 1440
+      continue
+    }
+    rem = lm - days * 1440
+    h = wt_idiv(rem, 60)
+    if !c["hour"][h] {
+      lm = days * 1440 + (h + 1) * 60
+      continue
+    }
+    if !c["minute"][rem % 60] {
+      lm = lm + 1
+      continue
+    }
+    return (lm - off_min) * 60000
+  }
+  return null
+}

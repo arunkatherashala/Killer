@@ -1,0 +1,1392 @@
+# Perf lab benchmark: run read-only queries many times (or for a while) on one target, optionally on
+# several connections at once, and report latency percentiles, a log-scale histogram, throughput per
+# second, errors, and host / database counters sampled before and after. Runs can be saved
+# (<dbdoc dir>/bench/<name>.kore) and compared with a significance test (Mann-Whitney U and a
+# bootstrap confidence interval) so "is it really slower?" gets a real answer.
+#
+#   bench_run(cfg, name, opts)   -> {ok, runs, errors, p50, p90, p95, p99, min, max, mean, stddev, qps,
+#                                    histogram, timeline, ms, ...}   (never throws: ok false + error)
+#        opts: {sql | queries: [{sql, weight, name}], params, n (100), c (1), duration_s, warmup (5),
+#               timeout_s (30), max_error_pct (50), max_rows, host (true), label, id, print}
+#   bench_compare(a, b)          -> {verdict: faster|slower|no real change, change: {p50, p95, ...}, p_value, ci, ...}
+#   bench_save / bench_load / bench_list / bench_delete    saved runs
+#   bench_check(baseline, now, limit_pct)                   -> {fail, message, compare}   (CI gate)
+#
+# Every query passes the same read-only guard as `dbdoc query` before it runs. `{{name}}` placeholders
+# are filled from a parameter list (CSV / JSON / KORE file or a list) as quoted literals, never as raw
+# text; `{{name:num}}` inlines a number and refuses anything that is not one.
+
+import "monitor.killer"
+import "hostmetrics.killer"
+
+BENCH_N = 100
+BENCH_WARMUP = 5
+BENCH_TIMEOUT_S = 30
+BENCH_MAX_ERROR_PCT = 50
+BENCH_MIN_RUNS_FOR_STOP = 10
+BENCH_MAX_C = 64
+BENCH_MAX_N = 1000000
+BENCH_MAX_DURATION_S = 3600
+BENCH_PER_DECADE = 10
+BENCH_KEEP_SAMPLES = 50000
+BENCH_ALPHA = 0.05
+BENCH_MIN_CHANGE_PCT = 3
+BENCH_COLS = ["kind", "t", "ms", "ok", "q", "error", "json"]
+BENCH_NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+BENCH_NUM_CHARS = "0123456789.eE+-"
+# Live progress of running benchmarks (id -> {...}), shared by every UI worker thread.
+BENCH_PROGRESS = mutex_new({})
+
+fn bench_opt(o, k, d) {
+  if type(o) != "dict" || o[k] == null { return d }
+  return o[k]
+}
+
+fn bench_r2(v) {
+  if v == null { return null }
+  return round(v * 100) / 100
+}
+
+fn bench_r3(v) {
+  if v == null { return null }
+  return round(v * 1000) / 1000
+}
+
+# ---- statistics ----------------------------------------------------------------------------------
+
+# Linear-interpolated percentile (like numpy's default) of an ascending list; p in 0..100.
+fn bench_pct(vals, p) {
+  n = len(vals)
+  if n == 0 { return null }
+  if n == 1 { return vals[0] }
+  pos = p / 100 * (n - 1)
+  lo = int(floor(pos))
+  hi = lo + 1
+  if hi >= n { return vals[n - 1] }
+  return vals[lo] + (vals[hi] - vals[lo]) * (pos - lo)
+}
+
+fn bench_stats(ms_list) {
+  v = sorted(ms_list)
+  n = len(v)
+  out = {"n": n, "min": null, "max": null, "mean": null, "stddev": null, "p50": null, "p90": null, "p95": null, "p99": null}
+  if n == 0 { return out }
+  total = 0
+  for x in v { total = total + x }
+  mean = total / n
+  ss = 0
+  for x in v { ss = ss + (x - mean) * (x - mean) }
+  sd = 0
+  if n > 1 { sd = sqrt(ss / (n - 1)) }
+  out["min"] = bench_r3(v[0])
+  out["max"] = bench_r3(v[n - 1])
+  out["mean"] = bench_r3(mean)
+  out["stddev"] = bench_r3(sd)
+  out["p50"] = bench_r3(bench_pct(v, 50))
+  out["p90"] = bench_r3(bench_pct(v, 90))
+  out["p95"] = bench_r3(bench_pct(v, 95))
+  out["p99"] = bench_r3(bench_pct(v, 99))
+  return out
+}
+
+# Log-scale bucket of a latency: BENCH_PER_DECADE buckets per factor of 10, on one fixed grid so two
+# runs' histograms line up. Bucket k covers [10^(k/B), 10^((k+1)/B)) ms.
+fn bench_bucket(ms) {
+  if ms < 0.001 { ms = 0.001 }
+  return int(floor(log10(ms) * BENCH_PER_DECADE + 0.0000001))
+}
+
+fn bench_bucket_lo(k) {
+  return pow(10, k / BENCH_PER_DECADE)
+}
+
+# {per_decade, buckets: [{k, lo, hi, n}]} from the smallest to the largest bucket that has a value.
+fn bench_histogram(ms_list) {
+  counts = {}
+  kmin = null
+  kmax = null
+  for x in ms_list {
+    k = bench_bucket(x)
+    ks = str(k)
+    counts[ks] = (counts[ks] ?? 0) + 1
+    if kmin == null || k < kmin { kmin = k }
+    if kmax == null || k > kmax { kmax = k }
+  }
+  out = []
+  if kmin != null {
+    k = kmin
+    while k <= kmax {
+      push(out, {"k": k, "lo": bench_r3(bench_bucket_lo(k)), "hi": bench_r3(bench_bucket_lo(k + 1)), "n": counts[str(k)] ?? 0})
+      k = k + 1
+    }
+  }
+  return {"per_decade": BENCH_PER_DECADE, "buckets": out}
+}
+
+# Per-second throughput from samples [{t (end, seconds from the start), ms, ok}].
+fn bench_timeline(samples, wall_s) {
+  secs = {}
+  last = 0
+  for s in samples {
+    k = int(floor(s["t"]))
+    if k < 0 { k = 0 }
+    if k > last { last = k }
+    b = secs[str(k)]
+    if b == null {
+      b = {"ok": 0, "err": 0, "ms": []}
+      secs[str(k)] = b
+    }
+    if s["ok"] {
+      b["ok"] = b["ok"] + 1
+      push(b["ms"], s["ms"])
+    } else {
+      b["err"] = b["err"] + 1
+    }
+  }
+  out = []
+  if len(samples) == 0 { return out }
+  k = 0
+  while k <= last {
+    b = secs[str(k)] ?? {"ok": 0, "err": 0, "ms": []}
+    width = 1
+    if wall_s != null && k == last && wall_s - k > 0 && wall_s - k < 1 { width = wall_s - k }
+    st = sorted(b["ms"])
+    push(out, {"s": k, "ok": b["ok"], "err": b["err"], "qps": bench_r2(b["ok"] / width), "p50": bench_r3(bench_pct(st, 50)), "p95": bench_r3(bench_pct(st, 95))})
+    k = k + 1
+  }
+  return out
+}
+
+# Standard normal CDF (Abramowitz-Stegun 7.1.26 erf, |error| < 1.5e-7).
+fn bench_phi(z) {
+  x = abs(z) / sqrt(2)
+  t = 1 / (1 + 0.3275911 * x)
+  y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(0 - x * x)
+  if z < 0 { return (1 - y) / 2 }
+  return (1 + y) / 2
+}
+
+# Mann-Whitney U test of xs against ys (normal approximation with tie and continuity correction).
+# a12 is the probability that a value from xs is larger than one from ys (ties count half).
+fn bench_mann_whitney(xs, ys) {
+  n1 = len(xs)
+  n2 = len(ys)
+  if n1 == 0 || n2 == 0 { return {"u": null, "z": null, "p": 1, "a12": null} }
+  all = []
+  for x in xs { push(all, [x, 0]) }
+  for y in ys { push(all, [y, 1]) }
+  all = sorted(all, fn(p) { return p[0] })
+  n = n1 + n2
+  r1 = 0
+  ties = 0
+  i = 0
+  while i < n {
+    j = i
+    while j + 1 < n && all[j + 1][0] == all[i][0] { j = j + 1 }
+    rank = (i + j) / 2 + 1
+    t = j - i + 1
+    if t > 1 { ties = ties + t * t * t - t }
+    k = i
+    while k <= j {
+      if all[k][1] == 0 { r1 = r1 + rank }
+      k = k + 1
+    }
+    i = j + 1
+  }
+  u1 = r1 - n1 * (n1 + 1) / 2
+  mu = n1 * n2 / 2
+  var = n1 * n2 / 12 * ((n + 1) - ties / (n * (n - 1)))
+  z = 0
+  p = 1
+  if var > 0 {
+    d = u1 - mu
+    if d > 0 { d = max(0, d - 0.5) } else if d < 0 { d = min(0, d + 0.5) }
+    z = d / sqrt(var)
+    p = 2 * (1 - bench_phi(abs(z)))
+  }
+  if p > 1 { p = 1 }
+  return {"u": u1, "z": bench_r3(z), "p": p, "a12": bench_r3(u1 / (n1 * n2))}
+}
+
+# Deterministic pseudo-random numbers in [0, 1) (so results and tests are reproducible).
+fn bench_lcg(seed) {
+  return (seed * 1103515245 + 12345) % 2147483648
+}
+
+fn bench_median(v) {
+  return bench_pct(sorted(v), 50)
+}
+
+# Every `step`-th value, so big runs stay fast to compare.
+fn bench_thin(v, max_n) {
+  if len(v) <= max_n { return v }
+  out = []
+  step = len(v) / max_n
+  i = 0
+  while len(out) < max_n {
+    push(out, v[int(floor(i * step))])
+    i = i + 1
+  }
+  return out
+}
+
+# 95% bootstrap confidence interval of the change of the median from xs to ys, in percent.
+fn bench_bootstrap(xs, ys, iters) {
+  a = bench_thin(xs, 1000)
+  b = bench_thin(ys, 1000)
+  if len(a) == 0 || len(b) == 0 { return null }
+  seed = 42
+  pcts = []
+  it = 0
+  while it < iters {
+    ra = []
+    for i in range(len(a)) {
+      seed = bench_lcg(seed)
+      push(ra, a[seed % len(a)])
+    }
+    rb = []
+    for i in range(len(b)) {
+      seed = bench_lcg(seed)
+      push(rb, b[seed % len(b)])
+    }
+    ma = bench_median(ra)
+    mb = bench_median(rb)
+    if ma > 0 { push(pcts, (mb - ma) * 100 / ma) }
+    it = it + 1
+  }
+  s = sorted(pcts)
+  return {"lo": bench_r2(bench_pct(s, 2.5)), "hi": bench_r2(bench_pct(s, 97.5)), "iters": iters}
+}
+
+fn bench_change(a, b) {
+  if a == null || b == null { return null }
+  if a == 0 { return b == 0 ? 0 : null }
+  return bench_r2((b - a) * 100 / a)
+}
+
+fn bench_samples_of(run) {
+  s = run["samples"]
+  if type(s) != "array" { return [] }
+  return s
+}
+
+# A (before / baseline) against B (after / now). Negative change = B is faster (or has less QPS).
+fn bench_compare(a, b, opts=null) {
+  alpha = bench_opt(opts, "alpha", BENCH_ALPHA)
+  min_pct = bench_opt(opts, "min_change_pct", BENCH_MIN_CHANGE_PCT)
+  xs = bench_samples_of(a)
+  ys = bench_samples_of(b)
+  ch = {}
+  for k in ["p50", "p90", "p95", "p99", "mean", "max", "qps"] { ch[k] = bench_change(a[k], b[k]) }
+  mw = bench_mann_whitney(bench_thin(xs, 5000), bench_thin(ys, 5000))
+  ci = bench_bootstrap(xs, ys, bench_opt(opts, "iters", 200))
+  verdict = "no real change"
+  why = ""
+  p50c = ch["p50"]
+  if len(xs) < 5 || len(ys) < 5 {
+    why = "too few successful runs to tell (need at least 5 on each side)"
+  } else if mw["p"] < alpha && p50c != null && abs(p50c) >= min_pct {
+    verdict = p50c > 0 ? "slower" : "faster"
+    why = f"p50 {p50c}% with p = {bench_r3(mw['p'])} (< {alpha})"
+  } else if mw["p"] >= alpha {
+    why = f"the difference is within noise (p = {bench_r3(mw['p'])})"
+  } else {
+    why = f"significant but small: p50 {p50c}% is under {min_pct}%"
+  }
+  return {"a": bench_brief(a), "b": bench_brief(b), "change": ch, "p_value": bench_r3(mw["p"]), "p_raw": mw["p"], "z": mw["z"], "a12": mw["a12"],
+    "ci": ci, "verdict": verdict, "why": why, "alpha": alpha, "min_change_pct": min_pct,
+    "histograms": [a["histogram"], b["histogram"]]}
+}
+
+fn bench_brief(r) {
+  return {"label": r["label"], "saved_as": r["saved_as"], "target": r["target"], "type": r["type"], "sql": r["sql"], "runs": r["runs"], "errors": r["errors"],
+    "p50": r["p50"], "p95": r["p95"], "p99": r["p99"], "mean": r["mean"], "qps": r["qps"], "concurrency": r["concurrency"], "started_at": r["started_at"]}
+}
+
+# CI gate: fails when `now` is significantly slower than the baseline by more than limit_pct (p50).
+fn bench_check(base, now, limit_pct) {
+  c = bench_compare(base, now)
+  fail = false
+  msg = ""
+  if now["ok"] != true || now["runs"] == null || now["runs"] - (now["errors"] ?? 0) == 0 {
+    fail = true
+    msg = "the new run failed: " + str(now["error"] ?? now["stopped"] ?? "no successful runs")
+  } else if c["verdict"] == "slower" && c["change"]["p50"] > limit_pct {
+    fail = true
+    msg = f"slower than the baseline: p50 +{c['change']['p50']}% (limit {limit_pct}%, p = {c['p_value']})"
+  } else if c["verdict"] == "slower" {
+    msg = f"slower by {c['change']['p50']}%, within the {limit_pct}% limit"
+  } else {
+    msg = c["verdict"] + ": " + c["why"]
+  }
+  return {"fail": fail, "message": msg, "compare": c}
+}
+
+# ---- parameters ----------------------------------------------------------------------------------
+
+fn bench_is_number_text(s) {
+  s = trim(str(s))
+  if s == "" || s == "-" || s == "." { return false }
+  digits = 0
+  for i in range(len(s)) {
+    ch = s[i]
+    if index_of(BENCH_NUM_CHARS, ch) < 0 { return false }
+    if index_of("0123456789", ch) >= 0 { digits = digits + 1 }
+    if (ch == "+" || ch == "-") && i > 0 && lower(s[i - 1]) != "e" { return false }
+  }
+  if digits == 0 { return false }
+  try {
+    float(s)
+    return true
+  } catch e { return false }
+}
+
+fn bench_lang(target) {
+  try { return driver_info(target["type"])["lang"] } catch e { return "sql" }
+}
+
+# One parameter value as a literal of the target's query language.
+fn bench_quote(v, target, kind) {
+  lang = bench_lang(target)
+  ty = target["type"]
+  json_like = lang == "mongo" || lang == "search" || lang == "partiql" && false
+  if kind == "num" {
+    if type(v) == "int" || type(v) == "float" || type(v) == "number" { return str(v) }
+    if v != null && bench_is_number_text(v) { return trim(str(v)) }
+    throw f"parameter value {json_stringify(v)} is not a number"
+  }
+  if lang == "redis" {
+    if v == null { return "\"\"" }
+    return redis_quote(str(v))
+  }
+  if json_like { return json_stringify(v) }
+  if v == null { return "NULL" }
+  if type(v) == "bool" { return v ? "TRUE" : "FALSE" }
+  if type(v) == "int" || type(v) == "float" || type(v) == "number" { return str(v) }
+  s = str(v)
+  if index_of(s, "\u0000") >= 0 { throw "parameter values cannot contain NUL characters" }
+  if ty == "bigquery" || ty == "databricks" {
+    return "'" + replace(replace(s, "\\", "\\\\"), "'", "\\'") + "'"
+  }
+  if ty == "mysql" || ty == "clickhouse" {
+    return "'" + replace(replace(s, "\\", "\\\\"), "'", "''") + "'"
+  }
+  return "'" + replace(s, "'", "''") + "'"
+}
+
+# Names used in {{...}} placeholders of a query.
+fn bench_placeholders(sql) {
+  out = []
+  s = str(sql)
+  i = index_of(s, "{{")
+  while i >= 0 {
+    j = index_of(slice(s, i + 2, len(s)), "}}")
+    if j < 0 { i = -1 } else {
+      inner = trim(slice(s, i + 2, i + 2 + j))
+      nm = inner
+      c = index_of(inner, ":")
+      if c >= 0 { nm = trim(slice(inner, 0, c)) }
+      if !(nm in out) { push(out, nm) }
+      rest = slice(s, i + 2 + j + 2, len(s))
+      k = index_of(rest, "{{")
+      i = k < 0 ? -1 : i + 2 + j + 2 + k
+    }
+  }
+  return out
+}
+
+# Fills {{name}} / {{name:num}} from one parameter row.
+fn bench_render(sql, row, target) {
+  s = str(sql)
+  if index_of(s, "{{") < 0 { return s }
+  out = ""
+  rest = s
+  i = index_of(rest, "{{")
+  while i >= 0 {
+    j = index_of(slice(rest, i + 2, len(rest)), "}}")
+    if j < 0 { throw "unclosed {{ in the query" }
+    inner = trim(slice(rest, i + 2, i + 2 + j))
+    nm = inner
+    kind = null
+    c = index_of(inner, ":")
+    if c >= 0 {
+      nm = trim(slice(inner, 0, c))
+      kind = lower(trim(slice(inner, c + 1, len(inner))))
+      if kind != "num" && kind != "str" { throw f"unknown parameter kind '{kind}' in {{{{{inner}}}}} (use :num or :str)" }
+    }
+    if type(row) != "dict" { throw f"no value for parameter {nm}" }
+    key = nm
+    if !(nm in keys(row)) {
+      # a plain list of values fills any placeholder
+      if "value" in keys(row) && len(keys(row)) == 1 { key = "value" } else { throw f"no value for parameter {nm}" }
+    }
+    out = out + slice(rest, 0, i) + bench_quote(row[key], target, kind)
+    rest = slice(rest, i + 2 + j + 2, len(rest))
+    i = index_of(rest, "{{")
+  }
+  return out + rest
+}
+
+# RFC 4180-ish CSV: header row, quoted fields with "" escapes, CRLF or LF.
+fn bench_csv_parse(text) {
+  rows = []
+  row = []
+  field = ""
+  inq = false
+  s = str(text)
+  n = len(s)
+  i = 0
+  started = false
+  while i < n {
+    ch = s[i]
+    if inq {
+      if ch == "\"" {
+        if i + 1 < n && s[i + 1] == "\"" {
+          field = field + "\""
+          i = i + 1
+        } else {
+          inq = false
+        }
+      } else {
+        field = field + ch
+      }
+    } else if ch == "\"" {
+      inq = true
+      started = true
+    } else if ch == "," {
+      push(row, field)
+      field = ""
+      started = true
+    } else if ch == "\n" || ch == "\r" {
+      if ch == "\r" && i + 1 < n && s[i + 1] == "\n" { i = i + 1 }
+      if started || field != "" || len(row) > 0 {
+        push(row, field)
+        push(rows, row)
+      }
+      row = []
+      field = ""
+      started = false
+    } else {
+      field = field + ch
+      started = true
+    }
+    i = i + 1
+  }
+  if started || field != "" || len(row) > 0 {
+    push(row, field)
+    push(rows, row)
+  }
+  if len(rows) == 0 { return [] }
+  head = map(rows[0], fn(h) { return trim(h) })
+  out = []
+  for r in slice(rows, 1, len(rows)) {
+    d = {}
+    for ci in range(len(head)) { d[head[ci]] = ci < len(r) ? r[ci] : null }
+    push(out, d)
+  }
+  return out
+}
+
+fn bench_kore_rows(path) {
+  names = map(kore2_schema(path), fn(c) { return c["name"] })
+  out = []
+  for row in kore2_read(path) {
+    d = {}
+    for i in range(len(names)) { d[names[i]] = row[i] }
+    push(out, d)
+  }
+  return out
+}
+
+# Parameter rows from: null, a list of dicts, a list of scalars ({value}), a dict name -> list of
+# values (zipped, shorter lists repeat), or a .csv / .json / .kore file path.
+fn bench_params(spec) {
+  if spec == null { return [] }
+  if type(spec) == "string" {
+    p = expand_home(spec)
+    if blank(p) { return [] }
+    if !fileExists(p) { throw f"parameter file not found: {spec}" }
+    lp = lower(p)
+    if ends_with(lp, ".csv") { return bench_csv_parse(readFile(p)) }
+    if ends_with(lp, ".kore") { return bench_kore_rows(p) }
+    if ends_with(lp, ".json") { return bench_params(json_parse(readFile(p))) }
+    throw "parameters must be a .csv, .json or .kore file"
+  }
+  if type(spec) == "array" {
+    out = []
+    for v in spec {
+      if type(v) == "dict" { push(out, v) } else { push(out, {"value": v}) }
+    }
+    return out
+  }
+  if type(spec) == "dict" {
+    ks = keys(spec)
+    longest = 0
+    for k in ks {
+      if type(spec[k]) != "array" { throw f"parameter {k} needs a list of values" }
+      if len(spec[k]) > longest { longest = len(spec[k]) }
+    }
+    out = []
+    for i in range(longest) {
+      d = {}
+      for k in ks {
+        vals = spec[k]
+        d[k] = len(vals) == 0 ? null : vals[i % len(vals)]
+      }
+      push(out, d)
+    }
+    return out
+  }
+  throw "parameters must be a list, a dict of lists or a file path"
+}
+
+# ---- workloads -----------------------------------------------------------------------------------
+
+fn bench_queries(opts) {
+  qs = []
+  raw = bench_opt(opts, "queries", null)
+  if raw == null && !blank(bench_opt(opts, "sql", null)) { raw = [{"sql": opts["sql"]}] }
+  if type(raw) != "array" || len(raw) == 0 { throw "nothing to run: give a query (sql) or a workload (queries)" }
+  i = 0
+  for q0 in raw {
+    q = type(q0) == "string" ? {"sql": q0} : q0
+    sql = q["sql"] ?? q["query"]
+    if blank(sql) || blank(trim(str(sql))) { throw f"workload query {i + 1} has no sql" }
+    w0 = q["weight"] ?? 1
+    w = 0
+    try { w = float(w0) } catch e { throw f"workload query {i + 1}: weight must be a number" }
+    if w < 0 { throw f"workload query {i + 1}: weight cannot be negative" }
+    nm = q["name"]
+    if blank(nm) { nm = "q" + str(i + 1) }
+    push(qs, {"name": str(nm), "sql": trim(str(sql)), "weight": w})
+    i = i + 1
+  }
+  total = 0
+  for q in qs { total = total + q["weight"] }
+  if total <= 0 { throw "the workload weights add up to 0" }
+  return qs
+}
+
+# A workload file: .kore / .csv (columns sql or query, weight, name, optional target) or .json
+# ({target, queries: [{sql, weight, name}], params, n, c, duration, warmup, timeout}).
+fn bench_workload_load(path) {
+  p = expand_home(path)
+  if !fileExists(p) { throw f"workload file not found: {path}" }
+  lp = lower(p)
+  if ends_with(lp, ".json") {
+    w = json_parse(readFile(p))
+    if type(w) != "dict" { throw "a .json workload must be an object" }
+    return w
+  }
+  rows = []
+  if ends_with(lp, ".kore") { rows = bench_kore_rows(p) } else if ends_with(lp, ".csv") { rows = bench_csv_parse(readFile(p)) } else {
+    throw "a workload must be a .kore, .csv or .json file"
+  }
+  qs = []
+  target = null
+  for r in rows {
+    push(qs, {"sql": r["sql"] ?? r["query"], "weight": r["weight"] ?? 1, "name": r["name"]})
+    if target == null && !blank(r["target"]) { target = r["target"] }
+  }
+  return {"target": target, "queries": qs}
+}
+
+# Cumulative weights -> which query the i-th run picks (deterministic, spread like random).
+fn bench_pick(qs, cum, i) {
+  if len(qs) == 1 { return 0 }
+  u = bench_lcg(i * 7919 + 17) / 2147483648 * cum[len(cum) - 1]
+  for k in range(len(cum)) { if u < cum[k] { return k } }
+  return len(cum) - 1
+}
+
+# ---- running ---------------------------------------------------------------------------------------
+
+# A connection kept for the whole run (one per worker); other drivers open one per query through
+# run_query, which is what `dbdoc query` does too.
+fn bench_conn_open(cfg, name, target, timeout_s) {
+  ty = target["type"]
+  if ty == "sqlite" || ty == "duckdb" { return {"kind": "file", "c": file_open(target)} }
+  if ty == "postgres" { return {"kind": "pg", "c": pg_open(cfg, name, target, timeout_s * 1000)} }
+  if ty == "mysql" { return {"kind": "mysql", "c": mysql_open(cfg, name, target)} }
+  return {"kind": "query", "c": null}
+}
+
+fn bench_conn_close(conn) {
+  if conn == null || conn["c"] == null { return null }
+  try {
+    if conn["kind"] == "file" { conn_close(conn["c"]) }
+    if conn["kind"] == "pg" { pg_close(conn["c"]) }
+    if conn["kind"] == "mysql" { mysql_close(conn["c"]) }
+  } catch e { }
+}
+
+# Runs one already-guarded statement; returns the row count.
+fn bench_exec(cfg, name, target, conn, sql, max_rows, timeout_s) {
+  k = conn["kind"]
+  if k == "file" { return len(conn_query(conn["c"], sql)) }
+  if k == "pg" { return pg_read_only_query(conn["c"], sql)["row_count"] }
+  if k == "mysql" {
+    c = conn["c"]
+    rows = null
+    err = null
+    try {
+      mysql_exec(c, "START TRANSACTION READ ONLY")
+      rows = mysql_query(c, sql)
+    } catch e { err = e }
+    try { mysql_exec(c, "ROLLBACK") } catch e2 { }
+    if err != null { throw err }
+    return len(rows)
+  }
+  r = run_query(cfg, name, target, sql, max_rows, timeout_s)
+  return r["total"] ?? len(r["rows"])
+}
+
+fn bench_err_text(e) {
+  t = first_line(str(e))
+  if len(t) > 200 { t = slice(t, 0, 200) + "..." }
+  return t
+}
+
+fn bench_publish(plan, ctl, state) {
+  id = plan["id"]
+  if blank(id) { return null }
+  done = mutex_get(ctl["ok"]) + mutex_get(ctl["err"])
+  p = {"id": id, "state": state, "done": done, "errors": mutex_get(ctl["err"]), "total": plan["n"], "duration_s": plan["duration_s"],
+    "elapsed_s": bench_r2(time_now() - plan["t_start"]), "concurrency": plan["c"], "ts": time_ms()}
+  all = mutex_get(BENCH_PROGRESS)
+  if type(all) != "dict" { all = {} }
+  keep = {}
+  for k in keys(all) {
+    if k != id && all[k]["ts"] != null && time_ms() - all[k]["ts"] < 600000 { keep[k] = all[k] }
+  }
+  keep[id] = p
+  mutex_set(BENCH_PROGRESS, keep)
+}
+
+fn bench_progress(id) {
+  all = mutex_get(BENCH_PROGRESS)
+  if type(all) != "dict" { return null }
+  return all[id]
+}
+
+# One worker: its own connection, warmup, then runs until the shared counter, the deadline or the
+# stop flag says so. Samples go through the channel as [start, end, ms, ok, query index, error, rows].
+fn bench_worker(wid, plan, ctl, ch) {
+  conn = null
+  err0 = null
+  try { conn = bench_conn_open(plan["cfg"], plan["name"], plan["target"], plan["timeout_s"]) } catch e { err0 = bench_err_text(e) }
+  qs = plan["queries"]
+  params = plan["params"]
+  guarded = {}
+  w = 0
+  while err0 == null && w < plan["warmup"] {
+    qi = bench_pick(qs, plan["cum"], wid * 100003 + w)
+    try {
+      sql = bench_render(qs[qi]["sql"], len(params) > 0 ? params[(wid + w) % len(params)] : null, plan["target"])
+      bench_exec(plan["cfg"], plan["name"], plan["target"], conn, sql, plan["max_rows"], plan["timeout_s"])
+    } catch e1 { mutex_add(ctl["warm_err"], 1) }
+    w = w + 1
+  }
+  mutex_add(ctl["ready"], 1)
+  if err0 != null {
+    chan_send(ch, [time_now(), time_now(), 0, false, -1, "connect: " + err0, 0])
+    mutex_add(ctl["err"], 1)
+    mutex_add(ctl["finished"], 1)
+    return 0
+  }
+  # wait for every worker to finish its warmup, so the measured part starts together
+  waited = 0
+  while mutex_get(ctl["ready"]) < plan["c"] && waited < 60000 {
+    sleep(0.002)
+    waited = waited + 1
+  }
+  deadline = null
+  if plan["duration_s"] != null { deadline = time_now() + plan["duration_s"] }
+  last_pub = 0
+  done = 0
+  going = true
+  while going {
+    if mutex_get(ctl["stop"]) != 0 { going = false }
+    i = 0
+    if going {
+      i = mutex_add(ctl["next"], 1)
+      if plan["n"] != null && i > plan["n"] { going = false }
+      if deadline != null && time_now() >= deadline { going = false }
+    }
+    if going {
+      qi = bench_pick(qs, plan["cum"], i)
+      sql = null
+      err = null
+      rows = 0
+      try {
+        sql = bench_render(qs[qi]["sql"], len(params) > 0 ? params[(i - 1) % len(params)] : null, plan["target"])
+        if guarded[sql] == null {
+          p = guard_problem(plan["target"], sql)
+          if p != null { throw "refused: " + p }
+          if len(guarded) < 2000 { guarded[sql] = true }
+        }
+      } catch e2 { err = bench_err_text(e2) }
+      t0 = time_now()
+      if err == null {
+        try { rows = bench_exec(plan["cfg"], plan["name"], plan["target"], conn, sql, plan["max_rows"], plan["timeout_s"]) } catch e3 { err = bench_err_text(e3) }
+      }
+      t1 = time_now()
+      ms = (t1 - t0) * 1000
+      if err == null && ms > plan["timeout_s"] * 1000 { err = f"timeout: took longer than {plan['timeout_s']} s" }
+      chan_send(ch, [t0, t1, ms, err == null, qi, err, rows])
+      if err == null { mutex_add(ctl["ok"], 1) } else { mutex_add(ctl["err"], 1) }
+      done = done + 1
+      okn = mutex_get(ctl["ok"])
+      errn = mutex_get(ctl["err"])
+      if errn > 0 && okn + errn >= BENCH_MIN_RUNS_FOR_STOP && errn * 100 / (okn + errn) > plan["max_error_pct"] {
+        mutex_set(ctl["stop"], 1)
+      }
+      if t1 - last_pub > 0.25 {
+        last_pub = t1
+        bench_publish(plan, ctl, "running")
+        if plan["print"] && wid == 0 && t1 - mutex_get(ctl["printed"]) >= 2 {
+          mutex_set(ctl["printed"], t1)
+          tot = plan["n"] == null ? f"{plan['duration_s']} s" : str(plan["n"])
+          eprintln(f"  ... {okn + errn} runs ({errn} errors) of {tot}, {bench_r2(t1 - plan['t_start'])} s")
+        }
+      }
+    }
+  }
+  bench_conn_close(conn)
+  mutex_add(ctl["finished"], 1)
+  return done
+}
+
+fn bench_clamp_int(v, lo, hi, what) {
+  n = null
+  try { n = int(v) } catch e { throw f"{what} must be a number" }
+  if n < lo { throw f"{what} must be at least {lo}" }
+  if n > hi { n = hi }
+  return n
+}
+
+fn bench_host_sample(cfg, name, target) {
+  src = "none"
+  try { src = hm_source_for(cfg, target) } catch e { src = "none" }
+  if src != "local" { src = "none" }
+  return hm_sample(cfg, name, target, {"source": src})
+}
+
+fn bench_host_part(before, after) {
+  if after == null { return null }
+  mb = before == null ? {} : (before["metrics"] ?? {})
+  ma = after["metrics"] ?? {}
+  now = {}
+  delta = {}
+  for k in keys(ma) {
+    v = ma[k]
+    if type(v) == "int" || type(v) == "float" || type(v) == "number" {
+      now[k] = bench_r2(v)
+      b = mb[k]
+      if b != null && (type(b) == "int" || type(b) == "float" || type(b) == "number") && (ends_with(k, "_bytes") || ends_with(k, "_pct")) { delta[k] = bench_r2(v - b) }
+    }
+  }
+  return {"source": after["source"], "source_label": after["source_label"], "during": now, "delta": delta, "notes": after["notes"] ?? []}
+}
+
+# The full benchmark. See the top of the file for opts; the result is also what gets saved.
+fn bench_run(cfg, name, opts) {
+  started = time_ms()
+  out = {"ok": false, "error": null, "target": name, "type": null, "label": bench_opt(opts, "label", null), "started_at": started,
+    "runs": 0, "ok_runs": 0, "errors": 0, "error_rate": 0, "p50": null, "p90": null, "p95": null, "p99": null, "min": null, "max": null,
+    "mean": null, "stddev": null, "qps": null, "histogram": {"per_decade": BENCH_PER_DECADE, "buckets": []}, "timeline": [], "ms": 0,
+    "notes": [], "errors_by": [], "per_query": [], "samples": [], "stopped": null}
+  try {
+    target = get_target(cfg, name)
+    out["type"] = target["type"]
+    qs = bench_queries(opts)
+    params = bench_params(bench_opt(opts, "params", null))
+    # Fail fast: every query (with the first parameter row) must pass the read-only guard.
+    for q in qs {
+      sample = bench_render(q["sql"], len(params) > 0 ? params[0] : null, target)
+      p = guard_problem(target, sample)
+      if p != null { throw f"refused ({q['name']}): {p}" }
+    }
+    n = null
+    duration = bench_opt(opts, "duration_s", null)
+    if duration != null {
+      duration = float(duration)
+      if duration <= 0 { throw "duration must be more than 0 seconds" }
+      if duration > BENCH_MAX_DURATION_S { duration = BENCH_MAX_DURATION_S }
+    } else {
+      n = bench_clamp_int(bench_opt(opts, "n", BENCH_N), 1, BENCH_MAX_N, "runs (-n)")
+    }
+    c = bench_clamp_int(bench_opt(opts, "c", 1), 1, BENCH_MAX_C, "concurrency (-c)")
+    if n != null && c > n { c = n }
+    cum = []
+    acc = 0
+    for q in qs {
+      acc = acc + q["weight"]
+      push(cum, acc)
+    }
+    plan = {"cfg": cfg, "name": name, "target": target, "queries": qs, "cum": cum, "params": params, "n": n, "duration_s": duration, "c": c,
+      "warmup": bench_clamp_int(bench_opt(opts, "warmup", BENCH_WARMUP), 0, 10000, "warmup"), "timeout_s": bench_opt(opts, "timeout_s", BENCH_TIMEOUT_S),
+      "max_rows": bench_opt(opts, "max_rows", 1000), "max_error_pct": bench_opt(opts, "max_error_pct", BENCH_MAX_ERROR_PCT), "id": bench_opt(opts, "id", null),
+      "print": bench_opt(opts, "print", false) == true, "t_start": time_now()}
+    ctl = {"next": mutex_new(0), "stop": mutex_new(0), "ok": mutex_new(0), "err": mutex_new(0), "ready": mutex_new(0), "finished": mutex_new(0), "warm_err": mutex_new(0), "printed": mutex_new(time_now())}
+    bench_publish(plan, ctl, "starting")
+    host_before = null
+    if bench_opt(opts, "host", true) != false {
+      try { host_before = bench_host_sample(cfg, name, target) } catch e { push(out["notes"], "host stats: " + bench_err_text(e)) }
+    }
+    ch = chan_new()
+    mode = "sequential"
+    if c > 1 {
+      handles = []
+      spawn_err = null
+      try {
+        for wid in range(c) { push(handles, async_spawn(bench_worker, wid, plan, ctl, ch)) }
+      } catch e {
+        spawn_err = bench_err_text(e)
+      }
+      if spawn_err == null {
+        mode = "threads"
+        for h in handles {
+          try { async_await(h) } catch e2 { push(out["notes"], "worker: " + bench_err_text(e2)) }
+        }
+      } else {
+        # Threads are not available here: stop any that did start and run on one connection.
+        mutex_set(ctl["stop"], 1)
+        for h in handles { try { async_await(h) } catch e3 { } }
+        push(out["notes"], f"could not start {c} worker threads ({spawn_err}); ran sequentially on one connection")
+        ch = chan_new()
+        ctl = {"next": mutex_new(0), "stop": mutex_new(0), "ok": mutex_new(0), "err": mutex_new(0), "ready": mutex_new(0), "finished": mutex_new(0), "warm_err": mutex_new(0), "printed": mutex_new(time_now())}
+        plan["c"] = 1
+        c = 1
+        bench_worker(0, plan, ctl, ch)
+      }
+    } else {
+      bench_worker(0, plan, ctl, ch)
+    }
+    host_after = null
+    if host_before != null {
+      try { host_after = bench_host_sample(cfg, name, target) } catch e4 { push(out["notes"], "host stats: " + bench_err_text(e4)) }
+    }
+    raw = []
+    r = chan_poll(ch)
+    while r[0] {
+      push(raw, r[1])
+      r = chan_poll(ch)
+    }
+    we = mutex_get(ctl["warm_err"])
+    if we > 0 { push(out["notes"], f"{we} warmup run(s) failed") }
+    if mutex_get(ctl["stop"]) != 0 { out["stopped"] = f"stopped early: more than {plan['max_error_pct']}% of the runs failed" }
+    bench_summarize(out, raw, qs, plan)
+    out["concurrency"] = c
+    out["mode"] = mode
+    out["warmup"] = plan["warmup"]
+    out["n"] = n
+    out["duration_s"] = duration
+    out["timeout_s"] = plan["timeout_s"]
+    out["params"] = len(params)
+    out["sql"] = qs[0]["sql"]
+    out["queries"] = map(qs, fn(q) { return {"name": q["name"], "sql": q["sql"], "weight": q["weight"]} })
+    if mode == "sequential" && c == 1 && bench_opt(opts, "c", 1) == 1 { push(out["notes"], "one connection (use -c N for concurrent connections)") }
+    if plan["max_rows"] != null && out["type"] != "sqlite" && out["type"] != "duckdb" && out["type"] != "postgres" && out["type"] != "mysql" {
+      push(out["notes"], f"{out['type']}: a new connection per query (through the same path as dbdoc query), so times include connecting")
+    }
+    if host_before != null && host_after != null { out["host"] = bench_host_part(host_before, host_after) }
+    out["ok"] = out["ok_runs"] > 0 && out["stopped"] == null
+    if out["ok_runs"] == 0 && out["error"] == null {
+      out["error"] = len(out["errors_by"]) > 0 ? "every run failed: " + out["errors_by"][0]["error"] : "nothing ran"
+    }
+    bench_publish(plan, ctl, "done")
+  } catch e {
+    out["ok"] = false
+    out["error"] = bench_err_text(e)
+  }
+  out["ms"] = time_ms() - started
+  return out
+}
+
+# Fills percentiles, histogram, timeline, error breakdown and per-query numbers from raw samples.
+fn bench_summarize(out, raw, qs, plan) {
+  t0 = null
+  t_end = null
+  for s in raw {
+    if s[4] >= 0 && (t0 == null || s[0] < t0) { t0 = s[0] }
+    if t_end == null || s[1] > t_end { t_end = s[1] }
+  }
+  if t0 == null { t0 = plan["t_start"] }
+  wall = t_end == null ? 0 : t_end - t0
+  oks = []
+  samples = []
+  errs = {}
+  per = []
+  for q in qs { push(per, {"name": q["name"], "sql": q["sql"], "weight": q["weight"], "runs": 0, "errors": 0, "ms": [], "rows": null}) }
+  rows_total = 0
+  for s in raw {
+    ok = s[3]
+    push(samples, {"t": bench_r3(s[1] - t0), "ms": bench_r3(s[2]), "ok": ok, "q": s[4], "error": s[5]})
+    if s[4] >= 0 {
+      pq = per[s[4]]
+      pq["runs"] = pq["runs"] + 1
+      if ok {
+        push(pq["ms"], s[2])
+        pq["rows"] = s[6]
+      } else { pq["errors"] = pq["errors"] + 1 }
+    }
+    if ok {
+      push(oks, s[2])
+      rows_total = rows_total + (s[6] ?? 0)
+    } else {
+      k = s[5] ?? "error"
+      errs[k] = (errs[k] ?? 0) + 1
+    }
+  }
+  st = bench_stats(oks)
+  for k in ["p50", "p90", "p95", "p99", "min", "max", "mean", "stddev"] { out[k] = st[k] }
+  out["runs"] = len(raw)
+  out["ok_runs"] = len(oks)
+  out["errors"] = len(raw) - len(oks)
+  out["error_rate"] = len(raw) == 0 ? 0 : bench_r2(out["errors"] * 100 / len(raw))
+  out["wall_s"] = bench_r3(wall)
+  out["qps"] = wall > 0 ? bench_r2(len(oks) / wall) : null
+  out["rows"] = rows_total
+  out["histogram"] = bench_histogram(oks)
+  out["timeline"] = bench_timeline(samples, wall)
+  eb = []
+  for k in keys(errs) { push(eb, {"error": k, "count": errs[k]}) }
+  eb = sorted(eb, fn(x) { return 0 - x["count"] })
+  out["errors_by"] = slice(eb, 0, min(10, len(eb)))
+  pq_out = []
+  for pq in per {
+    s2 = bench_stats(pq["ms"])
+    push(pq_out, {"name": pq["name"], "sql": pq["sql"], "weight": pq["weight"], "runs": pq["runs"], "errors": pq["errors"], "rows": pq["rows"],
+      "p50": s2["p50"], "p95": s2["p95"], "p99": s2["p99"], "mean": s2["mean"]})
+  }
+  out["per_query"] = pq_out
+  out["samples"] = map(slice(samples, 0, min(len(samples), BENCH_KEEP_SAMPLES)), fn(x) { return x })
+  # the ok latencies alone, in run order, for comparisons
+  out["samples"] = bench_ok_ms(out["samples"])
+  out["sample_log"] = slice(samples, 0, min(len(samples), BENCH_KEEP_SAMPLES))
+}
+
+fn bench_ok_ms(samples) {
+  out = []
+  for s in samples { if s["ok"] { push(out, s["ms"]) } }
+  return out
+}
+
+# ---- saved runs --------------------------------------------------------------------------------------
+
+fn bench_dir() {
+  return pathJoin(dbdoc_dir(), "bench")
+}
+
+fn bench_safe_name(name) {
+  s = trim(str(name ?? ""))
+  if s == "" { throw "a saved run needs a name" }
+  if len(s) > 80 { throw "run names can have at most 80 characters" }
+  for i in range(len(s)) {
+    if index_of(BENCH_NAME_CHARS, s[i]) < 0 { throw f"run names may only use letters, digits, '_', '.' and '-' (got '{s}')" }
+  }
+  if starts_with(s, ".") { throw "run names cannot start with '.'" }
+  return s
+}
+
+fn bench_path(name) {
+  n = str(name)
+  if ends_with(lower(n), ".kore") && (index_of(n, "/") >= 0 || index_of(n, "\\") >= 0) { return expand_home(n) }
+  return pathJoin(bench_dir(), bench_safe_name(n) + ".kore")
+}
+
+# One KORE file per run: a "meta" row with the summary as JSON, then one row per measured run.
+fn bench_save(name, run) {
+  nm = bench_safe_name(name)
+  mkdir(dbdoc_dir())
+  mkdir(bench_dir())
+  meta = {}
+  for k in keys(run) { if k != "samples" && k != "sample_log" { meta[k] = run[k] } }
+  meta["saved_as"] = nm
+  meta["saved_at"] = time_ms()
+  rows = [{"kind": "meta", "t": null, "ms": null, "ok": null, "q": null, "error": null, "json": json_stringify(meta)}]
+  log = run["sample_log"]
+  if type(log) != "array" {
+    log = []
+    for ms in bench_samples_of(run) { push(log, {"t": null, "ms": ms, "ok": true, "q": 0, "error": null}) }
+  }
+  for s in log { push(rows, {"kind": "run", "t": s["t"] == null ? null : float(s["t"]), "ms": float(s["ms"] ?? 0), "ok": s["ok"] == true, "q": s["q"], "error": s["error"], "json": null}) }
+  path = pathJoin(bench_dir(), nm + ".kore")
+  tmp = path + ".tmp-" + str(time_ms()) + ".kore"
+  kore2_write(tmp, BENCH_COLS, rows)
+  if fileExists(path) { deleteFile(path) }
+  renameFile(tmp, path)
+  return {"name": nm, "path": path, "runs": len(log)}
+}
+
+fn bench_load(name) {
+  path = bench_path(name)
+  if !fileExists(path) { throw f"no saved run '{name}' (see dbdoc bench list)" }
+  rows = bench_kore_rows(path)
+  if len(rows) == 0 || rows[0]["kind"] != "meta" { throw f"{path} is not a dbdoc bench run" }
+  run = json_parse(rows[0]["json"])
+  log = []
+  oks = []
+  for r in slice(rows, 1, len(rows)) {
+    push(log, {"t": r["t"], "ms": r["ms"], "ok": r["ok"], "q": r["q"], "error": r["error"]})
+    if r["ok"] { push(oks, r["ms"]) }
+  }
+  run["samples"] = oks
+  run["sample_log"] = log
+  run["path"] = path
+  return run
+}
+
+fn bench_list() {
+  out = []
+  d = bench_dir()
+  if !fileExists(d) { return out }
+  for f in listDir(d) {
+    if ends_with(f, ".kore") && index_of(f, ".tmp-") < 0 {
+      nm = slice(f, 0, len(f) - 5)
+      try {
+        rows = kore2_read(pathJoin(d, f))
+        m = json_parse(rows[0][6])
+        push(out, {"name": nm, "target": m["target"], "type": m["type"], "sql": m["sql"], "label": m["label"], "runs": m["runs"], "errors": m["errors"],
+          "p50": m["p50"], "p95": m["p95"], "p99": m["p99"], "qps": m["qps"], "concurrency": m["concurrency"], "saved_at": m["saved_at"], "started_at": m["started_at"]})
+      } catch e {
+        push(out, {"name": nm, "error": bench_err_text(e)})
+      }
+    }
+  }
+  return sorted(out, fn(x) { return 0 - (x["saved_at"] ?? 0) })
+}
+
+fn bench_delete(name) {
+  path = pathJoin(bench_dir(), bench_safe_name(name) + ".kore")
+  if !fileExists(path) { throw f"no saved run '{name}'" }
+  deleteFile(path)
+  return true
+}
+
+# ---- CLI -------------------------------------------------------------------------------------------
+
+fn bench_parse_duration(v) {
+  s = lower(trim(str(v)))
+  mult = 1
+  if ends_with(s, "ms") {
+    mult = 0.001
+    s = slice(s, 0, len(s) - 2)
+  } else if ends_with(s, "s") {
+    s = slice(s, 0, len(s) - 1)
+  } else if ends_with(s, "m") {
+    mult = 60
+    s = slice(s, 0, len(s) - 1)
+  } else if ends_with(s, "h") {
+    mult = 3600
+    s = slice(s, 0, len(s) - 1)
+  }
+  if !bench_is_number_text(s) { throw f"bad duration '{v}' (like 30s, 2m, 500ms)" }
+  d = float(s) * mult
+  if d <= 0 { throw f"bad duration '{v}'" }
+  return d
+}
+
+fn bench_parse_pct(v) {
+  s = trim(str(v))
+  if ends_with(s, "%") { s = slice(s, 0, len(s) - 1) }
+  if !bench_is_number_text(s) { throw f"bad percentage '{v}' (like 10%)" }
+  return float(s)
+}
+
+fn bench_parse(argv) {
+  o = {"config": null, "format": "table", "n": null, "c": 1, "duration": null, "warmup": BENCH_WARMUP, "save": null, "baseline": null, "fail_if_slower": null,
+    "workload": null, "params": null, "timeout": BENCH_TIMEOUT_S, "max_error": BENCH_MAX_ERROR_PCT, "label": null, "file": null, "confirm": null, "host": true, "pos": []}
+  takes = ["--config", "-n", "-c", "--duration", "--warmup", "--save", "--baseline", "--fail-if-slower", "--workload", "--params", "--timeout", "--max-error", "--label", "--file", "--confirm"]
+  i = 0
+  n = len(argv)
+  while i < n {
+    a = argv[i]
+    if a in takes {
+      if i + 1 >= n { throw a + " needs a value" }
+      v = argv[i + 1]
+      i = i + 2
+      if a == "-n" { o["n"] = bench_clamp_int(v, 1, BENCH_MAX_N, "-n") }
+      if a == "-c" { o["c"] = bench_clamp_int(v, 1, BENCH_MAX_C, "-c") }
+      if a == "--warmup" { o["warmup"] = bench_clamp_int(v, 0, 10000, "--warmup") }
+      if a == "--duration" { o["duration"] = bench_parse_duration(v) }
+      if a == "--timeout" { o["timeout"] = bench_parse_duration(v) }
+      if a == "--fail-if-slower" { o["fail_if_slower"] = bench_parse_pct(v) }
+      if a == "--max-error" { o["max_error"] = bench_parse_pct(v) }
+      if a == "--config" || a == "--save" || a == "--baseline" || a == "--workload" || a == "--params" || a == "--label" || a == "--file" || a == "--confirm" {
+        o[replace(slice(a, 2, len(a)), "-", "_")] = v
+      }
+    } else {
+      i = i + 1
+      if a == "--json" {
+        o["format"] = "json"
+      } else if a == "--no-host" {
+        o["host"] = false
+      } else if starts_with(a, "--") || (starts_with(a, "-") && len(a) == 2) {
+        throw "unknown option " + a
+      } else {
+        push(o["pos"], a)
+      }
+    }
+  }
+  return o
+}
+
+BENCH_USAGE = """dbdoc bench - benchmark read-only queries (perf lab)
+
+  dbdoc bench <target> "<sql>" [-n 100] [-c 4] [--duration 30s] [--warmup 5] [--timeout 30s]
+        [--params values.csv] [--max-error 50%] [--save NAME] [--baseline NAME] [--fail-if-slower 10%]
+        [--label TEXT] [--json] [--no-host] [--file query.sql] [--confirm TARGET (production targets)]
+  dbdoc bench [<target>] --workload file.kore|.csv|.json   weighted queries (columns sql, weight, name)
+  dbdoc bench compare <a> <b>     compare two saved runs (A = before, B = after)
+  dbdoc bench list                saved runs
+  dbdoc bench show <name>         one saved run
+  dbdoc bench rm <name>           delete a saved run
+
+{{name}} in the query is filled from --params rows as a quoted literal; {{name:num}} as a number.
+With --baseline, exits 1 when the new run is significantly slower (p50) than --fail-if-slower."""
+
+# `dbdoc bench ...`; returns null when argv is another command.
+fn bench_cli(argv) {
+  cmd = null
+  i = 0
+  while i < len(argv) && cmd == null {
+    a = argv[i]
+    if a == "--config" { i = i + 2 } else if starts_with(a, "--") { i = i + 1 } else { cmd = a }
+  }
+  if cmd != "bench" { return null }
+  rest = []
+  skipped = false
+  for a in argv {
+    if a == "bench" && !skipped { skipped = true } else { push(rest, a) }
+  }
+  o = bench_parse(rest)
+  pos = o["pos"]
+  if len(pos) == 0 && o["workload"] == null {
+    println(BENCH_USAGE)
+    return 0
+  }
+  sub = len(pos) > 0 ? pos[0] : null
+  if sub == "help" {
+    println(BENCH_USAGE)
+    return 0
+  }
+  if sub == "list" && len(pos) == 1 { return bench_cli_list(o) }
+  if sub == "compare" && len(pos) == 3 { return bench_cli_compare(o, pos[1], pos[2]) }
+  if sub == "show" && len(pos) == 2 { return bench_cli_show(o, pos[1]) }
+  if sub == "rm" && len(pos) == 2 {
+    bench_delete(pos[1])
+    println(f"deleted saved run {pos[1]}")
+    return 0
+  }
+  return bench_cli_run(o)
+}
+
+fn bench_cli_list(o) {
+  rows = []
+  for r in bench_list() {
+    push(rows, {"name": r["name"], "target": r["target"], "runs": r["runs"], "errors": r["errors"], "p50 ms": r["p50"], "p95 ms": r["p95"], "p99 ms": r["p99"], "qps": r["qps"], "c": r["concurrency"], "query": bench_short(r["sql"] ?? r["error"], 60)})
+  }
+  if len(rows) == 0 && o["format"] != "json" {
+    println("no saved runs yet; add --save NAME to dbdoc bench")
+    return 0
+  }
+  println(format_result(["name", "target", "runs", "errors", "p50 ms", "p95 ms", "p99 ms", "qps", "c", "query"], rows, o["format"]))
+  return 0
+}
+
+fn bench_short(s, n) {
+  if s == null { return "" }
+  t = replace(replace(str(s), "\n", " "), "\r", " ")
+  if len(t) > n { t = slice(t, 0, n - 3) + "..." }
+  return t
+}
+
+fn bench_cli_show(o, name) {
+  r = bench_load(name)
+  if o["format"] == "json" {
+    r["sample_log"] = null
+    println(json_stringify(r))
+    return 0
+  }
+  bench_print(r)
+  return 0
+}
+
+fn bench_cli_compare(o, a, b) {
+  ra = bench_load(a)
+  rb = bench_load(b)
+  c = bench_compare(ra, rb)
+  if o["format"] == "json" {
+    println(json_stringify(c))
+    return 0
+  }
+  bench_print_compare(c, a, b)
+  return 0
+}
+
+fn bench_print_compare(c, a, b) {
+  rows = []
+  for k in ["p50", "p95", "p99", "mean", "qps"] {
+    push(rows, {"metric": k, a: c["a"][k], b: c["b"][k], "change %": c["change"][k]})
+  }
+  println(format_result(["metric", a, b, "change %"], rows, "table"))
+  ci = c["ci"]
+  ci_text = ci == null ? "" : f", 95% CI of the p50 change {ci['lo']}% .. {ci['hi']}%"
+  println(f"verdict: {upper(c['verdict'])} - {c['why']}{ci_text}")
+}
+
+fn bench_print(r) {
+  ms = fn(v) { return v == null ? "-" : str(v) + " ms" }
+  lbl = r["saved_as"] ?? r["label"] ?? r["target"]
+  println(f"{lbl}: {r['runs']} runs on {r['target']} ({r['type']}), concurrency {r['concurrency']} ({r['mode']}), {r['errors']} errors, {r['wall_s']} s")
+  println(f"  p50 {ms(r['p50'])}   p90 {ms(r['p90'])}   p95 {ms(r['p95'])}   p99 {ms(r['p99'])}")
+  println(f"  min {ms(r['min'])}   mean {ms(r['mean'])} (sd {r['stddev']})   max {ms(r['max'])}   {r['qps']} queries/s   {r['rows']} rows")
+  hb = r["histogram"]["buckets"]
+  top = 0
+  for b in hb { if b["n"] > top { top = b["n"] } }
+  if top > 0 {
+    println("  latency histogram:")
+    for b in hb {
+      bar = ""
+      w = int(round(b["n"] * 40 / top))
+      for k in range(w) { bar = bar + "#" }
+      println(f"    {format('{:.3}', b['lo'])} .. {format('{:.3}', b['hi'])} ms  {bar} {b['n']}")
+    }
+  }
+  if len(r["per_query"] ?? []) > 1 {
+    rows = []
+    for q in r["per_query"] { push(rows, {"query": q["name"], "weight": q["weight"], "runs": q["runs"], "errors": q["errors"], "p50 ms": q["p50"], "p95 ms": q["p95"], "sql": bench_short(q["sql"], 50)}) }
+    println(format_result(["query", "weight", "runs", "errors", "p50 ms", "p95 ms", "sql"], rows, "table"))
+  }
+  for e in r["errors_by"] ?? [] { println(f"  error x{e['count']}: {e['error']}") }
+  h = r["host"]
+  if h != null {
+    d = h["during"]
+    parts = []
+    if d["host.cpu_pct"] != null { push(parts, f"cpu {d['host.cpu_pct']}%") }
+    if d["host.mem_pct"] != null { push(parts, f"mem {d['host.mem_pct']}%") }
+    if d["host.disk_read_bps"] != null { push(parts, f"disk read {d['host.disk_read_bps']} B/s") }
+    if len(parts) > 0 { println(f"  host ({h['source_label']}) during the run: " + join(parts, ", ")) }
+  }
+  if r["stopped"] != null { println("  " + r["stopped"]) }
+  for nt in r["notes"] ?? [] { println("  note: " + nt) }
+}
+
+fn bench_cli_run(o) {
+  loaded = load_config(o["config"])
+  problems = validate_config(loaded["config"])
+  if len(problems) > 0 { throw "config problems in " + loaded["path"] + ":\n  - " + join(problems, "\n  - ") }
+  cfg = loaded["config"]
+  pos = o["pos"]
+  opts = {"c": o["c"], "warmup": o["warmup"], "timeout_s": o["timeout"], "max_error_pct": o["max_error"], "label": o["label"], "host": o["host"], "print": o["format"] != "json"}
+  name = len(pos) > 0 ? pos[0] : null
+  if o["workload"] != null {
+    w = bench_workload_load(o["workload"])
+    if name == null { name = w["target"] }
+    opts["queries"] = w["queries"]
+    if w["params"] != null { opts["params"] = w["params"] }
+    for k in ["n", "c", "warmup"] { if w[k] != null && (k != "c" || o["c"] == 1) && (k != "warmup" || o["warmup"] == BENCH_WARMUP) { opts[k] = w[k] } }
+    if w["duration"] != null { opts["duration_s"] = bench_parse_duration(w["duration"]) }
+    if w["timeout"] != null { opts["timeout_s"] = bench_parse_duration(w["timeout"]) }
+    if len(pos) > 1 { throw "give either a query or --workload, not both" }
+  } else {
+    sql = null
+    if o["file"] != null { sql = readFile(o["file"]) } else { sql = join(slice(pos, 1, len(pos)), " ") }
+    if blank(trim(sql ?? "")) { throw "bench needs a target and a query (see dbdoc bench help)" }
+    opts["sql"] = sql
+  }
+  if blank(name) { throw "which target? dbdoc bench <target> ..." }
+  t = get_target(cfg, name)
+  if t["prod"] == true && o["confirm"] != name { throw f"{name} is a production target: benchmarking adds load; add --confirm {name} to go ahead" }
+  if o["params"] != null { opts["params"] = o["params"] }
+  if o["duration"] != null { opts["duration_s"] = o["duration"] } else if o["n"] != null { opts["n"] = o["n"] }
+  if o["fail_if_slower"] != null && o["baseline"] == null { throw "--fail-if-slower needs --baseline NAME" }
+  base = null
+  if o["baseline"] != null { base = bench_load(o["baseline"]) }
+  started = time_ms()
+  r = bench_run(cfg, name, opts)
+  text = r["sql"] ?? opts["sql"]
+  if o["workload"] != null { text = "workload " + o["workload"] }
+  log_event({"source": "cli", "action": "bench", "target": name, "type": t["type"], "ok": r["ok"], "ms": time_ms() - started, "rows": r["runs"], "error": r["error"], "text": text})
+  if r["error"] != null && r["runs"] == 0 { throw r["error"] }
+  if !blank(o["save"]) {
+    s = bench_save(o["save"], r)
+    r["saved_as"] = s["name"]
+    if o["format"] != "json" { eprintln(f"  saved as {s['name']} ({s['path']})") }
+  }
+  code = r["ok"] ? 0 : 1
+  chk = null
+  if base != null {
+    chk = bench_check(base, r, o["fail_if_slower"] ?? 1000000000)
+    if chk["fail"] && o["fail_if_slower"] != null { code = 1 }
+  }
+  if o["format"] == "json" {
+    j = {}
+    for k in keys(r) { if k != "sample_log" && k != "samples" { j[k] = r[k] } }
+    if chk != null { j["baseline_check"] = {"fail": chk["fail"], "message": chk["message"], "verdict": chk["compare"]["verdict"], "change": chk["compare"]["change"], "p_value": chk["compare"]["p_value"], "ci": chk["compare"]["ci"]} }
+    println(json_stringify(j))
+    return code
+  }
+  bench_print(r)
+  if chk != null {
+    println("")
+    println(f"against baseline {o['baseline']}:")
+    bench_print_compare(chk["compare"], o["baseline"], "now")
+    if chk["fail"] && o["fail_if_slower"] != null { println("FAIL: " + chk["message"]) } else if o["fail_if_slower"] != null { println("PASS: " + chk["message"]) }
+  }
+  if r["error"] != null { eprintln("  error: " + r["error"]) }
+  return code
+}
+
+# ---- UI API ----------------------------------------------------------------------------------------
+
+BENCH_UI_MAX_DURATION_S = 60
+BENCH_UI_MAX_N = 20000
+BENCH_UI_MAX_C = 16
+
+# The UI's run request -> bench_run options, with the caps the page must not exceed.
+fn bench_ui_opts(body) {
+  o = {"warmup": body["warmup"] ?? BENCH_WARMUP, "timeout_s": body["timeout_s"] ?? BENCH_TIMEOUT_S, "max_error_pct": body["max_error_pct"] ?? BENCH_MAX_ERROR_PCT,
+    "label": body["label"], "id": body["id"], "host": body["host"] != false}
+  if type(body["queries"]) == "array" && len(body["queries"]) > 0 { o["queries"] = body["queries"] } else { o["sql"] = body["sql"] }
+  if body["params"] != null {
+    ps = body["params"]
+    if type(ps) == "string" {
+      t = trim(ps)
+      if starts_with(t, "[") || starts_with(t, "{") { ps = json_parse(t) } else if index_of(t, "\n") >= 0 || index_of(t, ",") >= 0 { ps = bench_csv_parse(t) } else { ps = null }
+    }
+    if ps != null { o["params"] = ps }
+  }
+  if body["duration_s"] != null && body["duration_s"] != "" {
+    d = float(body["duration_s"])
+    if d > BENCH_UI_MAX_DURATION_S { d = BENCH_UI_MAX_DURATION_S }
+    o["duration_s"] = d
+  } else {
+    nn = bench_clamp_int(body["n"] ?? BENCH_N, 1, BENCH_UI_MAX_N, "runs")
+    o["n"] = nn
+  }
+  o["c"] = bench_clamp_int(body["c"] ?? 1, 1, BENCH_UI_MAX_C, "concurrency")
+  t = float(o["timeout_s"])
+  if t > BENCH_UI_MAX_DURATION_S { t = BENCH_UI_MAX_DURATION_S }
+  o["timeout_s"] = t
+  return o
+}
+
+# Without the raw sample log (big), but with the ok latencies the page needs for comparisons.
+fn bench_ui_result(r) {
+  out = {}
+  for k in keys(r) { if k != "sample_log" { out[k] = r[k] } }
+  out["samples"] = bench_thin(r["samples"] ?? [], 5000)
+  return out
+}
+
+fn bench_ui_compare(body) {
+  a = body["a"]
+  b = body["b"]
+  if type(a) == "string" { a = bench_load(a) }
+  if type(b) == "string" { b = bench_load(b) }
+  if type(a) != "dict" || type(b) != "dict" { throw "compare needs two runs (a and b: saved names or run results)" }
+  return bench_compare(a, b)
+}
