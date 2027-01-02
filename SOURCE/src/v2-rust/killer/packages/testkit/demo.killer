@@ -1,0 +1,12 @@
+# Runnable example: killer_super --run demo.killer
+import "testkit.killer"
+
+tk_eq("arithmetic", 2 + 2, 4)
+tk_eq("string concat", "a" + "b", "ab")
+tk_true("membership", 3 in [1, 2, 3])
+tk_contains("substring", "hello world", "world")
+
+# tk_report() prints a summary and returns the failure count (0 here).
+# In a real test file you would: exit(tk_report())
+code = tk_report()
+println("failures: " + str(code))

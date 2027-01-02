@@ -59,6 +59,11 @@ jobs:
     name: Tests
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # macOS free-tier runners are frequently unavailable ("runner not acquired") or drop the job with
+    # no log, which reds the whole CI even when the code is fine. Keep running macOS so its results are
+    # visible, but don't let its infra flakiness gate the branch: Linux and Windows gate the test run,
+    # and the Type-check job still gates the apple-darwin targets (so a real macOS compile break is caught).
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:

@@ -4,6 +4,25 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Reliability, performance and launch readiness (2027-01-02)
+- **Server idle-timeout no longer hangs on Linux.** `serve(..., {idle_timeout: t})` with no client
+  connecting could hang forever on Linux (the watchdog's self-connect did not reliably unblock the
+  blocking `accept()`), timing out CI at 40 minutes. When an idle timeout is set the accept loop now
+  uses a polled non-blocking `accept()` and enforces stop/close/idle itself, so it cannot block on any
+  OS; the no-idle hot path is unchanged (`src/http_serve.rs`).
+- **Dict-literal key semantics are explicit.** A bareword key is a literal string (`{name: "Ada"}` is
+  `{"name": "Ada"}`); to use a variable or expression as the key, parenthesise it (`{(x): v}`).
+- **Performance: faster than CPython on the suite.** A fresh cycles-based measurement of the 24-benchmark
+  non-numeric suite gives a geometric mean of 0.70x CPython CPU cycles; `bench/RESULTS.md` now leads with
+  these current numbers (the old ~1.8x-slower tables are marked history).
+- **KIE (Killer Infrastructure Engine) is runnable.** New `kie` CLI: `kie plan` (offline), `kie read`
+  (read-only, verified against real AWS S3), and `kie create`/`delete`; credentials load from the AWS CLI
+  (`src/kie/creds.rs`, `src/bin/kie.rs`). Fixed the KIE modules' fmt/clippy/panic-budget gates.
+- **UI layout fix.** The flex layout engine now measures content height, so auto-height containers stop
+  collapsing and overlapping; a `Tabs` widget lays out only its active panel (`src/killer_ui`).
+- **Launch scaffolding.** Added CONTRIBUTING, CODE_OF_CONDUCT, SECURITY, ROADMAP, issue/PR templates and
+  a landing page; CI no longer lets flaky macOS free-runner infra gate the branch.
+
 ### Trust fixes
 - **64-bit integers stay exact in every data layer.** Killer already had exact big integers (`123n`, automatic
   promotion at 2^53, `json_parse`), but the new data layers still rounded an integer beyond 2^53 to a double or

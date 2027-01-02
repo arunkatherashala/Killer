@@ -1,0 +1,48 @@
+# testkit -- tiny assertion helpers for Killer programs.
+#
+# A reusable library module. Copy this file (or the `packages/testkit` folder)
+# into your project and `import "testkit/testkit.killer"`, then use the checks
+# below. Call `tk_report()` at the end; it returns the number of failures
+# (0 means everything passed), handy for `exit(tk_report())`.
+#
+# Note on state: Killer functions cannot reassign a module-level scalar (that
+# creates a local, like Python without `global`), but they CAN mutate a shared
+# object. So the running tally lives in one shared dict, `tk`.
+#
+# Example:
+#   import "testkit/testkit.killer"
+#   tk_eq("add", 2 + 2, 4)
+#   tk_true("non-empty", len([1, 2]) > 0)
+#   exit(tk_report())
+
+tk = {"passed": 0, "failed": 0, "fails": []}
+
+fn tk_eq(name, got, want) {
+  if got == want {
+    tk["passed"] = tk["passed"] + 1
+  } else {
+    tk["failed"] = tk["failed"] + 1
+    push(tk["fails"], name + ": expected " + str(want) + ", got " + str(got))
+  }
+}
+
+fn tk_true(name, cond) {
+  if cond {
+    tk["passed"] = tk["passed"] + 1
+  } else {
+    tk["failed"] = tk["failed"] + 1
+    push(tk["fails"], name + ": expected true")
+  }
+}
+
+fn tk_contains(name, haystack, needle) {
+  tk_true(name, needle in haystack)
+}
+
+fn tk_report() {
+  println("testkit: " + str(tk["passed"]) + " passed, " + str(tk["failed"]) + " failed")
+  for f in tk["fails"] {
+    println("  FAIL " + f)
+  }
+  return tk["failed"]
+}

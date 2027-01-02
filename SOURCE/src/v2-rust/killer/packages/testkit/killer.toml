@@ -1,0 +1,9 @@
+[package]
+name = "testkit"
+version = "0.1.0"
+description = "Tiny assertion helpers for Killer programs and tests"
+license = "MIT"
+# Library package: there is no entry point. Import the module:
+#   import "testkit/testkit.killer"
+
+[dependencies]
