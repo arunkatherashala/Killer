@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Killer — a fast, from-scratch programming language</title>
+<meta name="description" content="Killer is a from-scratch scripting language with a bytecode VM and optional JIT, written in Rust. Near-zero dependencies, batteries included, and faster than CPython on average.">
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --ink:#e8eaed; --muted:#9aa4b2;
+    --line:#252a34; --accent:#e23b3b; --accent2:#3b82f6; --ok:#2fb170;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    --sans:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#fbfbfd; --panel:#fff; --ink:#14161a; --muted:#596270; --line:#e6e8ec; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.6}
+  a{color:var(--accent2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:980px;margin:0 auto;padding:0 20px}
+  header{border-bottom:1px solid var(--line)}
+  nav{display:flex;align-items:center;gap:20px;padding:16px 0}
+  nav .logo{font-weight:800;font-size:18px;letter-spacing:.3px}
+  nav .logo b{color:var(--accent)}
+  nav .spacer{flex:1}
+  nav a{color:var(--muted);font-size:14px}
+  .hero{padding:72px 0 40px}
+  .hero h1{font-size:clamp(32px,6vw,52px);line-height:1.1;margin:0 0 16px}
+  .hero h1 b{color:var(--accent)}
+  .hero p.lead{font-size:clamp(17px,2.4vw,20px);color:var(--muted);max-width:640px;margin:0 0 28px}
+  .badges{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:28px}
+  .badge{font-size:13px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 12px;background:var(--panel)}
+  .badge b{color:var(--ink)}
+  .cta{display:flex;gap:12px;flex-wrap:wrap}
+  .btn{display:inline-block;padding:11px 18px;border-radius:10px;font-weight:600;font-size:15px}
+  .btn.primary{background:var(--accent);color:#fff}
+  .btn.ghost{border:1px solid var(--line);color:var(--ink);background:var(--panel)}
+  section{padding:40px 0;border-top:1px solid var(--line)}
+  h2{font-size:24px;margin:0 0 18px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+  .card h3{margin:0 0 8px;font-size:16px}
+  .card p{margin:0;color:var(--muted);font-size:14px}
+  pre{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;overflow:auto;font-family:var(--mono);font-size:13.5px;line-height:1.55}
+  code{font-family:var(--mono)}
+  .install code{color:var(--ok)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+  @media (max-width:720px){.two{grid-template-columns:1fr}}
+  .note{font-size:13px;color:var(--muted);margin-top:10px}
+  footer{border-top:1px solid var(--line);padding:28px 0;color:var(--muted);font-size:13px}
+  .kw{color:var(--accent)}.st{color:var(--ok)}.cm{color:var(--muted)}.fn{color:var(--accent2)}
+</style>
+</head>
+<body>
+<header><div class="wrap"><nav>
+  <span class="logo"><b>Killer</b> Language</span>
+  <span class="spacer"></span>
+  <a href="#install">Install</a>
+  <a href="#why">Why</a>
+  <a href="https://github.com/arunkatherashala/Killer">GitHub</a>
+</nav></div></header>
+
+<div class="wrap">
+  <div class="hero">
+    <h1>A fast, from-scratch<br><b>programming language.</b></h1>
+    <p class="lead">Killer is a scripting language with a bytecode VM and an optional x86-64 JIT,
+      written in Rust with near-zero dependencies. Python-like syntax, batteries included — and on our
+      benchmark suite it averages <b>fewer CPU cycles than CPython</b>.</p>
+    <div class="badges">
+      <span class="badge"><b>0.70&times;</b> CPython cycles (avg, 24-bench suite)</span>
+      <span class="badge"><b>4,800+</b> tests</span>
+      <span class="badge"><b>MIT</b> licensed</span>
+      <span class="badge">status: <b>beta</b></span>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="#install">Get started</a>
+      <a class="btn ghost" href="https://github.com/arunkatherashala/Killer">View on GitHub</a>
+    </div>
+  </div>
+</div>
+
+<section id="why"><div class="wrap">
+  <h2>Why Killer</h2>
+  <div class="grid">
+    <div class="card"><h3>Fast by default</h3><p>A bytecode VM plus a JIT for hot numeric loops.
+      On the non-numeric suite it runs in ~0.70&times; CPython's CPU cycles; string building and
+      memoized recursion are many times faster.</p></div>
+    <div class="card"><h3>Near-zero dependencies</h3><p>Written from scratch in Rust. The only
+      external crates are audited/standard cryptography. No heavy runtime to ship.</p></div>
+    <div class="card"><h3>Batteries included</h3><p>HTTP client &amp; server, databases, JSON, vectors
+      and RAG building blocks, big integers, closures, classes, generators, exceptions.</p></div>
+    <div class="card"><h3>Real tooling</h3><p>REPL, formatter, linter, language server, debugger,
+      a VS&nbsp;Code extension, and a package manager.</p></div>
+    <div class="card"><h3>Honest &amp; tested</h3><p>4,800+ tests, 166 parity probes, a fuzzer, and
+      docs whose examples are all executed in CI. Claims are measured, not asserted.</p></div>
+    <div class="card"><h3>Cross-platform</h3><p>Runs on Windows, Linux and macOS (x64 and arm64).
+      The JIT is x86-64; elsewhere the interpreter is used.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>A taste of Killer</h2>
+  <div class="two">
+    <pre><span class="cm"># greet.killer</span>
+<span class="kw">fn</span> <span class="fn">greet</span>(name) {
+  <span class="kw">return</span> <span class="st">"hello, "</span> + name + <span class="st">"!"</span>
+}
+
+names = [<span class="st">"ada"</span>, <span class="st">"alan"</span>, <span class="st">"grace"</span>]
+<span class="kw">for</span> n <span class="kw">in</span> names {
+  println(<span class="fn">greet</span>(n))
+}
+
+<span class="cm"># comprehensions, big ints, dicts</span>
+squares = [x * x <span class="kw">for</span> x <span class="kw">in</span> range(5)]
+println(squares)
+println(2n ** 100)
+println({name: <span class="st">"Ada"</span>, year: 1843})</pre>
+    <pre><span class="cm"># a tiny web server</span>
+<span class="kw">fn</span> <span class="fn">handler</span>(req) {
+  <span class="kw">return</span> {<span class="st">"status"</span>: 200, <span class="st">"body"</span>: <span class="st">"hi from Killer"</span>}
+}
+
+serve(8080, <span class="fn">handler</span>)
+<span class="cm"># GET http://127.0.0.1:8080/  ->  hi from Killer</span></pre>
+  </div>
+</div></section>
+
+<section id="install"><div class="wrap install">
+  <h2>Install</h2>
+  <p>macOS / Linux:</p>
+  <pre><code>curl -fsSL https://raw.githubusercontent.com/arunkatherashala/Killer/main/install.sh | sh</code></pre>
+  <p>Windows (PowerShell):</p>
+  <pre><code>irm https://raw.githubusercontent.com/arunkatherashala/Killer/main/install.ps1 | iex</code></pre>
+  <p>Or build from source:</p>
+  <pre><code>git clone https://github.com/arunkatherashala/Killer
+cd Killer/SOURCE/src/v2-rust/killer
+cargo build --release
+./target/release/killer_super hello.killer</code></pre>
+  <p class="note">The installers verify a SHA-256 checksum. They download from the latest tagged
+    release; until the first release is published, build from source.</p>
+</div></section>
+
+<footer><div class="wrap">
+  Killer is created and owned by
+  <a href="https://github.com/arunkatherashala">Sai Arun Kumar Katherashala</a>.
+  MIT licensed. Beta software — see the repository's SECURITY.md before running untrusted code.
+</div></footer>
+</body>
+</html>
