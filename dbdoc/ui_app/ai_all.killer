@@ -121,6 +121,7 @@ fn ai_style() {
         ".ai-list button": {"display": "flex", "align-items": "center", "gap": "10px", "justify-content": "space-between"},
         ".ai-kbd": {"font-family": "var(--mono)", "font-size": "10.5px", "padding": "1px 5px", "border": "1px solid var(--line)", "border-radius": "4px", "color": "var(--muted)", "margin-left": "6px"},
         ".ai-chip": {"position": "absolute", "top": "6px", "right": "8px", "z-index": "5", "display": "inline-flex", "align-items": "center", "padding": "2px 8px", "font-size": "12px", "border-radius": "14px", "background": "var(--panel)", "border": "1px solid var(--line)", "color": "var(--muted)", "opacity": ".85"},
+        ".ai-open > .ai-chip": {"display": "none"},
         ".ai-chip:hover": {"opacity": "1", "border-color": "var(--accent)", "color": "var(--accent)"},
         ".ai-pop": {"border": "1px solid var(--accent)", "border-radius": "8px", "background": "var(--panel)", "box-shadow": "0 8px 24px rgba(0,0,0,.16)", "padding": "8px 10px", "margin-bottom": "6px", "display": "flex", "flex-direction": "column", "gap": "6px"},
         ".ai-poprow": {"display": "flex", "gap": "6px", "align-items": "center", "flex-wrap": "wrap"},

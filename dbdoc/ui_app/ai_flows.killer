@@ -100,7 +100,10 @@ fn push_front_msg(node, text) { node.insertBefore(q_msg("warn", text), node.firs
 # ---- inline prompt in the editor (Ctrl+I) ----
 fn ai_inline_close() {
     p = by_id("aiPop")
-    if p != null { p.remove() }
+    if p != null {
+        p.parentNode.classList.remove("ai-open")
+        p.remove()
+    }
     AI["pop"] = null
 }
 
@@ -162,6 +165,7 @@ fn ai_inline_open() {
     })
     ed = ta.parentNode
     ed.insertBefore(pop, ta)
+    ed.classList.add("ai-open")
     inp.focus()
 }
 

@@ -141,6 +141,8 @@ fn resp_style() {
         "header .tabs button": {"flex": "none"},
         ".charts": {"grid-template-columns": "repeat(auto-fit, minmax(min(380px, 100%), 1fr))"},
         ".panels": {"grid-template-columns": "repeat(auto-fill, minmax(min(220px, 100%), 1fr))"},
+        ".thead .where, .wow-hero-s": {"min-width": "0", "max-width": "100%", "overflow-wrap": "anywhere"},
+        ".drawer": {"z-index": "50"},
         "@media (max-width: 1024px)": small,
         "@media (max-width: 600px)": phone,
         "@media (prefers-reduced-motion: reduce)": {".resp-nav": {"transition": "none"}},

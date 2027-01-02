@@ -124,7 +124,9 @@ dbdoc is written in Killer and runs on the Killer runtime.
 - **UI look and navigation**: a Home page with target cards, sparklines, KPIs and an activity
   feed; a command palette (Ctrl+K) with fuzzy search over commands, targets, tables and history;
   themes (Light, Dark, Midnight, High contrast, System) with compact density and reduced motion
-  (Alt+T).
+  (Alt+T; follows the OS setting until you choose). Home and Monitor refresh themselves with a
+  *Live* pill (countdown, interval, click to pause; it waits while the tab is hidden), loading
+  boxes show skeletons, and actions confirm with toasts.
 - **ER diagram** (UI, ER diagram tab): the tables and foreign keys of a target drawn as cards with
   crow's-foot edges. You can drag, pan, zoom, fit, use the minimap and search, double-click a table
   to query it, and export SVG or PNG. Card positions are remembered.
