@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Killer Documentation</title>
+<meta name="description" content="The Killer language documentation: tutorial, language reference, standard library, guides, and project information.">
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --ink:#e8eaed; --muted:#9aa4b2;
+    --line:#252a34; --accent:#e23b3b; --accent2:#3b82f6;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    --sans:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#fbfbfd; --panel:#fff; --ink:#14161a; --muted:#596270; --line:#e6e8ec; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.6}
+  a{color:var(--accent2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1000px;margin:0 auto;padding:0 20px}
+  header{border-bottom:1px solid var(--line)}
+  nav{display:flex;align-items:center;gap:20px;padding:16px 0}
+  nav .logo{font-weight:800;font-size:18px}
+  nav .logo b{color:var(--accent)}
+  nav .spacer{flex:1}
+  nav a{color:var(--muted);font-size:14px}
+  .head{padding:48px 0 12px}
+  .head h1{font-size:clamp(28px,5vw,40px);margin:0 0 10px}
+  .head p{color:var(--muted);font-size:17px;margin:0;max-width:680px}
+  .search{margin:22px 0 8px}
+  .search input{width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--line);
+    background:var(--panel);color:var(--ink);font-size:15px;font-family:var(--sans)}
+  section{padding:26px 0;border-top:1px solid var(--line)}
+  section:first-of-type{border-top:0}
+  h2{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 14px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+  a.card{display:block;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:16px 18px;color:inherit}
+  a.card:hover{border-color:var(--accent2);text-decoration:none}
+  a.card h3{margin:0 0 5px;font-size:16px}
+  a.card h3 .arr{color:var(--accent2)}
+  a.card p{margin:0;color:var(--muted);font-size:13.5px}
+  footer{border-top:1px solid var(--line);padding:26px 0;color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<header><div class="wrap"><nav>
+  <a href="index.html" class="logo"><b>Killer</b> Docs</a>
+  <span class="spacer"></span>
+  <a href="index.html">Home</a>
+  <a href="https://github.com/arunkatherashala/Killer">GitHub</a>
+</nav></div></header>
+
+<div class="wrap">
+  <div class="head">
+    <h1>Killer Documentation</h1>
+    <p>Everything you need to learn and use Killer — a fast, from-scratch programming language.
+       Start with the tutorial, keep the language reference and standard library nearby.</p>
+    <div class="search"><input id="q" type="search" placeholder="Filter the docs below…" autocomplete="off"></div>
+  </div>
+
+  <section>
+    <h2>Get started</h2>
+    <div class="grid" data-group>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/QUICKSTART.md"><h3>Quick Start <span class="arr">&rarr;</span></h3><p>Zero to running Killer programs in five minutes.</p></a>
+      <a class="card" href="index.html#install"><h3>Install <span class="arr">&rarr;</span></h3><p>One-line installers for macOS, Linux and Windows, or build from source.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/TUTORIAL.md"><h3>Tutorial <span class="arr">&rarr;</span></h3><p>A guided, hands-on introduction to the language.</p></a>
+    </div>
+  </section>
+
+  <section>
+    <h2>Reference</h2>
+    <div class="grid" data-group>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/LANGUAGE.md"><h3>Language Reference <span class="arr">&rarr;</span></h3><p>Syntax and semantics: types, functions, closures, classes, generators, exceptions, big integers, three-valued logic.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/STDLIB_INDEX.md"><h3>Standard Library <span class="arr">&rarr;</span></h3><p>Every built-in function, grouped by area: strings, collections, JSON, files, HTTP, databases, vectors, and more.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/DOCS.md"><h3>Full Reference (DOCS) <span class="arr">&rarr;</span></h3><p>The long-form manual covering the language and the whole library in one place.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/PYTHON_COMPARISON.md"><h3>Coming from Python <span class="arr">&rarr;</span></h3><p>How Killer is like and unlike Python — a fast path if you already know Python.</p></a>
+    </div>
+  </section>
+
+  <section>
+    <h2>Guides &amp; operations</h2>
+    <div class="grid" data-group>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/OPERATIONS.md"><h3>Operations <span class="arr">&rarr;</span></h3><p>Running Killer in production: servers, TLS, environment variables, limits.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/DEPLOYMENT.md"><h3>Deployment <span class="arr">&rarr;</span></h3><p>Containers and Kubernetes: Dockerfile, health probes, resource limits.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/PERFORMANCE.md"><h3>Performance <span class="arr">&rarr;</span></h3><p>Honest, cycle-based benchmarks vs CPython and how they're measured.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/PLATFORMS.md"><h3>Platforms <span class="arr">&rarr;</span></h3><p>Which OSes and architectures are supported and tested, and where the JIT runs.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SECURITY.md"><h3>Security <span class="arr">&rarr;</span></h3><p>Reporting vulnerabilities, the capability model, and the honest audit status.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/packages/README.md"><h3>Packages <span class="arr">&rarr;</span></h3><p>Using and writing Killer libraries, and how the package system works today.</p></a>
+    </div>
+  </section>
+
+  <section>
+    <h2>Project</h2>
+    <div class="grid" data-group>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/STATUS.md"><h3>Status &amp; Stability <span class="arr">&rarr;</span></h3><p>What's stable, what's beta, and what to expect.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/ROADMAP.md"><h3>Roadmap <span class="arr">&rarr;</span></h3><p>Done, next, and the long game — honestly.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/CHANGELOG.md"><h3>Changelog <span class="arr">&rarr;</span></h3><p>What changed in each round of work.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/CONTRIBUTING.md"><h3>Contributing <span class="arr">&rarr;</span></h3><p>How to build, test (the quality gate), and send changes.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/blob/main/SOURCE/src/v2-rust/killer/docs/ARCHITECTURE.md"><h3>Architecture <span class="arr">&rarr;</span></h3><p>How the compiler, VM and JIT fit together.</p></a>
+    </div>
+  </section>
+
+  <section>
+    <h2>Learn by example</h2>
+    <div class="grid" data-group>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/tree/main/SOURCE/src/v2-rust/killer/examples/apps"><h3>Example apps <span class="arr">&rarr;</span></h3><p>Five real applications: a CSV tool, a text dungeon, a key-value store, a RAG pipeline, and a TODO service.</p></a>
+      <a class="card" href="https://github.com/arunkatherashala/Killer/tree/main/SOURCE/src/v2-rust/killer/examples"><h3>More examples <span class="arr">&rarr;</span></h3><p>Smaller programs showing individual features.</p></a>
+    </div>
+  </section>
+</div>
+
+<footer><div class="wrap">
+  Killer is created and owned by <a href="https://github.com/arunkatherashala">Sai Arun Kumar Katherashala</a>.
+  MIT licensed. Beta. &middot; <a href="index.html">Home</a>
+</div></footer>
+
+<script>
+  // Simple client-side filter over the doc cards.
+  var q = document.getElementById('q');
+  q.addEventListener('input', function(){
+    var t = q.value.trim().toLowerCase();
+    document.querySelectorAll('[data-group]').forEach(function(group){
+      var anyVisible = false;
+      group.querySelectorAll('a.card').forEach(function(c){
+        var show = c.textContent.toLowerCase().indexOf(t) !== -1;
+        c.style.display = show ? '' : 'none';
+        if (show) anyVisible = true;
+      });
+      group.closest('section').style.display = anyVisible ? '' : 'none';
+    });
+  });
+</script>
+</body>
+</html>
