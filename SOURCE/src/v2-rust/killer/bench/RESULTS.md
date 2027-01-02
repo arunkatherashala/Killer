@@ -1,5 +1,50 @@
 # Non-numeric benchmarks: Killer vs CPython
 
+## Current numbers (2027-01-02, cycles-based) -- AUTHORITATIVE
+
+Measured with `python bench/run.py` (5 runs each, median), Killer release build (LTO) vs CPython 3.12
+on Windows 11. Every benchmark's output matched Python exactly (`ok`). The machine was shared, so read
+the **cycles** column (per-process `QueryProcessCycleTime`, insensitive to other load), not wall time.
+Ratio = Killer / Python; below 1 means Killer is faster.
+
+**Geometric mean over 24 benchmarks: cycles 0.70, CPU 0.72, wall 0.91** -- Killer averages ~30% fewer
+CPU cycles than CPython on this suite. This is a non-numeric suite (strings, dicts, objects, recursion,
+parallelism); it is not a claim about every workload. The numeric JIT (`fib(32)`, 5M-loop) is separate.
+
+| Benchmark | Killer/Python (cycles) | Note |
+|-----------|----------------------:|------|
+| recursion_global | 1.25 | still slightly slower |
+| nested_data | 1.20 | dict/row access clones values |
+| obj_methods | 1.20 | per-call scope map + field writes |
+| list_comp | 1.16 | near parity (was ~6.6x) |
+| str_index | 1.15 | ASCII index/len O(1) via kstr cache |
+| dict_ops | 1.14 | |
+| split_join | 1.12 | |
+| try_catch | 1.10 | |
+| sorted_key | 1.05 | |
+| word_freq | 1.04 | parity |
+| str_index_unicode | 1.02 | parity |
+| closures | 1.00 | parity (was ~4.4x) |
+| recursion_objects | 0.99 | parity |
+| str_index_long | 0.96 | Killer faster |
+| parallel_map | 0.94 | Killer faster |
+| json_bench | 0.80 | Killer faster |
+| list_ops | 0.77 | Killer faster |
+| parallel_work | 0.69 | Killer faster |
+| parallel_spawn | 0.64 | Killer faster |
+| rag_pipeline | 0.48 | 2x faster |
+| vector_math | 0.44 | 2.3x faster |
+| memo_recursion | 0.07 | 14x faster (memoisation) |
+| str_concat | 0.04 | 25x faster (CPython t=t+a+b is quadratic) |
+
+Remaining slowest (all ~1.2x, no disasters): recursion_global, nested_data, obj_methods.
+
+---
+
+> **History below.** The tables further down are from earlier phases (they reported ~1.8x slower before
+> the optimisation rounds); keep them for context only. The numbers above are the current authoritative ones.
+
+
 > **Superseded.** The wall-clock tables and geometric means in this file are history; the current numbers are
 > the cycles-based table in "Final measurement after Phase 2-3" at the end.
 
