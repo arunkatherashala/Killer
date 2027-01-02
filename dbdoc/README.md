@@ -126,7 +126,9 @@ dbdoc is written in Killer and runs on the Killer runtime.
   themes (Light, Dark, Midnight, High contrast, System) with compact density and reduced motion
   (Alt+T; follows the OS setting until you choose). Home and Monitor refresh themselves with a
   *Live* pill (countdown, interval, click to pause; it waits while the tab is hidden), loading
-  boxes show skeletons, and actions confirm with toasts.
+  boxes show skeletons, and actions confirm with toasts. The layout adapts to phones and tablets:
+  up to 1024px wide the view tabs and the targets/tables sidebar move into a slide-out menu
+  (hamburger button), panels stack and wide tables scroll inside their own box.
 - **ER diagram** (UI, ER diagram tab): the tables and foreign keys of a target drawn as cards with
   crow's-foot edges. You can drag, pan, zoom, fit, use the minimap and search, double-click a table
   to query it, and export SVG or PNG. Card positions are remembered.

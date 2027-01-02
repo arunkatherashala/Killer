@@ -13,6 +13,7 @@
 #   sec_all.killer    Security: score/findings, access matrix, sessions by user, audit trail
 #   resp_all.killer   responsive layout: hamburger slide-out nav/sidebar, phone/tablet rules
 #   dyn_all.killer    dynamic feel: toast/skeleton styles, view transitions, live auto-refresh pills
+#   ai_all.killer     AI query help: Fix with AI diff, Ctrl+I inline prompt, explain, summarize (ai_diff, ai_flows)
 
 import "core.killer"
 import "style.killer"
