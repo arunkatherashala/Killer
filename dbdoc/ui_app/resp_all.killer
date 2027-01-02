@@ -123,6 +123,7 @@ fn resp_style() {
         ".panels": {"grid-template-columns": "repeat(2, minmax(0, 1fr))"},
         ".facts": {"grid-template-columns": "1fr"},
         ".pbarw": {"width": "70px"},
+        "main .tabs": {"flex-wrap": "wrap", "min-width": "0", "max-width": "100%"},
         ".menu-list": {"position": "fixed", "left": "8px", "right": "8px", "top": "54px", "min-width": "0", "max-height": "calc(100vh - 70px)", "overflow": "auto"}
     }
     add_style(css({
