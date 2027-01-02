@@ -59,7 +59,7 @@ async fn wt_save_section(body, what) {
 
 fn wt_rules_nodes() {
     c = wt["cfg"]
-    if c == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    if c == null { return [app_loading_box("Loading...", 3)] }
     out = [el("div", {"class": "wt-row"}, [
         el("button", {"class": "primary", "text": "Add rule", "onclick": fn(e) { wt_rule_edit(-1) }}),
         el("span", {"class": "wt-hint", "text": "Saved in the watch section of " + str(c["path"]) + ". Rules are checked every " + str(c["interval"]) + " while dbdoc watch or dbdoc ui --watch runs."})
@@ -291,7 +291,7 @@ fn wt_channels() {
 
 fn wt_notify_nodes() {
     c = wt["cfg"]
-    if c == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    if c == null { return [app_loading_box("Loading...", 3)] }
     chans = wt_channels()
     dflt = c["notify"]["default"]
     out = [el("div", {"class": "wt-row"}, [

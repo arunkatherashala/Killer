@@ -146,6 +146,17 @@ test "warehouse config validation" {
   }
 }
 
+test "snowflake sso targets need a user and never ask for a token" {
+  ok = {"targets": {"sf": {"type": "snowflake", "account": "xy12345.us-east-1", "user": "jdoe", "auth": {"type": "sso"}}}}
+  assert_eq(validate_config(ok), [])
+  assert_eq(sf_sso_is(ok["targets"]["sf"]), true)
+  assert_eq(sf_sso_account(ok["targets"]["sf"]), "xy12345")
+  assert_eq(sf_sso_is({"type": "snowflake", "auth": {"type": "env", "var": "X"}}), false)
+  p = join(validate_config({"targets": {"sf": {"type": "snowflake", "account": "xy12345", "auth": {"type": "sso"}}}}), "\n")
+  assert_eq(index_of(p, "targets.sf.user is required for auth type sso") >= 0, true)
+  assert_eq(sf_sso_param("a=1&token=ab%2Bc%3D&x=2", "token"), "ab+c=")
+}
+
 test "warehouse plans map to the visual plan shape" {
   t = tr_plan_tree(MK_TR_PLAN)
   assert_eq(t["Node Type"], "Output")

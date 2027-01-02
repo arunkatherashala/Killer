@@ -1,0 +1,61 @@
+# Editor autocomplete support: every foreign key of a target in one call, so the Query editor can
+# suggest JOIN ... ON conditions. Read-only catalog queries; unsupported types return [].
+
+import "inspect.killer"
+
+COMPLETE_FK_TYPES = ["postgres", "mysql", "sqlite", "duckdb"]
+COMPLETE_FK_LIMIT = 5000
+
+fn complete_fk_sql(ty) {
+  if ty == "postgres" {
+    cols = "array_to_string(array(select attname from pg_attribute where attrelid = con.conrelid and attnum = any(con.conkey) order by array_position(con.conkey, attnum)), ',') as columns, array_to_string(array(select attname from pg_attribute where attrelid = con.confrelid and attnum = any(con.confkey) order by array_position(con.confkey, attnum)), ',') as ref_columns"
+    return "select sn.nspname as schema, sc.relname as tbl, " + cols + ", fn.nspname as ref_schema, fc.relname as ref_table from pg_constraint con join pg_class sc on sc.oid = con.conrelid join pg_namespace sn on sn.oid = sc.relnamespace join pg_class fc on fc.oid = con.confrelid join pg_namespace fn on fn.oid = fc.relnamespace where con.contype = 'f' and sn.nspname not in ('pg_catalog', 'information_schema') order by 1, 2 limit " + str(COMPLETE_FK_LIMIT)
+  }
+  if ty == "mysql" {
+    return "select table_schema as `schema`, table_name as tbl, group_concat(column_name order by ordinal_position separator ',') as columns, referenced_table_schema as ref_schema, referenced_table_name as ref_table, group_concat(referenced_column_name order by ordinal_position separator ',') as ref_columns from information_schema.key_column_usage where referenced_table_name is not null and table_schema not in ('mysql', 'sys', 'performance_schema', 'information_schema') group by table_schema, table_name, constraint_name, referenced_table_schema, referenced_table_name order by 1, 2 limit " + str(COMPLETE_FK_LIMIT)
+  }
+  if ty == "sqlite" {
+    return "select 'main' as schema, m.name as tbl, group_concat(f.\"from\", ',') as columns, 'main' as ref_schema, f.\"table\" as ref_table, group_concat(coalesce(f.\"to\", (select p.name from pragma_table_info(f.\"table\") p where p.pk = f.seq + 1)), ',') as ref_columns from sqlite_master m join pragma_foreign_key_list(m.name) f where m.type = 'table' group by m.name, f.id order by 2 limit " + str(COMPLETE_FK_LIMIT)
+  }
+  if ty == "duckdb" {
+    return "select schema_name as schema, table_name as tbl, array_to_string(constraint_column_names, ',') as columns, schema_name as ref_schema, referenced_table as ref_table, array_to_string(referenced_column_names, ',') as ref_columns from duckdb_constraints() where constraint_type = 'FOREIGN KEY' order by 1, 2 limit " + str(COMPLETE_FK_LIMIT)
+  }
+  return null
+}
+
+fn complete_split_cols(v) {
+  out = []
+  if v == null { return out }
+  for c in split(str(v), ",") {
+    x = trim(c)
+    if x != "" { push(out, x) }
+  }
+  return out
+}
+
+# Rows from the catalog -> [{schema, table, columns[], ref_schema, ref_table, ref_columns[]}].
+fn complete_fk_rows(rows) {
+  out = []
+  for r in rows {
+    if blank(r["tbl"]) || blank(r["ref_table"]) { continue }
+    cols = complete_split_cols(r["columns"])
+    refs = complete_split_cols(r["ref_columns"])
+    if len(cols) == 0 { continue }
+    push(out, {"schema": r["schema"] == null ? "" : str(r["schema"]), "table": str(r["tbl"]), "columns": cols,
+      "ref_schema": r["ref_schema"] == null ? "" : str(r["ref_schema"]), "ref_table": str(r["ref_table"]), "ref_columns": refs})
+  }
+  return out
+}
+
+fn complete_fks(cfg, name, target) {
+  ty = target["type"]
+  sql = complete_fk_sql(ty)
+  if sql == null { return {"fks": [], "supported": false} }
+  ctx = inspect_open(cfg, name, target)
+  rows = null
+  err = null
+  try { rows = ctx_rows(ctx, sql) } catch e { err = e }
+  inspect_close(ctx)
+  if err != null { throw err }
+  return {"fks": complete_fk_rows(rows), "supported": true}
+}

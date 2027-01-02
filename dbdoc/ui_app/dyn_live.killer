@@ -1,0 +1,200 @@
+# Live auto-refresh: a pill with a pulsing dot, a countdown and an interval choice. A countdown only
+# runs while its view is shown and the browser tab is visible; click the pill to pause or resume.
+# The choice (on/off and interval) is kept per pill in localStorage.
+
+DYN_LIVE = {"items": [], "ticker": null}
+DYN_LIVE_EVERY = [["15000", "15 s"], ["30000", "30 s"], ["60000", "1 min"], ["300000", "5 min"]]
+
+fn dyn_live_init() {
+    dyn_live_add("home", "home", true, 60000, fn() { return wow_home_refresh(true) }, false)
+    dyn_live_add("activity", "monitor", true, 30000, fn() { return ops_load_activity() }, false)
+    dyn_live_add("health", "monitor", true, 0, null, true)
+    DYN_LIVE["ticker"] = set_interval(fn() { dyn_live_tick() }, 1000)
+    app_command("dyn.live.toggle", "Pause or resume live refresh of this view", "Views", fn() { dyn_live_toggle_view(app_state["view"]) }, null)
+}
+
+fn dyn_live_prefs() {
+    p = local_get("dbdoc.dyn.live", {})
+    if type(p) != "dict" { p = {} }
+    return p
+}
+
+fn dyn_live_save(x) {
+    p = dyn_live_prefs()
+    p[x["id"]] = {"on": x["on"], "every": x["every"]}
+    local_set("dbdoc.dyn.live", p)
+}
+
+# mirror: the pill shows and toggles the Monitor's own live health loop instead of a timer here.
+fn dyn_live_add(id, view, on, every, run, mirror) {
+    p = dyn_live_prefs()[id]
+    if type(p) == "dict" {
+        if p["on"] != null { on = p["on"] == true }
+        if type(p["every"]) == "number" && p["every"] >= 5000 { every = p["every"] }
+    }
+    x = {"id": id, "view": view, "on": on, "every": every, "left": every, "busy": false, "run": run, "mirror": mirror,
+         "last": 0, "node": null, "lb": null, "cd": null}
+    push(DYN_LIVE["items"], x)
+    return x
+}
+
+fn dyn_live_find(id) {
+    for x in DYN_LIVE["items"] { if x["id"] == id { return x } }
+    return null
+}
+
+fn dyn_live_toggle_view(view) {
+    hit = false
+    for x in DYN_LIVE["items"] {
+        if x["view"] == view && x["node"] != null {
+            hit = true
+            dyn_live_toggle(x)
+        }
+    }
+    if !hit { app_toast("info", "This view has no live refresh") }
+}
+
+fn dyn_live_toggle(x) {
+    if x["mirror"] {
+        ops_mon_toggle()
+    } else {
+        x["on"] = !x["on"]
+        x["left"] = x["every"]
+        dyn_live_save(x)
+    }
+    dyn_live_paint(x)
+}
+
+fn dyn_live_pill(x) {
+    lb = el("span", {"class": "dyn-lb"})
+    cd = el("span", {"class": "dyn-cd"})
+    kids = [el("button", {"class": "dyn-live-b", "type": "button", "onclick": fn(e) {
+        e.stopPropagation()
+        dyn_live_toggle(x)
+    }}, [el("span", {"class": "dyn-dot"}), lb, cd])]
+    if !x["mirror"] {
+        opts = []
+        for o in DYN_LIVE_EVERY { push(opts, el("option", {"value": o[0], "text": o[1]})) }
+        sel = el("select", {"title": "Refresh every", "aria-label": "Refresh every", "onchange": fn(e) {
+            x["every"] = Number(e.target.value)
+            x["left"] = x["every"]
+            dyn_live_save(x)
+            dyn_live_paint(x)
+        }}, opts)
+        sel.value = str(x["every"])
+        push(kids, el("span", {"class": "dyn-sep"}))
+        push(kids, sel)
+    }
+    node = el("span", {"class": "dyn-live", "id": "dynLive_" + x["id"]}, kids)
+    x["node"] = node
+    x["lb"] = lb
+    x["cd"] = cd
+    dyn_live_paint(x)
+    return node
+}
+
+# Puts the pills into the views once they are built (views build lazily on first show).
+fn dyn_live_mount(view) {
+    if view == "home" {
+        x = dyn_live_find("home")
+        hr = document.querySelector("#view_home .wow-hero-r")
+        if x["node"] == null && hr != null { hr.insertBefore(dyn_live_pill(x), hr.firstChild) }
+    }
+    if view == "monitor" {
+        a = dyn_live_find("activity")
+        rb = by_id("aRefresh")
+        if a["node"] == null && rb != null {
+            rb.parentNode.insertBefore(dyn_live_pill(a), rb.nextSibling)
+            # the pill replaces the old auto-refresh checkbox (same job, with countdown and pause)
+            au = by_id("aAuto")
+            if au != null {
+                if au.checked {
+                    au.checked = false
+                    ops_sync_timers()
+                }
+                au.parentNode.style.display = "none"
+            }
+        }
+        h = dyn_live_find("health")
+        sb = by_id("mStart")
+        if h["node"] == null && sb != null { sb.parentNode.insertBefore(dyn_live_pill(h), sb) }
+        ak = by_id("aKpis")
+        if ak != null && ak.children.length == 0 { append(ak, [app_skeleton_table(1, 4)]) }
+    }
+}
+
+fn dyn_live_on_view(view) {
+    dyn_live_mount(view)
+    for x in DYN_LIVE["items"] {
+        if x["view"] == view {
+            # the view refreshes itself when shown, so the countdown starts over
+            x["left"] = x["every"]
+            dyn_live_paint(x)
+        }
+    }
+}
+
+fn dyn_live_tick() {
+    for x in DYN_LIVE["items"] {
+        if x["node"] != null {
+            if !x["mirror"] && x["on"] && !x["busy"] && app_state["view"] == x["view"] && !document.hidden {
+                x["left"] = x["left"] - 1000
+                if x["left"] <= 0 { dyn_live_fire(x) }
+            }
+            dyn_live_paint(x)
+        }
+    }
+}
+
+async fn dyn_live_fire(x) {
+    x["busy"] = true
+    dyn_live_paint(x)
+    try {
+        f = x["run"]
+        await f()
+    } catch (e) {
+        app_toast("err", "Live refresh: " + str(e))
+    }
+    x["busy"] = false
+    x["last"] = time_ms()
+    x["left"] = x["every"]
+    dyn_live_paint(x)
+}
+
+fn dyn_live_secs(ms) {
+    s = max(0, round(ms / 1000))
+    if s >= 60 { return str(floor(s / 60)) + "m" + (s % 60 == 0 ? "" : " " + str(s % 60) + "s") }
+    return str(s) + "s"
+}
+
+fn dyn_live_paint(x) {
+    n = x["node"]
+    if n == null { return null }
+    on = x["on"]
+    busy = x["busy"]
+    cd = ""
+    tip = ""
+    if x["mirror"] {
+        on = ops_mon["running"]
+        busy = ops_mon["busy"]
+        ev = by_id("mEvery")
+        every = ev != null ? Number(ev.value) : 10000
+        cd = on ? "· " + dyn_live_secs(every) : ""
+        tip = on ? "Live health is sampling every " + dyn_live_secs(every) + " - click to pause" : "Live health is paused - click to resume"
+    } else {
+        hidden = document.hidden || app_state["view"] != x["view"]
+        if busy { cd = "…" } else if on { cd = dyn_live_secs(x["left"]) }
+        tip = on ? "Auto-refresh every " + dyn_live_secs(x["every"]) + (hidden ? " (waits while hidden)" : ", next in " + dyn_live_secs(x["left"])) + " - click to pause"
+                 : "Auto-refresh is paused - click to resume"
+        if x["last"] > 0 { tip = tip + APP_NL + "Last refresh " + new Date(x["last"]).toLocaleTimeString() }
+    }
+    if on { n.classList.add("on") } else { n.classList.remove("on") }
+    if busy { n.classList.add("busy") } else { n.classList.remove("busy") }
+    lbt = on ? "Live" : "Paused"
+    if x["lb"].textContent != lbt { x["lb"].textContent = lbt }
+    if x["cd"].textContent != cd { x["cd"].textContent = cd }
+    b = n.firstChild
+    b.title = tip
+    b.setAttribute("aria-pressed", on ? "true" : "false")
+    b.setAttribute("aria-label", (on ? "Live refresh on" : "Live refresh paused") + ", click to " + (on ? "pause" : "resume"))
+}

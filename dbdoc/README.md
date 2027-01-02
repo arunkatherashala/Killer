@@ -239,6 +239,11 @@ Secrets Manager and are never printed. When a query passes its timeout, dbdoc ca
   `X-Presto-*` headers. Explain draws the distributed plan.
 - **Snowflake**: SQL API v2 with a programmatic access token or OAuth token (`token_type` `programmatic` or `oauth`).
   Statements carry the query tag `dbdoc`. Key-pair JWT sign-in is not supported yet.
+  **Browser SSO**: `"user": "jdoe", "auth": {"type": "sso"}` (Snowflake's EXTERNALBROWSER sign-in through your
+  identity provider). The first query opens the browser; dbdoc waits on a random `127.0.0.1` port for the sign-in
+  to finish. The session (about an hour, renewed with the master token for about four) is cached in
+  `~/.dbdoc/snowflake_sso/` so later commands don't open the browser again; set `"cache": false` in `auth` to keep
+  it in memory only. SSO targets run statements through Snowflake's session API, not SQL API v2.
 - **BigQuery**: the token comes from `gcloud auth print-access-token` (or env / secret). Every query is dry-run first, and
   anything over `maximum_bytes_billed` is refused before it runs.
   `dbdoc estimate bigquery "select ..."` prints how much a query would scan, and the UI shows it while you type.

@@ -1,4 +1,5 @@
 import "../lib/copilot.killer"
+import "mocks/serve_mock.killer"
 
 fn cop_fixture() {
   base = env_get("TEMP")
@@ -184,4 +185,62 @@ test "reply text comes out of each provider's response shape" {
   failed = false
   try { cop_reply_text({"provider": "openai"}, {"error": {"message": "bad model"}}) } catch e { failed = index_of(str(e), "bad model") >= 0 }
   assert(failed)
+}
+
+test "describe, edit and summarize prompts; only summarize carries result rows, capped" {
+  ctx = {"text": "target: shop (SQLite)\ntable orders", "dialect": "SQLite SQL"}
+  d = cop_build_messages("describe", ctx, {"sql": "select * from orders"})
+  assert(index_of(d[1]["content"], "what this query does") >= 0)
+  assert(index_of(d[1]["content"], "select * from orders") >= 0)
+  e = cop_build_messages("edit", ctx, {"sql": "select * from orders", "instruction": "only big ones"})
+  assert(index_of(e[1]["content"], "Instruction: only big ones") >= 0)
+  s = cop_build_messages("summarize", ctx, {"sql": "select city, n from t", "columns": ["city", "n"], "rows": [["Springfield", 2], ["Shelbyville", 1]], "total": 2})
+  assert(index_of(s[1]["content"], "city\tn\nSpringfield\t2\nShelbyville\t1") >= 0)
+  assert(index_of(s[1]["content"], "(2 rows)") >= 0)
+  many = []
+  for i in range(200) { push(many, [i, "x"]) }
+  t = cop_result_text(["id", "v"], many, 1000)
+  assert(index_of(t, "(50 of 1000 rows shown)") >= 0)
+  assert_eq(len(split(t, "\n")), 52)
+  wide = cop_result_text(["doc"], [[repeat("a", 500)]], null)
+  assert(index_of(wide, repeat("a", 78)) >= 0)
+  assert(index_of(wide, repeat("a", 81)) < 0)
+  assert(index_of(cop_result_text(["a"], [{"a": 7}], null), "a\n7") >= 0)
+}
+
+fn copt_ai_srv(port) { return mk_serve("ai", port) }
+
+test "fix, describe, edit and summarize run end to end against a local model" {
+  p = cop_fixture()
+  port = free_port()
+  h = async_spawn(copt_ai_srv, port)
+  ok = false
+  for i in range(100) {
+    if !ok {
+      if port_open("127.0.0.1", port) { ok = true } else { sleep_ms(50) }
+    }
+  }
+  assert(ok)
+  cfg = {"ai": {"provider": "ollama", "url": "http://127.0.0.1:" + str(port), "model": "mock", "timeout": 10}}
+  t = {"type": "sqlite", "path": p}
+  f = cop_fix_error(cfg, "shop", t, "select nme from custmers", "no such table: custmers")
+  assert_eq(f["sql"], "select name from customers")
+  assert_eq(f["warnings"], [])
+  assert_eq(f["model"], "ollama:mock")
+  d = cop_describe(cfg, "shop", t, "select * from orders")
+  assert_eq(d["sql"], null)
+  assert(index_of(d["explanation"], "reads") >= 0)
+  ed = cop_edit(cfg, "shop", t, "select * from orders;", "only five")
+  assert_eq(ed["sql"], "select * from orders limit 5")
+  fresh = cop_edit(cfg, "shop", t, "", "top customers")
+  assert(index_of(fresh["sql"], "from customers c") >= 0)
+  sm = cop_summarize(cfg, "shop", t, "select city from customers", ["city"], [["Springfield"]], 1)
+  assert_eq(sm["explanation"], "Summary: (1 rows)")
+  bad = cop_ask(cfg, "shop", t, "unknown thing")
+  assert_eq(bad["warnings"], ["table 'payments' is not in the database schema"])
+  failed = ""
+  try { cop_describe(cfg, "shop", t, "  ") } catch e { failed = str(e) }
+  assert(index_of(failed, "query in the editor") >= 0)
+  try { http_request({"url": "http://127.0.0.1:" + str(port) + "/stop", "timeout": 5, "allow_private": true, "allow_http": true, "retries": 0}) } catch e2 { failed = "" }
+  deleteFile(p)
 }

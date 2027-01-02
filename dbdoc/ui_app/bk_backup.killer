@@ -34,7 +34,7 @@ fn bk_open_backup() {
             el("button", {"text": "Refresh", "onclick": fn(e) { bk_load_list() }}),
             el("button", {"text": "Apply retention now", "title": "Remove backups of this target beyond Keep newest / Keep days", "onclick": fn(e) { bk_prune() }})
         ]),
-        el("div", {"id": "bkList"}, [el("div", {"class": "muted", "text": "Loading..."})]),
+        el("div", {"id": "bkList"}, [app_loading_box("Loading...", 3)]),
         el("div", {"id": "bkDetail"})
     ])
     sel.addEventListener("change", fn(e) { bk_load_list() })

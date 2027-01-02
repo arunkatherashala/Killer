@@ -42,6 +42,7 @@ async fn q_run() {
     if btn.disabled { return null }
     q_store_tabs()
     app_busy(btn, true, "Running...")
+    app_loading(by_id("results"), true)
     app_status("", "")
     try {
         fed = by_id("fedMode").checked
@@ -76,6 +77,7 @@ async fn q_run() {
     } catch (e) {
         app_status("err", str(e))
     }
+    app_loading(by_id("results"), false)
     app_busy(btn, false, null)
 }
 

@@ -4,13 +4,16 @@
 # POST .../<handle>/cancel stops it (used on timeout).
 #
 # Sign-in: a programmatic access token (auth.token_type "programmatic", the default) or an OAuth
-# access token ("oauth"), from an environment variable or AWS Secrets Manager. Key-pair JWT sign-in
-# needs RSA signing, which this Killer build does not have; it is future work.
+# access token ("oauth"), from an environment variable or AWS Secrets Manager, or browser SSO
+# (auth type "sso", see sf_sso.killer). Key-pair JWT sign-in needs RSA signing, which this Killer
+# build does not have; it is future work.
 #
 # Target keys: account (the account identifier, e.g. xy12345.us-east-1) or endpoint, warehouse, role,
 # database, schema. Every statement carries the query tag "dbdoc".
 
 SF_QUERY_TAG = "dbdoc"
+
+import "sf_sso.killer"
 
 fn sf_base(target) {
   if !blank(target["endpoint"]) {
@@ -101,6 +104,7 @@ fn sf_cancel(cfg, target, headers, handle) {
 # Runs one statement: waits (polling with backoff) until it finishes, then reads partitions until
 # max_rows + 1 rows are in. -> {columns, rows, total, note, types, handle}.
 fn sf_execute(cfg, name, target, sql, max_rows, timeout_s) {
+  if sf_sso_is(target) { return sf_sso_execute(cfg, name, target, sql, max_rows, timeout_s) }
   h = sf_headers(cfg, target)
   base = sf_base(target)
   deadline = time_ms() + timeout_s * 1000

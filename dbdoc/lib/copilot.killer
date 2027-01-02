@@ -6,11 +6,15 @@
 #   cop_ask(cfg, name, target, question, opts)         -> {answer, sql, explanation, grounded_tables, warnings, model}
 #   cop_explain_plan(cfg, name, target, sql, plan)     -> same shape; sql is an improved query or null
 #   cop_fix_error(cfg, name, target, sql, error_text)  -> same shape; sql is the corrected query
+#   cop_describe(cfg, name, target, sql)               -> same shape; what the query does in plain words
+#   cop_edit(cfg, name, target, sql, instruction)      -> same shape; sql is the rewritten query
+#   cop_summarize(cfg, name, target, sql, cols, rows, total) -> same shape; a summary of a result
 #
 # Privacy: nothing leaves this machine unless the config has an "ai" section with a provider. What is
 # sent is the question plus the schema (table/column names, types, keys) and row-count estimates;
 # never row data. Sample rows (3 per table, top tables only) are added only when ai.send_samples is
-# true. An "ollama" provider on localhost keeps everything local. Nothing here executes the SQL
+# true. cop_summarize is the exception the user asks for explicitly: it sends the result rows
+# already on screen (capped by COP_SUMMARY_ROWS / COP_SUMMARY_CHARS). An "ollama" provider on localhost keeps everything local. Nothing here executes the SQL
 # the model returns: the caller previews it and runs it through the usual read-only paths.
 
 import "schema.killer"
@@ -398,6 +402,12 @@ fn cop_build_messages(kind, context, payload, write=false) {
     user = "Explain this query plan in plain language: what is slow and why. If an index or a rewrite would help, put the improved query (or the CREATE INDEX statement) in sql, otherwise set sql to null.\n\nQuery:\n" + str(payload["sql"]) + "\n\nPlan:\n" + plan
   } else if kind == "fix" {
     user = "This query failed. Explain the error and put the corrected query in sql.\n\nQuery:\n" + str(payload["sql"]) + "\n\nError:\n" + str(payload["error"])
+  } else if kind == "describe" {
+    user = "Explain in plain language what this query does: which tables it reads, how they are joined and filtered, and what the output columns mean. Keep it short. If it has a clear bug or an obvious simplification, put the improved query in sql, otherwise set sql to null.\n\nQuery:\n" + str(payload["sql"])
+  } else if kind == "edit" {
+    user = "Change this query as the instruction says. Put the whole new query in sql and say briefly what changed.\n\nInstruction: " + str(payload["instruction"]) + "\n\nQuery:\n" + str(payload["sql"])
+  } else if kind == "summarize" {
+    user = "Summarize this query result for a busy reader in 2 to 5 short sentences: the main numbers, trends and anything unusual. Set sql to null unless a follow-up query would clearly help.\n\nQuery:\n" + str(payload["sql"]) + "\n\nResult:\n" + cop_result_text(payload["columns"], payload["rows"], payload["total"])
   } else {
     throw f"unknown assistant request kind {kind}"
   }
@@ -781,4 +791,57 @@ fn cop_explain_plan(cfg, name, target, sql, plan, opts=null) {
 
 fn cop_fix_error(cfg, name, target, sql, error_text, opts=null) {
   return cop_run(cfg, name, target, "fix", str(sql) + " " + str(error_text), {"sql": sql, "error": error_text}, opts)
+}
+
+# Plain-language description of what a query does (no plan needed, nothing runs).
+fn cop_describe(cfg, name, target, sql, opts=null) {
+  if blank(sql) || blank(trim(sql)) { throw "put a query in the editor first" }
+  return cop_run(cfg, name, target, "describe", sql, {"sql": sql}, opts)
+}
+
+# Rewrites sql as the instruction says ("also group by city", "only last month").
+fn cop_edit(cfg, name, target, sql, instruction, opts=null) {
+  if blank(instruction) || blank(trim(instruction)) { throw "say what to change" }
+  if blank(sql) || blank(trim(sql)) { return cop_ask(cfg, name, target, instruction, opts) }
+  return cop_run(cfg, name, target, "edit", instruction + " " + sql, {"sql": sql, "instruction": instruction}, opts)
+}
+
+# Summary of a result the user already has on screen. Unlike the other calls this sends row data:
+# at most COP_SUMMARY_ROWS rows / COP_SUMMARY_CHARS characters, and only when the user asks for it.
+COP_SUMMARY_ROWS = 50
+COP_SUMMARY_CHARS = 4000
+
+fn cop_result_text(columns, rows, total) {
+  cols = columns == null ? [] : columns
+  rs = rows == null ? [] : rows
+  lines = [join(map(cols, fn(c) { return cell_text(c, 60) }), "\t")]
+  size = len(lines[0])
+  used = 0
+  for r in rs {
+    if used < COP_SUMMARY_ROWS {
+      vals = []
+      if type(r) == "dict" {
+        for c in cols { push(vals, cell_text(r[c], 80)) }
+      } else {
+        for v in r { push(vals, cell_text(v, 80)) }
+      }
+      line = join(vals, "\t")
+      if size + len(line) + 1 <= COP_SUMMARY_CHARS {
+        push(lines, line)
+        size = size + len(line) + 1
+        used = used + 1
+      } else {
+        used = COP_SUMMARY_ROWS
+      }
+    }
+  }
+  n = total == null ? len(rs) : total
+  shown = len(lines) - 1
+  head = shown < n ? f"({shown} of {n} rows shown)" : f"({n} rows)"
+  return head + "\n" + join(lines, "\n")
+}
+
+fn cop_summarize(cfg, name, target, sql, columns, rows, total, opts=null) {
+  if columns == null || len(columns) == 0 { throw "run a query first, then summarize its result" }
+  return cop_run(cfg, name, target, "summarize", str(sql), {"sql": sql, "columns": columns, "rows": rows, "total": total}, opts)
 }

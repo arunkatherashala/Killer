@@ -1,0 +1,53 @@
+# A fake Ollama /api/chat for the AI assistant tests and for trying the UI's AI features by hand
+# (`killer run tests/mocks/serve_mock.killer ai <port>`, then ai: {"provider": "ollama", "url": "http://127.0.0.1:<port>"}).
+# It answers from the request kind in the user message, deterministically, and keeps the bodies it got.
+
+MK_AI = {"bodies": []}
+
+# Typos the fake model "fixes" in a failed query.
+MK_AI_FIXES = [["custmers", "customers"], ["nme", "name"], ["totl", "total"], ["ordrs", "orders"], ["form ", "from "]]
+
+fn mk_ai_between(text, a, b) {
+  i = index_of(text, a)
+  if i < 0 { return "" }
+  rest = slice(text, i + len(a), len(text))
+  j = b == null ? -1 : index_of(rest, b)
+  return trim(j < 0 ? rest : slice(rest, 0, j))
+}
+
+fn mk_ai_reply(user) {
+  if starts_with(user, "This query failed") {
+    sql = mk_ai_between(user, "Query:\n", "\n\nError:")
+    for f in MK_AI_FIXES { sql = replace(sql, f[0], f[1]) }
+    return {"sql": sql, "explanation": "The query used a name that is not in the schema; it is corrected to the real one."}
+  }
+  if starts_with(user, "Question: ") {
+    q = lower(user)
+    if index_of(q, "customer") >= 0 {
+      return {"sql": "select c.name, count(o.id) as orders from customers c left join orders o on o.customer_id = c.id group by c.name order by orders desc limit 10", "explanation": "Counts the orders of each customer."}
+    }
+    if index_of(q, "unknown") >= 0 { return {"sql": "select * from payments", "explanation": "Reads payments."} }
+    return {"sql": "select count(*) as n from orders", "explanation": "Counts the orders."}
+  }
+  if starts_with(user, "Change this query") {
+    sql = mk_ai_between(user, "Query:\n", null)
+    while ends_with(sql, ";") { sql = trim(slice(sql, 0, len(sql) - 1)) }
+    return {"sql": sql + " limit 5", "explanation": "Added limit 5."}
+  }
+  if starts_with(user, "Explain in plain language") {
+    return {"sql": null, "explanation": "It reads the listed tables and returns one row per match."}
+  }
+  if starts_with(user, "Summarize") {
+    body = mk_ai_between(user, "Result:\n", null)
+    return {"sql": null, "explanation": "Summary: " + split(body, "\n")[0]}
+  }
+  return {"sql": null, "explanation": "The plan scans the table; an index would help."}
+}
+
+fn mk_ai_handle(req) {
+  b = mk_body_json(req)
+  push(MK_AI["bodies"], b)
+  msgs = b["messages"] == null ? [] : b["messages"]
+  user = len(msgs) > 0 ? str(msgs[len(msgs) - 1]["content"]) : ""
+  return mk_json(200, {"model": b["model"], "message": {"role": "assistant", "content": json_stringify(mk_ai_reply(user))}, "done": true})
+}

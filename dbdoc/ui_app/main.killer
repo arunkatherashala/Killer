@@ -11,6 +11,7 @@
 #   wt_all.killer     Alerts: alert rules, firing/pending, history, notify channels, scheduled jobs
 #   bk_all.killer     local operations: Backup & restore, Import data (Tools menu, wide drawers)
 #   sec_all.killer    Security: score/findings, access matrix, sessions by user, audit trail
+#   dyn_all.killer    dynamic feel: toast/skeleton styles, view transitions, live auto-refresh pills
 
 import "core.killer"
 import "style.killer"
@@ -26,6 +27,7 @@ import "wt_all.killer"
 import "bk_all.killer"
 import "dq_all.killer"
 import "sec_all.killer"
+import "dyn_all.killer"
 
 fn main_start() {
     style_base()
@@ -41,6 +43,7 @@ fn main_start() {
     bk_init()
     dq_init()
     sec_init()
+    dyn_init()
     app_mount_views()
     shell_render_tools()
     first = localStorage.getItem("dbdoc.view")

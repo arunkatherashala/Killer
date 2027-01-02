@@ -2,7 +2,7 @@
 #
 #   killer run tests/mocks/serve_mock.killer <trino|snowflake|bigquery|databricks|all> <port>
 #
-# "all" serves every mock on one port (they use different paths). GET /stop ends the server.
+# "ai" is a fake Ollama chat endpoint for the AI assistant. "all" serves every mock on one port (they use different paths). GET /stop ends the server.
 # Tokens the mocks accept: anything except "bad-token". Trino refuses the password "wrong-password".
 
 import "mock_common.killer"
@@ -10,8 +10,9 @@ import "mock_trino.killer"
 import "mock_snowflake.killer"
 import "mock_bigquery.killer"
 import "mock_databricks.killer"
+import "mock_ai.killer"
 
-MK_KINDS = ["trino", "snowflake", "bigquery", "databricks", "all"]
+MK_KINDS = ["trino", "snowflake", "bigquery", "databricks", "ai", "all"]
 
 fn mk_dispatch(kind, req) {
   p = req["path"]
@@ -25,6 +26,7 @@ fn mk_dispatch(kind, req) {
       "bigquery": {"cancels": MK_BQ["cancels"], "bodies": MK_BQ["bodies"]},
       "databricks": {"cancels": MK_DBX["cancels"], "bodies": MK_DBX["bodies"], "file_auth": MK_DBX["file_auth"]}})
   }
+  if kind == "ai" || p == "/api/chat" { return mk_ai_handle(req) }
   if kind == "all" {
     if starts_with(p, "/v1/statement") { return mk_tr_handle(req) }
     if starts_with(p, "/api/v2/statements") { return mk_sf_handle(req) }

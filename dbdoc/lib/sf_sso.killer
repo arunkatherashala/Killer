@@ -85,7 +85,7 @@ fn sf_sso_param(query, name) {
 }
 
 fn sf_sso_reply(conn, status, origin, body, extra=null) {
-  h = "HTTP/1.1 " + status + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + str(len(bytes(body))) + "\r\n"
+  h = "HTTP/1.1 " + status + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + str(bytes_len(bytes_from_str(body))) + "\r\n"
   if !blank(origin) { h = h + "Access-Control-Allow-Origin: " + origin + "\r\nVary: Origin\r\n" }
   if extra != null { h = h + extra }
   try { sock_send(conn, h + "\r\n" + body) } catch e { }
@@ -167,6 +167,20 @@ fn sf_sso_login_url(target) {
   return u
 }
 
+fn sf_sso_open(url) {
+  cmd = null
+  if env_get("OS") == "Windows_NT" {
+    cmd = ["rundll32", "url.dll,FileProtocolHandler", url]
+  } else if which("open") != null && which("xdg-open") == null {
+    cmd = ["open", url]
+  } else if which("xdg-open") != null {
+    cmd = ["xdg-open", url]
+  }
+  if cmd == null { return false }
+  try { proc_spawn(cmd, {"detach": true}) } catch e { return false }
+  return true
+}
+
 fn sf_sso_browser_login(target) {
   base = sf_base(target)
   user = sf_sso_user(target)
@@ -184,7 +198,7 @@ fn sf_sso_browser_login(target) {
     if blank(sso_url) { throw "Snowflake did not return an SSO sign-in URL; is SSO (SAML) set up for this account?" }
     eprintln("dbdoc: opening the browser to sign in to Snowflake as " + user + " (waiting up to " + str(SF_SSO_LOGIN_WAIT_S) + "s)")
     eprintln("  if no browser opens, go to: " + sso_url)
-    ui_open_browser(sso_url)
+    sf_sso_open(sso_url)
     token = sf_sso_wait_token(listener, time_ms() + SF_SSO_LOGIN_WAIT_S * 1000)
   } catch e {
     try { sock_close(listener) } catch e2 { }
@@ -227,7 +241,9 @@ fn sf_sso_save(target, s) {
   if !sf_sso_use_cache(target) { return null }
   try {
     f = sf_sso_cache_file(target)
-    mkdirp(pathJoin(dbdoc_dir(), "snowflake_sso"))
+    for d in [dbdoc_dir(), pathJoin(dbdoc_dir(), "snowflake_sso")] {
+      if !file_exists(d) { mkdir(d) }
+    }
     writeFile(f, json_stringify(s))
   } catch e { }
   return null
@@ -250,7 +266,7 @@ fn sf_sso_load(target) {
 fn sf_sso_forget(target) {
   SF_SSO_SESSIONS[sf_sso_key(target)] = null
   f = sf_sso_cache_file(target)
-  if file_exists(f) { try { remove_file(f) } catch e { } }
+  if file_exists(f) { try { deleteFile(f) } catch e { } }
 }
 
 # A live session token, renewing it or signing in through the browser when needed.
@@ -316,11 +332,15 @@ fn sf_sso_execute(cfg, name, target, sql, max_rows, timeout_s) {
   request_id = uuid()
   r = sf_sso_post_query(target, s, text, request_id, timeout_s)
   if sf_sso_code(r) in SF_SSO_EXPIRED {
-    s = sf_sso_session(target, false)
-    if sf_sso_code(r) in SF_SSO_EXPIRED {
+    # The server ended the session early: renew with the master token, else sign in again.
+    n = null
+    try { n = sf_sso_renew(target, s) } catch e { n = null }
+    if n == null {
       sf_sso_forget(target)
-      s = sf_sso_session(target, true)
+      n = sf_sso_browser_login(target)
     }
+    sf_sso_save(target, n)
+    s = n
     request_id = uuid()
     r = sf_sso_post_query(target, s, text, request_id, timeout_s)
   }

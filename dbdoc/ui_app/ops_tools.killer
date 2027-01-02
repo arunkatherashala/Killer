@@ -22,7 +22,7 @@ async fn ops_refresh_tunnels() {
 
 async fn ops_open_tunnels() {
     b = app_drawer("Tunnels", {"action": "Stop all", "on_action": fn() { ops_stop_tunnel(null) }})
-    ops_replace(b, [el("div", {"class": "muted", "text": "Reading tunnels..."})])
+    ops_replace(b, [app_loading_box("Reading tunnels...", 3)])
     await ops_refresh_tunnels()
     clear_children(b)
     tl = app_state["tunnels"]
@@ -63,7 +63,7 @@ async fn ops_stop_tunnel(name) {
 # ---- doctor ----
 async fn ops_doctor() {
     b = app_drawer("Doctor", {"action": "Run again", "on_action": fn() { ops_doctor() }})
-    append(b, [el("div", {"class": "muted", "text": "Checking config, tools, AWS logins and cluster access..."})])
+    append(b, [app_loading_box("Checking config, tools, AWS logins and cluster access...", 3)])
     try {
         r = await app_api("GET", "/api/doctor", null)
         fails = r["fails"]
@@ -115,7 +115,7 @@ fn ops_checked_values(box) {
 
 async fn ops_discover() {
     b = app_drawer("Discover databases", {"wide": true})
-    append(b, [el("div", {"class": "muted", "text": "Reading AWS profiles and kube contexts..."})])
+    append(b, [app_loading_box("Reading AWS profiles and kube contexts...", 3)])
     src = null
     try {
         src = await app_api("GET", "/api/discover/sources", null)

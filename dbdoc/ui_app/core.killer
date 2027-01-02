@@ -91,15 +91,29 @@ fn app_api_error(msg) {
 }
 
 # Calls the dbdoc API. Throws a readable message (the server's "error" field when there is one).
+# app_net[0] counts requests in flight; the "net" hook (set by dyn_all) shows a progress bar.
+app_net = [0]
+app_net_hook = [null]
+
+fn app_net_step(d) {
+    app_net[0] = max(0, app_net[0] + d)
+    h = app_net_hook[0]
+    if h != null { try { h(app_net[0]) } catch (e) { } }
+}
+
 async fn app_api(method, path, body) {
     opts = {"method": method, "headers": {"X-Dbdoc-Token": APP_TOKEN}}
     if body != null { opts["body"] = body }
     err = null
+    app_net_step(1)
     try {
-        return await fetch_json(path, opts)
+        r = await fetch_json(path, opts)
+        app_net_step(-1)
+        return r
     } catch (e) {
         err = str(e)
     }
+    app_net_step(-1)
     if starts_with(err, "HTTP ") { throw app_api_error(err) }
     throw "dbdoc ui is not running any more - start it again with: dbdoc ui"
 }
@@ -124,12 +138,129 @@ fn app_busy(btn, on, label) {
     }
 }
 
-fn app_toast(kind, text) {
+# ---- toasts --------------------------------------------------------------------------------
+# kind: "ok", "err", "warn" or "info". Same kind+text again bumps a x2 counter instead of
+# stacking copies; hover pauses the timer; at most APP_TOAST_MAX are shown. Styles: dyn_style.
+APP_TOAST_MAX = 5
+app_toasts = []
+app_toast_seq = [0]
+
+fn app_toast(kind, text) { return app_toast_action(kind, text, null, null) }
+
+# A toast with one action button (e.g. "Undo", "Retry"); f runs once, then the toast closes.
+fn app_toast_action(kind, text, label, f) {
     box = by_id("toasts")
     if box == null { return null }
-    t = el("div", {"class": "toast " + kind, "text": text})
+    if kind == null || kind == "" { kind = "info" }
+    msg = str(text)
+    for x in app_toasts {
+        if x["kind"] == kind && x["msg"] == msg && !x["closing"] {
+            x["n"] = x["n"] + 1
+            x["count"].textContent = "×" + str(x["n"])
+            x["count"].style.display = ""
+            x["node"].classList.remove("bump")
+            w = x["node"].offsetWidth
+            x["node"].classList.add("bump")
+            app_toast_arm(x, x["dur"])
+            return x["node"]
+        }
+    }
+    while len(app_toasts) >= APP_TOAST_MAX { app_toast_close(app_toasts[0]) }
+    icons = {"ok": "✓", "err": "!", "warn": "!", "info": "i"}
+    ic = icons[kind]
+    if ic == null { ic = "i" }
+    dur = 4000
+    if kind == "warn" { dur = 5500 }
+    if kind == "err" { dur = 7000 }
+    if label != null { dur = dur + 3000 }
+    app_toast_seq[0] = app_toast_seq[0] + 1
+    x = {"id": app_toast_seq[0], "kind": kind, "msg": msg, "n": 1, "dur": dur, "left": dur, "at": 0, "timer": null, "closing": false, "node": null, "count": null}
+    count = el("span", {"class": "toast-n", "style": "display:none"})
+    kids = [el("span", {"class": "toast-ic", "aria-hidden": "true", "text": ic}), el("span", {"class": "toast-t", "text": msg}), count]
+    if label != null {
+        push(kids, el("button", {"class": "toast-act", "text": label, "onclick": fn(e) {
+            app_toast_close(x)
+            if f != null { f() }
+        }}))
+    }
+    push(kids, el("button", {"class": "toast-x", "title": "Dismiss", "aria-label": "Dismiss", "text": "×", "onclick": fn(e) { app_toast_close(x) }}))
+    t = el("div", {"class": "toast " + kind, "role": kind == "err" ? "alert" : "status"}, kids)
+    x["node"] = t
+    x["count"] = count
+    t.addEventListener("mouseenter", fn(e) {
+        if x["timer"] != null { clear_timer(x["timer"]) }
+        x["timer"] = null
+        x["left"] = max(1500, x["left"] - (time_ms() - x["at"]))
+    })
+    t.addEventListener("mouseleave", fn(e) { app_toast_arm(x, x["left"]) })
+    push(app_toasts, x)
     append(box, [t])
-    set_timeout(fn() { t.remove() }, 4000)
+    app_toast_arm(x, dur)
+    return t
+}
+
+fn app_toast_arm(x, ms) {
+    if x["timer"] != null { clear_timer(x["timer"]) }
+    x["left"] = ms
+    x["at"] = time_ms()
+    x["timer"] = set_timeout(fn() { app_toast_close(x) }, ms)
+}
+
+fn app_toast_close(x) {
+    global app_toasts
+    if x == null || x["closing"] { return null }
+    x["closing"] = true
+    if x["timer"] != null { clear_timer(x["timer"]) }
+    app_toasts = filter(app_toasts, fn(y) { return y["id"] != x["id"] })
+    t = x["node"]
+    if app_reduced_motion() {
+        t.remove()
+        return null
+    }
+    t.classList.add("out")
+    set_timeout(fn() { t.remove() }, 200)
+}
+
+fn app_reduced_motion() {
+    return document.documentElement.getAttribute("data-motion") == "reduce"
+}
+
+# ---- skeletons and loading states (styles: dyn_style) ---------------------------------------
+# Shimmering placeholder lines, for a box whose content is still loading.
+fn app_skeleton(lines) {
+    if lines == null { lines = 3 }
+    ws = ["92%", "76%", "84%", "58%", "70%", "88%", "64%"]
+    kids = []
+    for i in range(lines) { push(kids, el("div", {"class": "app-sk", "style": "width:" + ws[i % len(ws)]})) }
+    return el("div", {"class": "app-skel", "aria-hidden": "true"}, kids)
+}
+
+# A placeholder grid: a header row plus rows x cols shimmering cells.
+fn app_skeleton_table(rows, cols) {
+    kids = []
+    for r in range(rows + 1) {
+        cells = []
+        for c in range(cols) { push(cells, el("i", {"class": "app-sk" + (r == 0 ? " h" : "")})) }
+        push(kids, el("div", {"class": "app-skr", "style": "grid-template-columns:repeat(" + str(cols) + ",1fr)"}, cells))
+    }
+    return el("div", {"class": "app-skt", "aria-hidden": "true"}, kids)
+}
+
+# A "Loading..." line with a skeleton under it (drop-in for a muted loading message).
+fn app_loading_box(text, lines) {
+    return el("div", {"class": "app-loadbox", "role": "status"}, [el("div", {"class": "muted", "text": text}), app_skeleton(lines)])
+}
+
+# Marks a box as loading: keeps its content, dims it and shows a shimmer + progress bar on top.
+fn app_loading(node, on) {
+    if node == null { return null }
+    if on {
+        node.classList.add("app-loading")
+        node.setAttribute("aria-busy", "true")
+    } else {
+        node.classList.remove("app-loading")
+        node.removeAttribute("aria-busy")
+    }
 }
 
 fn app_target(name) {

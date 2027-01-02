@@ -350,7 +350,7 @@ async fn sec_load_access() {
 
 async fn sec_show_chain(name, who, obj) {
     b = app_drawer("Grant chain: " + who + " on " + obj, {})
-    append(b, [el("div", {"class": "muted", "text": "reading ..."})])
+    append(b, [app_loading_box("reading ...", 3)])
     try {
         r = await app_api("POST", "/api/security/chain", {"target": name, "user": who, "object": obj})
         clear_children(b)
@@ -416,7 +416,7 @@ fn sec_render_sessions(body) {
     a = sec_st["audit"]
     append(body, [el("div", {"class": "bar"}, [el("button", {"id": "secSessBtn", "class": "primary", "text": "Refresh sessions", "onclick": fn(e) { sec_load_audit() }})])])
     if a == null {
-        append(body, [el("div", {"class": "muted", "text": "loading ..."})])
+        append(body, [app_loading_box("loading ...", 3)])
         return null
     }
     s = a["sessions"] ?? {"groups": [], "notes": []}
@@ -445,7 +445,7 @@ fn sec_render_audit(body) {
     txt = el("input", {"id": "secText", "placeholder": "search text", "value": q["text"] ?? ""})
     append(body, [el("div", {"class": "bar"}, [since, kind, txt, el("button", {"id": "secAuditBtn", "class": "primary", "text": "Show", "onclick": fn(e) { sec_load_audit() }})])])
     if a == null {
-        append(body, [el("div", {"class": "muted", "text": "loading ..."})])
+        append(body, [app_loading_box("loading ...", 3)])
         return null
     }
     days = a["counts"]["day"] ?? {}

@@ -106,7 +106,7 @@ async fn ops_schema_diff() {
     if body["left"]["target"] == "" || body["right"]["target"] == "" { return null }
     btn = by_id("sDiff")
     app_busy(btn, true, "Comparing...")
-    ops_replace(by_id("sInfo"), [el("div", {"class": "muted", "text": "Reading both catalogs..."})])
+    ops_replace(by_id("sInfo"), [app_loading_box("Reading both catalogs...", 3)])
     try {
         r = await app_api("POST", "/api/diff", body)
         ops_sch["last"] = r

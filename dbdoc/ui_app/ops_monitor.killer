@@ -264,7 +264,7 @@ fn ops_render_mon() {
         if m["target"] != null {
             if m["running"] { t = "Waiting for the first sample..." } else { t = "Press Start to watch " + m["target"] + "." }
         }
-        ops_replace(box, [el("div", {"class": "muted", "text": t})])
+        ops_replace(box, [m["running"] && m["error"] == null ? app_loading_box(t, 3) : el("div", {"class": "muted", "text": t})])
         clear_children(by_id("mSessions"))
         document.title = "dbdoc"
         return null

@@ -1,0 +1,133 @@
+# Dynamic area (owner: dynamic feel): toast/skeleton/loading styles (helpers live in core.killer),
+# the network progress bar, directional view transitions, live auto-refresh with pause on Home and
+# Monitor, and following the OS reduce-motion setting. Every name starts with dyn_.
+
+import "dyn_live.killer"
+
+DYN = {"prev_view": null, "net_t": null}
+
+fn dyn_init() {
+    dyn_style()
+    tb = by_id("toasts")
+    if tb != null {
+        tb.setAttribute("aria-live", "polite")
+        tb.setAttribute("aria-relevant", "additions")
+    }
+    append(document.body, [el("div", {"class": "dyn-net", "id": "dynNet", "aria-hidden": "true"}, [el("i", {})])])
+    app_net_hook[0] = fn(n) { dyn_net(n) }
+    app_on("view", fn(id) { dyn_on_view(id) })
+    dyn_motion_follow_os()
+    window.addEventListener("unhandledrejection", fn(e) {
+        r = e.reason
+        if r == null { return null }
+        app_toast("err", str(r))
+    })
+    dyn_live_init()
+    return null
+}
+
+# Slide the entering view in from the side of its tab (left or right of the previous one).
+fn dyn_on_view(id) {
+    box = by_id("view_" + id)
+    prev = DYN["prev_view"]
+    DYN["prev_view"] = id
+    if box == null { return null }
+    box.removeAttribute("data-dir")
+    if prev != null && prev != id {
+        box.setAttribute("data-dir", dyn_view_order(id) > dyn_view_order(prev) ? "r" : "l")
+    }
+    dyn_live_on_view(id)
+}
+
+fn dyn_view_order(id) {
+    for v in app_views { if v["id"] == id { return v["order"] } }
+    return 0
+}
+
+# Without an explicit "Reduce motion" choice, follow the OS setting live.
+fn dyn_motion_follow_os() {
+    mq = window.matchMedia("(prefers-reduced-motion: reduce)")
+    mq.addEventListener("change", fn(e) {
+        if wow_prefs()["motion"] != null { return null }
+        WOW["motion"] = e.matches ? "reduce" : "full"
+        wow_theme_apply(false)
+        app_emit("theme", WOW["theme"])
+    })
+}
+
+# Network bar: shown only when a request takes longer than 350 ms, so fast polls never flash.
+fn dyn_net(n) {
+    bar = by_id("dynNet")
+    if bar == null { return null }
+    if n > 0 {
+        if DYN["net_t"] == null && !bar.classList.contains("on") {
+            DYN["net_t"] = set_timeout(fn() {
+                DYN["net_t"] = null
+                if app_net[0] > 0 { bar.classList.add("on") }
+            }, 350)
+        }
+    } else {
+        if DYN["net_t"] != null { clear_timer(DYN["net_t"]) }
+        DYN["net_t"] = null
+        bar.classList.remove("on")
+    }
+}
+
+fn dyn_style() {
+    add_style(css({
+        # ---- toasts ----
+        ".toasts": {"max-width": "calc(100vw - 32px)", "pointer-events": "none"},
+        ".toast": {"pointer-events": "auto", "display": "flex", "align-items": "flex-start", "gap": "10px", "padding": "9px 8px 9px 12px", "font-size": "13px", "line-height": "1.4", "border-left-color": "var(--accent)"},
+        ".toast.warn": {"border-left-color": "var(--warn)"},
+        ".toast .toast-ic": {"flex": "none", "width": "18px", "height": "18px", "border-radius": "50%", "display": "inline-flex", "align-items": "center", "justify-content": "center", "font-size": "11px", "font-weight": "800", "color": "#fff", "background": "var(--accent)", "margin-top": "1px"},
+        ".toast.ok .toast-ic": {"background": "var(--ok)"},
+        ".toast.err .toast-ic": {"background": "var(--bad)"},
+        ".toast.warn .toast-ic": {"background": "var(--warn)"},
+        ".toast .toast-t": {"flex": "1", "min-width": "0", "overflow-wrap": "anywhere"},
+        ".toast .toast-n": {"flex": "none", "font-size": "11px", "font-weight": "700", "color": "var(--muted)", "background": "var(--bg)", "border-radius": "999px", "padding": "0 6px", "margin-top": "1px"},
+        ".toast button": {"flex": "none", "border": "none", "background": "transparent", "padding": "0 6px", "min-height": "22px", "border-radius": "6px", "cursor": "pointer"},
+        ".toast .toast-x": {"color": "var(--muted)", "font-size": "16px", "line-height": "1"},
+        ".toast .toast-x:hover": {"color": "var(--text)", "background": "var(--bg)"},
+        ".toast .toast-act": {"color": "var(--accent)", "font-weight": "700"},
+        ".toast.out": {"animation": "dynToastOut .2s ease-in forwards"},
+        ".toast.bump": {"animation": "dynBump .3s ease-out"},
+        # ---- skeletons / loading ----
+        ".app-skel": {"display": "flex", "flex-direction": "column", "gap": "9px", "padding": "6px 0"},
+        ".app-sk": {"display": "block", "height": "11px", "border-radius": "6px", "background": "linear-gradient(90deg, color-mix(in srgb, var(--line) 75%, transparent) 0, color-mix(in srgb, var(--line) 30%, transparent) 50%, color-mix(in srgb, var(--line) 75%, transparent) 100%)", "background-size": "800px 100%", "animation": "wowShimmer 1.3s linear infinite"},
+        ".app-sk.h": {"height": "13px", "opacity": ".8"},
+        ".app-skt": {"display": "flex", "flex-direction": "column", "gap": "10px", "padding": "10px"},
+        ".app-skr": {"display": "grid", "gap": "14px"},
+        ".app-loadbox": {"display": "flex", "flex-direction": "column", "gap": "4px", "padding": "4px 0", "max-width": "640px"},
+        ".app-loading": {"position": "relative"},
+        ".app-loading > *": {"opacity": ".45", "transition": "opacity .2s"},
+        ".app-loading::before": {"content": "''", "position": "absolute", "left": "0", "right": "0", "top": "0", "height": "3px", "z-index": "3", "background": "linear-gradient(90deg, transparent, var(--accent), transparent)", "background-size": "40% 100%", "background-repeat": "no-repeat", "animation": "dynBar 1.1s ease-in-out infinite"},
+        ".app-loading::after": {"content": "''", "position": "absolute", "inset": "3px 0 0 0", "z-index": "2", "pointer-events": "none", "background": "linear-gradient(90deg, transparent 0, color-mix(in srgb, var(--panel) 55%, transparent) 50%, transparent 100%)", "background-size": "800px 100%", "animation": "wowShimmer 1.3s linear infinite"},
+        ":root[data-motion=reduce] .app-loading::before": {"background": "var(--accent)", "opacity": ".6"},
+        # ---- network bar ----
+        ".dyn-net": {"position": "fixed", "left": "0", "right": "0", "top": "0", "height": "2px", "z-index": "300", "pointer-events": "none", "opacity": "0", "transition": "opacity .25s"},
+        ".dyn-net.on": {"opacity": "1"},
+        ".dyn-net i": {"display": "block", "height": "100%", "width": "35%", "background": "linear-gradient(90deg, transparent, var(--accent), transparent)", "animation": "dynNet 1.2s ease-in-out infinite"},
+        # ---- view transitions ----
+        ".view.wow-enter[data-dir=r]": {"animation": "dynInR .3s cubic-bezier(.2,.8,.2,1)"},
+        ".view.wow-enter[data-dir=l]": {"animation": "dynInL .3s cubic-bezier(.2,.8,.2,1)"},
+        ":root:not([data-motion=reduce])": {"scroll-behavior": "smooth"},
+        # ---- live pill ----
+        ".dyn-live": {"display": "inline-flex", "align-items": "center", "gap": "2px", "border": "1px solid var(--line)", "border-radius": "999px", "background": "var(--panel)", "padding": "2px", "box-shadow": "var(--wow-shadow-sm)", "white-space": "nowrap", "vertical-align": "middle"},
+        ".dyn-live button": {"border": "none", "background": "transparent", "border-radius": "999px", "padding": "3px 10px", "min-height": "28px", "display": "inline-flex", "align-items": "center", "gap": "6px", "font-weight": "600", "font-size": "12px", "color": "var(--muted)", "cursor": "pointer"},
+        ".dyn-live button:hover": {"background": "var(--bg)", "color": "var(--text)"},
+        ".dyn-live .dyn-dot": {"width": "8px", "height": "8px", "border-radius": "50%", "background": "var(--muted)", "flex": "none"},
+        ".dyn-live.on .dyn-dot": {"background": "var(--ok)", "animation": "wowPulse 1.6s infinite"},
+        ".dyn-live.on .dyn-lb": {"color": "var(--ok)"},
+        ".dyn-live.busy .dyn-dot": {"background": "var(--accent)"},
+        ".dyn-live .dyn-cd": {"font-variant-numeric": "tabular-nums", "color": "var(--muted)", "font-weight": "500", "min-width": "2.6em", "text-align": "left"},
+        ".dyn-live select": {"border": "none", "background": "transparent", "color": "var(--muted)", "font-size": "12px", "padding": "2px 4px", "min-height": "28px", "border-radius": "999px", "cursor": "pointer"},
+        ".dyn-live .dyn-sep": {"width": "1px", "align-self": "stretch", "margin": "4px 0", "background": "var(--line)"}
+    }) + wow_keyframes({
+        "@keyframes dynToastOut": {"to": {"opacity": "0", "transform": "translateX(24px) scale(.97)"}},
+        "@keyframes dynBump": {"0%": {"transform": "scale(1)"}, "40%": {"transform": "scale(1.03)"}, "100%": {"transform": "scale(1)"}},
+        "@keyframes dynBar": {"from": {"background-position": "-40% 0"}, "to": {"background-position": "140% 0"}},
+        "@keyframes dynNet": {"from": {"transform": "translateX(-100%)"}, "to": {"transform": "translateX(300%)"}},
+        "@keyframes dynInR": {"from": {"opacity": "0", "transform": "translateX(18px)"}, "to": {"opacity": "1", "transform": "none"}},
+        "@keyframes dynInL": {"from": {"opacity": "0", "transform": "translateX(-18px)"}, "to": {"opacity": "1", "transform": "none"}}
+    }), "dyn")
+}

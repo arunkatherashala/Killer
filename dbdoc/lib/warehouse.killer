@@ -9,7 +9,7 @@ WH_LABELS = {"trino": "Trino / Presto", "snowflake": "Snowflake", "bigquery": "B
 # Auth types each warehouse accepts (trino also goes through the normal network checks).
 WH_AUTH = {
   "trino": ["none", "env", "secret"],
-  "snowflake": ["env", "secret"],
+  "snowflake": ["env", "secret", "sso", "externalbrowser"],
   "bigquery": ["gcloud", "env", "secret"],
   "databricks": ["env", "secret"]
 }
@@ -69,6 +69,9 @@ fn wh_config_problems(where, t) {
   if ty == "snowflake" {
     if blank(t["account"]) && blank(t["endpoint"]) { push(out, f"{where} needs \"account\" (for example xy12345.us-east-1) or \"endpoint\"") }
     if !blank(t["account"]) && (index_of(t["account"], "/") >= 0 || index_of(t["account"], ":") >= 0) { push(out, f"{where}.account is the account identifier only (no https:// or path)") }
+    if (at == "sso" || at == "externalbrowser") && blank(t["user"]) && !(type(a) == "dict" && !blank(a["user"])) {
+      push(out, f"{where}.user is required for auth type sso (your Snowflake login name)")
+    }
     tt = null
     if type(a) == "dict" { tt = a["token_type"] }
     if tt == "keypair" || tt == "key_pair" || tt == "jwt" {

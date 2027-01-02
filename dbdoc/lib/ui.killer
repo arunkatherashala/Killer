@@ -20,6 +20,7 @@ import "quality.killer"
 import "watch.killer"
 import "backup.killer"
 import "security.killer"
+import "complete.killer"
 
 # Settings for the running server (a dict, because functions cannot rebind globals).
 UI = {"token": "", "port": 0, "config": null, "max_rows": 500, "timeout": 300}
@@ -193,6 +194,11 @@ fn ui_table_info(q) {
   t = ui_target(cfg, q)
   if q["schema"] == null || blank(q["table"]) { throw "schema and table are required" }
   return table_info(cfg, q["target"], t, q["schema"], q["table"])
+}
+
+fn ui_complete_fks(q) {
+  cfg = ui_config()["config"]
+  return complete_fks(cfg, q["target"], ui_target(cfg, q))
 }
 
 fn ui_profile(body) {
@@ -381,11 +387,11 @@ fn ui_snapshots(q) {
 
 fn ui_ai_status() {
   cfg = ui_config()["config"]
-  if !cop_configured(cfg) { return {"configured": false} }
+  if !cop_configured(cfg) { return {"configured": false, "config_path": UI["config"]} }
   try {
     ai = cop_config(cfg)
     return {"configured": true, "provider": ai["provider"], "model": ai["model"], "send_samples": ai["send_samples"]}
-  } catch e { return {"configured": false, "error": str(e)} }
+  } catch e { return {"configured": false, "error": str(e), "config_path": UI["config"]} }
 }
 
 fn ui_ai(body, kind) {
@@ -393,6 +399,9 @@ fn ui_ai(body, kind) {
   t = ui_target(cfg, body)
   o = {"write": body["write"] == true}
   if kind == "fix" { return cop_fix_error(cfg, body["target"], t, body["sql"], body["error"], o) }
+  if kind == "describe" { return cop_describe(cfg, body["target"], t, body["sql"], o) }
+  if kind == "edit" { return cop_edit(cfg, body["target"], t, body["sql"], body["instruction"], o) }
+  if kind == "summarize" { return cop_summarize(cfg, body["target"], t, body["sql"], body["columns"], body["rows"], body["total"], o) }
   if kind == "explain" {
     plan = body["plan"]
     if plan == null { plan = explain_query(cfg, body["target"], t, body["sql"], false) }
@@ -490,7 +499,7 @@ fn ui_bench_save(body) {
 }
 
 # Which API calls go into the activity log, and under what action name.
-UI_LOGGED = {"/api/query": "query", "/api/export": "export", "/api/connect": "connect", "/api/tables": "tables", "/api/columns": "columns", "/api/tunnels/stop": "tunnel stop", "/api/table": "inspect", "/api/profile": "profile", "/api/explain": "explain", "/api/discover/apply": "discover", "/api/write": "write", "/api/snapshot": "snapshot", "/api/diff": "diff", "/api/ai/ask": "ask", "/api/ai/explain": "ask", "/api/ai/fix": "ask", "/api/fed": "fed", "/api/blast": "blast", "/api/indexlab": "indexlab", "/api/diagnose": "diagnose", "/api/pii": "pii", "/api/replay": "replay", "/api/bench/run": "bench"}
+UI_LOGGED = {"/api/query": "query", "/api/export": "export", "/api/connect": "connect", "/api/tables": "tables", "/api/columns": "columns", "/api/tunnels/stop": "tunnel stop", "/api/table": "inspect", "/api/profile": "profile", "/api/explain": "explain", "/api/discover/apply": "discover", "/api/write": "write", "/api/snapshot": "snapshot", "/api/diff": "diff", "/api/ai/ask": "ask", "/api/ai/explain": "ask", "/api/ai/fix": "ask", "/api/ai/describe": "ask", "/api/ai/edit": "ask", "/api/ai/summarize": "ask", "/api/fed": "fed", "/api/blast": "blast", "/api/indexlab": "indexlab", "/api/diagnose": "diagnose", "/api/pii": "pii", "/api/replay": "replay", "/api/bench/run": "bench"}
 
 fn ui_log_call(path, args, res, err, started) {
   action = UI_LOGGED[path]
@@ -517,7 +526,8 @@ fn ui_log_call(path, args, res, err, started) {
   if path == "/api/discover/apply" { text = "added " + ui_names(args["targets"]) }
   if path == "/api/snapshot" && res != null { rows = res["tables"] }
   if path == "/api/ai/ask" { text = "ai: " + str(args["question"]) }
-  if path == "/api/ai/explain" || path == "/api/ai/fix" { text = "ai " + replace(path, "/api/ai/", "") + ": " + str(args["sql"]) }
+  if path == "/api/ai/explain" || path == "/api/ai/fix" || path == "/api/ai/describe" || path == "/api/ai/summarize" { text = "ai " + replace(path, "/api/ai/", "") + ": " + str(args["sql"]) }
+  if path == "/api/ai/edit" { text = "ai edit: " + str(args["instruction"]) }
   if path == "/api/diff" {
     text = ui_diff_label(args["left"]) + " -> " + ui_diff_label(args["right"])
     if res != null { rows = len(res["changes"]) }
@@ -598,6 +608,7 @@ fn ui_api(method, path, query, body) {
     if path == "/api/tables" { return ui_tables(query) }
     if path == "/api/columns" { return ui_columns(query) }
     if path == "/api/table" { return ui_table_info(query) }
+    if path == "/api/complete/fks" { return ui_complete_fks(query) }
     if path == "/api/logs" { return log_search(ui_log_filter(query)) }
     if path == "/api/stats" { return log_stats(ui_log_filter(query)) }
     if path == "/api/discover/sources" { return ui_discover_sources() }
@@ -612,6 +623,9 @@ fn ui_api(method, path, query, body) {
     if path == "/api/ai/ask" { return ui_ai(body, "ask") }
     if path == "/api/ai/explain" { return ui_ai(body, "explain") }
     if path == "/api/ai/fix" { return ui_ai(body, "fix") }
+    if path == "/api/ai/describe" { return ui_ai(body, "describe") }
+    if path == "/api/ai/edit" { return ui_ai(body, "edit") }
+    if path == "/api/ai/summarize" { return ui_ai(body, "summarize") }
     if path == "/api/snapshot" { return ui_snapshot(body) }
     if path == "/api/diff" { return ui_diff(body) }
     if path == "/api/fed" { return ui_fed(body) }

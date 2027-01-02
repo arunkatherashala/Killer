@@ -16,7 +16,7 @@ fn wt_build(box) {
             el("span", {"class": "wt-runner", "id": "wtRunner"}),
             el("button", {"text": "Refresh", "title": "reload the rules, state and jobs", "onclick": fn(e) { wt_refresh() }})
         ]),
-        el("div", {"class": "wt-body", "id": "wtBody"}, [el("div", {"class": "muted", "text": "Loading..."})])
+        el("div", {"class": "wt-body", "id": "wtBody"}, [app_loading_box("Loading...", 3)])
     ])
 }
 
@@ -99,7 +99,7 @@ fn wt_problems_node(probs) {
 
 fn wt_alerts_nodes() {
     s = wt["status"]
-    if s == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    if s == null { return [app_loading_box("Loading...", 3)] }
     c = s["counts"]
     chips = el("div", {"class": "wt-chips"}, [
         wt_chip("firing", c["firing"], "firing"), wt_chip("pending", c["pending"], "pending"),
@@ -172,7 +172,7 @@ fn wt_show_test(r) {
 
 fn wt_history_nodes() {
     ev = wt["history"]
-    if ev == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    if ev == null { return [app_loading_box("Loading...", 3)] }
     if len(ev) == 0 { return [el("div", {"class": "muted", "text": "No alert events yet. They appear here when rules change state (pending, firing, resolved)."})] }
     ul = el("ul", {"class": "wt-tl"})
     for e in ev { append(ul, [wt_history_item(e)]) }
@@ -194,7 +194,7 @@ fn wt_history_item(e) {
 
 fn wt_jobs_nodes() {
     j = wt["jobs"]
-    if j == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    if j == null { return [app_loading_box("Loading...", 3)] }
     out = [el("div", {"class": "wt-row"}, [
         el("button", {"class": "primary", "text": "Add job", "onclick": fn(e) { wt_job_edit(-1) }}),
         el("span", {"class": "wt-hint", "text": "Jobs run on a cron schedule (5 fields) or every N minutes/hours while a runner is active. Run now works any time."})])]
