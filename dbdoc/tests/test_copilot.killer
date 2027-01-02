@@ -117,6 +117,17 @@ test "sql check flags tables and columns the schema doesn't have" {
   assert_eq(cop_check_sql("db.orders.find({})", {"lang": "mongo", "tables": []})["warnings"], [])
 }
 
+test "killer provider runs a local gguf in-process and needs a model" {
+  assert_eq(cop_config_problems({"provider": "killer", "model": "qwen.gguf"}), [])
+  assert(len(cop_config_problems({"provider": "killer"})) > 0)
+  p = cop_killer_prompt([{"role": "system", "content": "SYS"}, {"role": "user", "content": "Q"}])
+  assert(starts_with(p, "SYS\n\nQ"))
+  assert(index_of(p, "JSON object only") > 0)
+  missing = ""
+  try { cop_killer_model({"model": "dbdoc-no-such-model-123"}) } catch e { missing = str(e) }
+  assert(index_of(missing, "~/.killer/models") >= 0)
+}
+
 test "config needs a provider and fills defaults; keys are never inline" {
   assert(!cop_configured({}))
   failed = false

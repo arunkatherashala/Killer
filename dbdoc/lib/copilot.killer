@@ -23,7 +23,8 @@ COP_PROVIDERS = {
   "openai": {"url": "https://api.openai.com", "model": null, "needs_key": true},
   "azure": {"url": null, "model": null, "needs_key": true},
   "anthropic": {"url": "https://api.anthropic.com", "model": null, "needs_key": true},
-  "ollama": {"url": "http://localhost:11434", "model": "llama3.1", "needs_key": false}
+  "ollama": {"url": "http://localhost:11434", "model": "llama3.1", "needs_key": false},
+  "killer": {"url": "local", "model": null, "needs_key": false}
 }
 COP_KEY_TYPES = ["none", "env", "secret"]
 COP_CONTEXT_CHARS = 6000
@@ -47,7 +48,7 @@ fn cop_configured(cfg) {
 fn cop_config_problems(ai) {
   problems = []
   p = ai["provider"]
-  if blank(p) { return ["ai.provider is required (openai, azure, anthropic or ollama)"] }
+  if blank(p) { return ["ai.provider is required (openai, azure, anthropic, ollama or killer)"] }
   if COP_PROVIDERS[p] == null { return [f"ai.provider must be one of {join(sorted(keys(COP_PROVIDERS)), ', ')}"] }
   d = COP_PROVIDERS[p]
   if blank(ai["url"]) && blank(d["url"]) { push(problems, f"ai.url is required for provider {p}") }
@@ -480,6 +481,7 @@ fn cop_reply_text(ai, resp) {
 }
 
 fn cop_call(cfg, ai, messages) {
+  if ai["provider"] == "killer" { return cop_killer_call(ai, messages) }
   req = cop_request(ai, messages, cop_api_key(cfg, ai))
   resp = null
   try { resp = http_request(req) } catch e { throw f"cannot reach the AI provider at {ai['url']}: " + first_line(str(e)) }
@@ -498,6 +500,35 @@ fn cop_call(cfg, ai, messages) {
     throw f"the AI provider answered HTTP {resp['status']}: {msg}"
   }
   return cop_reply_text(ai, parsed)
+}
+
+# provider "killer": Killer's own GGUF inference engine (llm_chat), in this process. No server, no network.
+# ai.model is a .gguf path, or a file name / stem under ~/.killer/models.
+fn cop_killer_model(ai) {
+  m = expand_home(str(ai["model"]))
+  if is_file(m) { return m }
+  dir = home_dir() + "/.killer/models/"
+  for c in [m, m + ".gguf"] {
+    if is_file(dir + c) { return dir + c }
+  }
+  throw f"ai.model {ai['model']} is not a .gguf file (give a path, or a file name in ~/.killer/models)"
+}
+
+fn cop_killer_prompt(messages) {
+  system = ""
+  parts = []
+  for m in messages {
+    if m["role"] == "system" { system = m["content"] } else { push(parts, m["content"]) }
+  }
+  return (system == "" ? "" : system + "\n\n") + join(parts, "\n\n") + "\n\nAnswer with the JSON object only."
+}
+
+fn cop_killer_call(ai, messages) {
+  if !has_builtin("llm_chat") { throw "this Killer build has no native inference (llm_chat); use another ai.provider" }
+  path = cop_killer_model(ai)
+  try { return str(llm_chat(path, cop_killer_prompt(messages), ai["max_tokens"])) } catch e {
+    throw "the Killer model failed: " + first_line(str(e))
+  }
 }
 
 # ---- replies -------------------------------------------------------------------------------------

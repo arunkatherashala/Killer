@@ -315,5 +315,5 @@ async fn ai_summarize(confirmed) {
 }
 
 fn ai_is_local(st) {
-    return st["provider"] == "ollama" || contains(str(st["url"]), "localhost") || contains(str(st["url"]), "127.0.0.1")
+    return st["provider"] == "killer" || st["provider"] == "ollama" || contains(str(st["url"]), "localhost") || contains(str(st["url"]), "127.0.0.1")
 }

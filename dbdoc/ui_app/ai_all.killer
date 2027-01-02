@@ -24,16 +24,16 @@ async fn ai_status(force) {
 
 # Shown instead of an answer when no provider is set up. Nothing breaks; it says exactly what to add.
 fn ai_setup_hint(st, on_retry) {
-    local = json_stringify({"ai": {"provider": "ollama", "model": "llama3.1"}}, 2)
+    local = json_stringify({"ai": {"provider": "killer", "model": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"}}, 2)
     hosted = json_stringify({"ai": {"provider": "openai", "model": "gpt-4o-mini", "api_key": {"type": "env", "var": "OPENAI_API_KEY"}}}, 2)
     where = st["config_path"] ? str(st["config_path"]) : "your dbdoc config file"
     kids = [el("div", {"class": "ai-hint-h"}, [ai_spark(), "The AI assistant is not set up yet"])]
     if st["error"] { push(kids, q_msg("err", str(st["error"]))) }
-    push(kids, el("div", {"text": "Add an \"ai\" section to " + where + ". A local model (Ollama) keeps everything on this machine:"}))
+    push(kids, el("div", {"text": "Add an \"ai\" section to " + where + ". Killer's own engine runs a .gguf model in dbdoc itself (file in ~/.killer/models or a full path) - no server, nothing leaves this machine:"}))
     push(kids, el("pre", {"class": "ai-code", "text": local}))
     push(kids, el("div", {"text": "Or a hosted, OpenAI-compatible model. The key is read from an environment variable and never stored in the file:"}))
     push(kids, el("pre", {"class": "ai-code", "text": hosted}))
-    push(kids, q_muted("Providers: ollama, openai (also any OpenAI-compatible url), azure, anthropic. Only table and column names, types and keys are sent - never row data (Summarize asks first)."))
+    push(kids, q_muted("Providers: killer (built in, local .gguf), ollama, openai (also any OpenAI-compatible url), azure, anthropic. Only table and column names, types and keys are sent - never row data (Summarize asks first)."))
     btn = el("button", {"class": "primary", "text": "Check again", "onclick": fn(e) {
         AI["status"] = null
         on_retry()

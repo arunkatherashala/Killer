@@ -489,12 +489,15 @@ The matching `*.local.json` file is merged on top.
 | `workgroup`, `catalog`, `output` | Athena settings (`output` is an `s3://` results location) |
 | `tools.dbeaver`, `tools.compass` | Paths to the desktop apps if they are not on PATH |
 | `tools.sqlcmd` | Path to `sqlcmd` (SQL Server targets) if it is not on PATH |
-| `ai.provider` | AI assistant: `ollama` (local), `openai`, `azure` or `anthropic`. Without it, nothing is sent anywhere |
-| `ai.model`, `ai.url` | Model name and API base URL (defaults per provider, e.g. Ollama at `http://localhost:11434`) |
+| `ai.provider` | AI assistant: `killer` (built in, local), `ollama` (local), `openai`, `azure` or `anthropic`. Without it, nothing is sent anywhere |
+| `ai.model`, `ai.url` | Model name and API base URL (defaults per provider, e.g. Ollama at `http://localhost:11434`). For `killer`, a `.gguf` path or a file name in `~/.killer/models` |
 | `ai.api_key` | Never the key itself: `{"type":"env","var":"OPENAI_API_KEY"}` or `{"type":"secret","secret_id":"..."}` |
 | `ai.send_samples` | `true` also sends 3 sample rows per table (default `false`: schema and row counts only) |
 
-A local, private assistant: `"ai": {"provider": "ollama", "model": "llama3.1"}`.
+A local, private assistant with nothing else to install:
+`"ai": {"provider": "killer", "model": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"}`. Killer's own inference engine
+runs the model inside dbdoc (llama, mistral and qwen2 GGUF models). Or use Ollama:
+`"ai": {"provider": "ollama", "model": "llama3.1"}`.
 
 ## Use
 
