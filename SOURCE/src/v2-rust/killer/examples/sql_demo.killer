@@ -1,0 +1,43 @@
+# SQL in Killer, via the embedded SQLite engine (real SQLite through rusqlite).
+#
+# Build a binary with SQLite enabled, then run:
+#   cargo build --release --features sqlite --bin killer_super
+#   ./target/release/killer_super --run examples/sql_demo.killer
+#
+# This proves the features sometimes assumed missing are all present:
+# CREATE TABLE / CREATE INDEX, transactions, bound parameters, UNION, and
+# window functions. (DuckDB is also available with --features duckdb for
+# analytics: conn_open("duckdb::memory:").)
+
+h = conn_open("sqlite::memory:")
+
+conn_exec(h, "CREATE TABLE sales (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER)")
+conn_exec(h, "CREATE INDEX idx_region ON sales(region)")
+
+# A transaction: these inserts commit together.
+conn_exec(h, "BEGIN")
+conn_exec(h, "INSERT INTO sales (region, amount) VALUES (?, ?)", ["west", 100])
+conn_exec(h, "INSERT INTO sales (region, amount) VALUES (?, ?)", ["west", 300])
+conn_exec(h, "INSERT INTO sales (region, amount) VALUES (?, ?)", ["east", 250])
+conn_exec(h, "COMMIT")
+
+# Aggregate with GROUP BY.
+println("-- totals by region --")
+rows = conn_query(h, "SELECT region, SUM(amount) AS total FROM sales GROUP BY region ORDER BY region")
+for r in rows {
+  println(r["region"] + ": " + str(r["total"]))
+}
+
+# UNION (duplicates removed).
+u = conn_query(h, "SELECT 'a' AS k UNION SELECT 'b' UNION SELECT 'a'")
+println("-- union distinct rows: " + str(len(u)))
+
+# Window function: rank amounts within each region.
+println("-- window: rank within region --")
+w = conn_query(h, "SELECT region, amount, ROW_NUMBER() OVER (PARTITION BY region ORDER BY amount DESC) AS rnk FROM sales ORDER BY region, rnk")
+for r in w {
+  println(r["region"] + " #" + str(r["rnk"]) + " = " + str(r["amount"]))
+}
+
+conn_close(h)
+println("ok")
