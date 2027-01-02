@@ -1,0 +1,372 @@
+# Snowflake browser sign-in (auth type "sso", Snowflake's EXTERNALBROWSER authenticator).
+#
+#   1. POST /session/authenticator-request -> the identity provider's sign-in URL and a proof key
+#   2. dbdoc opens that URL in the browser and listens on 127.0.0.1:<random port>; after sign-in the
+#      browser hands a one-time token to that port
+#   3. POST /session/v1/login-request with the token and proof key -> a session token (about an hour)
+#      and a master token (about four hours) that renews it
+#
+# The SQL API v2 does not take session tokens, so SSO targets run statements through the session API
+# (/queries/v1/query-request), in the JSON result format. Session tokens are kept in memory and, unless
+# auth.cache is false, in <dbdoc home>/snowflake_sso/ so each command does not open the browser again.
+
+SF_SSO_SESSIONS = {}
+SF_SSO_LOGIN_WAIT_S = 180
+SF_SSO_SEQ = {"n": 0}
+
+fn sf_sso_is(target) {
+  return target["type"] == "snowflake" && wh_auth_type(target) in ["sso", "externalbrowser"]
+}
+
+fn sf_sso_account(target) {
+  if !blank(target["account"]) {
+    a = str(target["account"])
+    i = index_of(a, ".")
+    if i >= 0 { a = slice(a, 0, i) }
+    return a
+  }
+  h = wh_url_host(target["endpoint"])
+  i = index_of(h, ".")
+  if i >= 0 { h = slice(h, 0, i) }
+  return h
+}
+
+fn sf_sso_user(target) {
+  u = target["user"]
+  if blank(u) && type(target["auth"]) == "dict" { u = target["auth"]["user"] }
+  if blank(u) { throw "Snowflake SSO needs \"user\" on the target (your Snowflake login name)" }
+  return str(u)
+}
+
+fn sf_sso_key(target) {
+  return lower(sf_base(target)) + "|" + lower(sf_sso_user(target)) + "|" + lower(str(target["role"])) + "|" + lower(str(target["warehouse"])) + "|" + lower(str(target["database"])) + "|" + lower(str(target["schema"]))
+}
+
+fn sf_sso_use_cache(target) {
+  a = target["auth"]
+  return !(type(a) == "dict" && a["cache"] == false)
+}
+
+fn sf_sso_cache_file(target) {
+  return pathJoin(pathJoin(dbdoc_dir(), "snowflake_sso"), slice(sha256(sf_sso_key(target)), 0, 24) + ".json")
+}
+
+fn sf_sso_headers(token) {
+  return {
+    "Authorization": "Snowflake Token=\"" + token + "\"",
+    "Content-Type": "application/json",
+    "Accept": "application/snowflake",
+    "User-Agent": "dbdoc/" + DBDOC_VERSION
+  }
+}
+
+fn sf_sso_plain_headers() {
+  return {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "dbdoc/" + DBDOC_VERSION}
+}
+
+fn sf_sso_fail(what, r) {
+  j = r["json"]
+  if type(j) == "dict" && !blank(j["message"]) {
+    code = blank(j["code"]) ? "" : " (" + str(j["code"]) + ")"
+    return f"Snowflake {what}: " + wh_short(j["message"]) + code
+  }
+  st = r["status"]
+  return f"Snowflake {what} answered {st}: " + wh_short(r["body"])
+}
+
+# ---- the browser callback ------------------------------------------------------------------------
+
+fn sf_sso_param(query, name) {
+  for part in split(str(query), "&") {
+    i = index_of(part, "=")
+    if i > 0 && slice(part, 0, i) == name { return url_decode(replace(slice(part, i + 1, len(part)), "+", " ")) }
+  }
+  return null
+}
+
+fn sf_sso_reply(conn, status, origin, body, extra=null) {
+  h = "HTTP/1.1 " + status + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + str(len(bytes(body))) + "\r\n"
+  if !blank(origin) { h = h + "Access-Control-Allow-Origin: " + origin + "\r\nVary: Origin\r\n" }
+  if extra != null { h = h + extra }
+  try { sock_send(conn, h + "\r\n" + body) } catch e { }
+}
+
+SF_SSO_DONE_PAGE = "<!doctype html><html><head><meta charset=\"utf-8\"><title>dbdoc</title></head><body style=\"font-family:sans-serif;margin:3em\"><h2>dbdoc: signed in to Snowflake</h2><p>You can close this tab and go back to dbdoc.</p></body></html>"
+
+# One HTTP request on an accepted connection -> the token it carries, or null (preflight, favicon, ...).
+fn sf_sso_take(conn) {
+  first = sock_recv_line(conn, 15000)
+  if blank(first) { return null }
+  parts = split(trim(first), " ")
+  method = upper(parts[0])
+  target_path = len(parts) > 1 ? parts[1] : "/"
+  headers = {}
+  line = sock_recv_line(conn, 15000)
+  while line != null && trim(line) != "" {
+    c = index_of(line, ":")
+    if c > 0 { headers[lower(trim(slice(line, 0, c)))] = trim(slice(line, c + 1, len(line))) }
+    line = sock_recv_line(conn, 15000)
+  }
+  origin = headers["origin"]
+  if method == "OPTIONS" {
+    allow = headers["access-control-request-headers"]
+    extra = "Access-Control-Allow-Methods: POST, GET\r\nAccess-Control-Max-Age: 86400\r\n"
+    if !blank(allow) { extra = extra + "Access-Control-Allow-Headers: " + allow + "\r\n" }
+    sf_sso_reply(conn, "200 OK", origin, "", extra)
+    return null
+  }
+  token = null
+  q = index_of(target_path, "?")
+  if q >= 0 { token = sf_sso_param(slice(target_path, q + 1, len(target_path)), "token") }
+  if token == null && method == "POST" {
+    n = int(headers["content-length"] == null ? "0" : headers["content-length"])
+    body = ""
+    while len(body) < n {
+      chunk = sock_recv(conn, n - len(body), 15000)
+      if chunk == null || chunk == "" { break }
+      body = body + chunk
+    }
+    try {
+      j = json_parse(body)
+      if type(j) == "dict" { token = j["token"] }
+    } catch e { token = sf_sso_param(body, "token") }
+  }
+  if blank(token) {
+    sf_sso_reply(conn, "404 Not Found", origin, "")
+    return null
+  }
+  sf_sso_reply(conn, "200 OK", origin, SF_SSO_DONE_PAGE)
+  return token
+}
+
+fn sf_sso_wait_token(listener, deadline) {
+  while time_ms() < deadline {
+    conn = tcp_accept(listener, 1000)
+    if conn == null { continue }
+    tok = null
+    try { tok = sf_sso_take(conn) } catch e { tok = null }
+    try { sock_close(conn) } catch e { }
+    if !blank(tok) { return tok }
+  }
+  return null
+}
+
+# ---- sign-in -------------------------------------------------------------------------------------
+
+fn sf_sso_client_env() {
+  oi = os_info()
+  return {"APPLICATION": "dbdoc", "OS": oi["os"], "OS_VERSION": oi["arch"]}
+}
+
+fn sf_sso_login_url(target) {
+  u = sf_base(target) + "/session/v1/login-request?request_id=" + uuid()
+  names = {"database": "databaseName", "schema": "schemaName", "warehouse": "warehouse", "role": "roleName"}
+  for k in ["database", "schema", "warehouse", "role"] {
+    if !blank(target[k]) { u = u + "&" + names[k] + "=" + url_encode(str(target[k])) }
+  }
+  return u
+}
+
+fn sf_sso_browser_login(target) {
+  base = sf_base(target)
+  user = sf_sso_user(target)
+  account = sf_sso_account(target)
+  listener = tcp_listen("127.0.0.1:0")
+  try {
+    addr = sock_addr(listener)
+    port = slice(addr, last_index_of(addr, ":") + 1, len(addr))
+    req = {"data": {"CLIENT_APP_ID": "dbdoc", "CLIENT_APP_VERSION": DBDOC_VERSION, "ACCOUNT_NAME": account, "LOGIN_NAME": user, "AUTHENTICATOR": "EXTERNALBROWSER", "BROWSER_MODE_REDIRECT_PORT": port}}
+    r = wh_http(target, "POST", base + "/session/authenticator-request?request_id=" + uuid(), sf_sso_plain_headers(), req, 60, 1)
+    j = r["json"]
+    if r["status"] != 200 || type(j) != "dict" || j["success"] != true { throw sf_sso_fail("SSO start", r) }
+    sso_url = j["data"]["ssoUrl"]
+    proof = j["data"]["proofKey"]
+    if blank(sso_url) { throw "Snowflake did not return an SSO sign-in URL; is SSO (SAML) set up for this account?" }
+    eprintln("dbdoc: opening the browser to sign in to Snowflake as " + user + " (waiting up to " + str(SF_SSO_LOGIN_WAIT_S) + "s)")
+    eprintln("  if no browser opens, go to: " + sso_url)
+    ui_open_browser(sso_url)
+    token = sf_sso_wait_token(listener, time_ms() + SF_SSO_LOGIN_WAIT_S * 1000)
+  } catch e {
+    try { sock_close(listener) } catch e2 { }
+    throw e
+  }
+  try { sock_close(listener) } catch e { }
+  if blank(token) { throw f"Snowflake SSO sign-in did not finish within {SF_SSO_LOGIN_WAIT_S}s" }
+  body = {"data": {"CLIENT_APP_ID": "dbdoc", "CLIENT_APP_VERSION": DBDOC_VERSION, "ACCOUNT_NAME": account, "LOGIN_NAME": user, "AUTHENTICATOR": "EXTERNALBROWSER", "TOKEN": token, "PROOF_KEY": proof, "CLIENT_ENVIRONMENT": sf_sso_client_env(), "SESSION_PARAMETERS": {"QUERY_TAG": SF_QUERY_TAG, "JDBC_QUERY_RESULT_FORMAT": "JSON", "PYTHON_CONNECTOR_QUERY_RESULT_FORMAT": "JSON", "ODBC_QUERY_RESULT_FORMAT": "JSON"}}}
+  lr = wh_http(target, "POST", sf_sso_login_url(target), sf_sso_plain_headers(), body, 60, 0)
+  lj = lr["json"]
+  if lr["status"] != 200 || type(lj) != "dict" || lj["success"] != true { throw sf_sso_fail("SSO sign-in", lr) }
+  d = lj["data"]
+  now = time_ms()
+  return {
+    "token": d["token"],
+    "master_token": d["masterToken"],
+    "expires": now + int(d["validityInSeconds"] == null ? 3600 : d["validityInSeconds"]) * 1000 - 60000,
+    "master_expires": now + int(d["masterValidityInSeconds"] == null ? 14400 : d["masterValidityInSeconds"]) * 1000 - 60000
+  }
+}
+
+fn sf_sso_renew(target, s) {
+  if blank(s["master_token"]) || time_ms() > s["master_expires"] { return null }
+  r = wh_http(target, "POST", sf_base(target) + "/session/token-request?requestId=" + uuid(), sf_sso_headers(s["master_token"]), {"oldSessionToken": s["token"], "requestType": "RENEW"}, 60, 0)
+  j = r["json"]
+  if r["status"] != 200 || type(j) != "dict" || j["success"] != true { return null }
+  d = j["data"]
+  now = time_ms()
+  out = {"token": d["sessionToken"], "master_token": s["master_token"], "expires": now + int(d["validityInSecondsST"] == null ? 3600 : d["validityInSecondsST"]) * 1000 - 60000, "master_expires": s["master_expires"]}
+  if !blank(d["masterToken"]) {
+    out["master_token"] = d["masterToken"]
+    if d["validityInSecondsMT"] != null { out["master_expires"] = now + int(d["validityInSecondsMT"]) * 1000 - 60000 }
+  }
+  return out
+}
+
+fn sf_sso_save(target, s) {
+  key = sf_sso_key(target)
+  SF_SSO_SESSIONS[key] = s
+  if !sf_sso_use_cache(target) { return null }
+  try {
+    f = sf_sso_cache_file(target)
+    mkdirp(pathJoin(dbdoc_dir(), "snowflake_sso"))
+    writeFile(f, json_stringify(s))
+  } catch e { }
+  return null
+}
+
+fn sf_sso_load(target) {
+  key = sf_sso_key(target)
+  s = SF_SSO_SESSIONS[key]
+  if s != null { return s }
+  if !sf_sso_use_cache(target) { return null }
+  f = sf_sso_cache_file(target)
+  if !file_exists(f) { return null }
+  try {
+    s = json_parse(readFile(f))
+    if type(s) == "dict" && !blank(s["token"]) { return s }
+  } catch e { }
+  return null
+}
+
+fn sf_sso_forget(target) {
+  SF_SSO_SESSIONS[sf_sso_key(target)] = null
+  f = sf_sso_cache_file(target)
+  if file_exists(f) { try { remove_file(f) } catch e { } }
+}
+
+# A live session token, renewing it or signing in through the browser when needed.
+fn sf_sso_session(target, force=false) {
+  s = force ? null : sf_sso_load(target)
+  if s != null && time_ms() < s["expires"] { return s }
+  if s != null {
+    n = null
+    try { n = sf_sso_renew(target, s) } catch e { n = null }
+    if n != null {
+      sf_sso_save(target, n)
+      return n
+    }
+  }
+  s = sf_sso_browser_login(target)
+  sf_sso_save(target, s)
+  return s
+}
+
+# ---- statements ----------------------------------------------------------------------------------
+
+SF_SSO_EXPIRED = ["390112", "390114", "390111"]
+SF_SSO_RUNNING = ["333333", "333334"]
+
+fn sf_sso_post_query(target, s, sql, request_id, timeout_s) {
+  SF_SSO_SEQ["n"] = SF_SSO_SEQ["n"] + 1
+  body = {"sqlText": sql, "asyncExec": false, "sequenceId": SF_SSO_SEQ["n"], "querySubmissionTime": time_ms(), "isInternal": false, "parameters": {"QUERY_TAG": SF_QUERY_TAG, "STATEMENT_TIMEOUT_IN_SECONDS": int(timeout_s)}}
+  url = sf_base(target) + "/queries/v1/query-request?requestId=" + request_id + "&request_guid=" + uuid()
+  return wh_http(target, "POST", url, sf_sso_headers(s["token"]), body, 60, 0)
+}
+
+fn sf_sso_code(r) {
+  j = r["json"]
+  if type(j) != "dict" || j["code"] == null { return "" }
+  return str(j["code"])
+}
+
+fn sf_sso_abort(target, s, sql, request_id) {
+  try { wh_http(target, "POST", sf_base(target) + "/queries/v1/abort-request?requestId=" + uuid(), sf_sso_headers(s["token"]), {"sqlText": sql, "requestId": request_id}, 15, 0) } catch e { }
+}
+
+# JSON result chunks hold rows without the surrounding brackets: ["a","b"],["c","d"]
+fn sf_sso_chunk(target, d, c, deadline) {
+  h = {}
+  if type(d["chunkHeaders"]) == "dict" {
+    for k in keys(d["chunkHeaders"]) { h[k] = d["chunkHeaders"][k] }
+  } else if !blank(d["qrmk"]) {
+    h["x-amz-server-side-encryption-customer-algorithm"] = "AES256"
+    h["x-amz-server-side-encryption-customer-key"] = d["qrmk"]
+  }
+  r = http_request({"method": "GET", "url": c["url"], "headers": h, "timeout": wh_call_timeout(deadline, 60), "retries": 2})
+  if int(r["status"]) != 200 { throw "Snowflake result chunk download answered " + str(r["status"]) }
+  text = trim(str(r["body"]))
+  if starts_with(text, "[[") || text == "[]" { return json_parse(text) }
+  return json_parse("[" + text + "]")
+}
+
+fn sf_sso_execute(cfg, name, target, sql, max_rows, timeout_s) {
+  s = sf_sso_session(target)
+  deadline = time_ms() + timeout_s * 1000
+  text = trim(str(sql))
+  while ends_with(text, ";") { text = trim(slice(text, 0, len(text) - 1)) }
+  request_id = uuid()
+  r = sf_sso_post_query(target, s, text, request_id, timeout_s)
+  if sf_sso_code(r) in SF_SSO_EXPIRED {
+    s = sf_sso_session(target, false)
+    if sf_sso_code(r) in SF_SSO_EXPIRED {
+      sf_sso_forget(target)
+      s = sf_sso_session(target, true)
+    }
+    request_id = uuid()
+    r = sf_sso_post_query(target, s, text, request_id, timeout_s)
+  }
+  wait = 200
+  while sf_sso_code(r) in SF_SSO_RUNNING {
+    if time_ms() > deadline {
+      sf_sso_abort(target, s, text, request_id)
+      throw f"Snowflake statement did not finish within {timeout_s}s and was cancelled"
+    }
+    sleep_ms(wait)
+    if wait < 2000 { wait = wait * 2 }
+    u = r["json"]["data"]["getResultUrl"]
+    if blank(u) { throw "Snowflake said the statement is still running but gave no result URL" }
+    r = wh_http(target, "GET", sf_base(target) + u, sf_sso_headers(s["token"]), null, wh_call_timeout(deadline, 60), 2)
+  }
+  j = r["json"]
+  if r["status"] != 200 || type(j) != "dict" { throw sf_error(r) }
+  if j["success"] != true { throw sf_sso_fail("query", r) }
+  d = j["data"]
+  fmt = lower(str(d["queryResultFormat"]))
+  if fmt == "arrow" { throw "Snowflake sent the result in Arrow format; dbdoc reads JSON results only" }
+  row_type = type(d["rowtype"]) == "array" ? d["rowtype"] : []
+  data = []
+  if type(d["rowset"]) == "array" { for row in d["rowset"] { push(data, row) } }
+  chunks = type(d["chunks"]) == "array" ? d["chunks"] : []
+  read = 0
+  while read < len(chunks) && len(data) <= max_rows {
+    if time_ms() > deadline { throw f"Snowflake results did not arrive within {timeout_s}s" }
+    for row in sf_sso_chunk(target, d, chunks[read], deadline) { push(data, row) }
+    read = read + 1
+  }
+  names = []
+  types = []
+  casts = []
+  for c in row_type {
+    push(names, c["name"])
+    push(types, sf_type_text(c))
+    push(casts, sf_cast_kind(c))
+  }
+  total = d["total"]
+  if total == null { total = len(data) }
+  out = wh_rows_result(names, types, casts, data, max_rows, int(total))
+  out["handle"] = d["queryId"]
+  notes = []
+  if len(chunks) > 0 { push(notes, str(len(chunks) + 1) + " result chunks" + (read < len(chunks) ? f" (read {read + 1})" : "")) }
+  if d["queryId"] != null { push(notes, "query " + str(d["queryId"])) }
+  if len(notes) > 0 { out["note"] = join(notes, ", ") }
+  return out
+}
