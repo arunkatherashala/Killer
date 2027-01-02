@@ -1,0 +1,602 @@
+# Schema-aware SQL autocomplete engine. Pure Killer (no DOM, no JS string methods) so it runs in the
+# browser (compiled by `killer js`) and in `killer test` (tests/test_ac.killer).
+#
+# ac_complete(text, pos, sc) -> {"from", "to", "mode", "items": [{"text", "ins", "kind", "detail"}], "need": [tables]}
+#   sc = {"dialect": target type, "tables": [{schema, name, kind}], "cols": {q_tkey: [names]}, "fks": [fk] or null}
+#   fk = {"schema", "table", "columns": [..], "ref_schema", "ref_table", "ref_columns": [..]}
+#   "need" lists scope tables whose columns are not in sc["cols"] yet (the caller loads them and asks again).
+
+AC_MAX_ITEMS = 60
+
+AC_STMT_KW = ["SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM", "EXPLAIN", "SHOW", "DESCRIBE", "VALUES"]
+AC_AFTER_TABLE_KW = ["WHERE", "JOIN", "LEFT JOIN", "INNER JOIN", "RIGHT JOIN", "FULL JOIN", "CROSS JOIN", "ON", "USING", "AS", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "UNION ALL", "UNION"]
+AC_EXPR_KW = ["AND", "OR", "NOT", "IN", "IS NULL", "IS NOT NULL", "LIKE", "BETWEEN", "EXISTS", "CASE", "WHEN", "THEN", "ELSE", "END", "AS", "DISTINCT", "NULL", "TRUE", "FALSE", "FROM", "WHERE", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "ASC", "DESC", "OVER", "PARTITION BY", "JOIN", "LEFT JOIN", "ON"]
+AC_ALL_KW = ["select", "from", "where", "and", "or", "not", "in", "is", "null", "as", "on", "join", "left", "right", "inner", "outer", "full", "cross", "group", "by", "order", "having", "limit", "offset", "union", "all", "distinct", "case", "when", "then", "else", "end", "with", "asc", "desc", "between", "like", "ilike", "exists", "over", "partition", "show", "describe", "explain", "values", "true", "false", "lateral", "using", "natural", "fetch", "first", "next", "rows", "only", "interval", "filter", "window", "except", "intersect", "nulls", "last", "recursive", "any", "some", "cast", "top", "set", "update", "delete", "insert", "into", "qualify", "returning"]
+# Words after which a table name is expected.
+AC_TABLE_KW = ["from", "join", "update", "into", "table", "describe"]
+# Words that start an expression: columns, functions and expression keywords are suggested after them.
+AC_EXPR_START = ["select", "where", "and", "or", "not", "on", "by", "having", "set", "when", "then", "else", "case", "distinct", "between", "like", "ilike", "in", "is", "returning", "qualify", "over", "partition", "using", "all"]
+AC_CLAUSE_END = ["where", "group", "order", "having", "limit", "offset", "union", "except", "intersect", "select", "window", "qualify", "fetch", "returning", "set", "values"]
+
+AC_FN_COMMON = ["count", "sum", "avg", "min", "max", "coalesce", "nullif", "cast", "lower", "upper", "length", "substring", "trim", "replace", "round", "abs", "floor", "ceil", "row_number", "rank", "dense_rank", "lag", "lead", "first_value", "last_value", "current_date", "current_timestamp"]
+AC_FN_DIALECT = {
+  "postgres": ["now", "date_trunc", "extract", "to_char", "to_date", "age", "string_agg", "array_agg", "json_agg", "jsonb_agg", "jsonb_build_object", "json_build_object", "generate_series", "split_part", "regexp_replace", "concat", "greatest", "least", "ilike", "unnest", "percentile_cont", "date_part", "make_interval"],
+  "duckdb": ["now", "date_trunc", "date_diff", "date_part", "strftime", "strptime", "string_agg", "list", "array_agg", "list_agg", "struct_pack", "unnest", "regexp_matches", "regexp_replace", "split_part", "concat", "greatest", "least", "read_csv_auto", "read_parquet", "read_json_auto", "epoch_ms", "median", "quantile_cont", "approx_count_distinct"],
+  "sqlite": ["datetime", "date", "time", "julianday", "strftime", "unixepoch", "ifnull", "iif", "group_concat", "instr", "substr", "printf", "json_extract", "json_object", "json_group_array", "typeof", "random", "total"],
+  "mysql": ["now", "curdate", "date_format", "datediff", "date_add", "date_sub", "str_to_date", "unix_timestamp", "from_unixtime", "ifnull", "if", "group_concat", "concat", "concat_ws", "json_extract", "json_object", "greatest", "least", "instr", "locate"],
+  "sqlserver": ["getdate", "sysdatetime", "dateadd", "datediff", "datepart", "format", "convert", "isnull", "iif", "string_agg", "len", "charindex", "left", "right", "newid", "try_cast", "eomonth"],
+  "clickhouse": ["now", "today", "toDate", "toDateTime", "toStartOfDay", "toStartOfHour", "toStartOfMonth", "formatDateTime", "uniq", "uniqExact", "groupArray", "arrayJoin", "quantile", "countIf", "sumIf", "avgIf", "any", "argMax", "argMin", "ifNull", "multiIf", "toString", "JSONExtractString"],
+  "snowflake": ["current_timestamp", "dateadd", "datediff", "date_trunc", "to_date", "to_timestamp", "iff", "ifnull", "nvl", "listagg", "array_agg", "object_construct", "parse_json", "flatten", "try_cast", "split_part", "approx_count_distinct", "median", "zeroifnull"],
+  "bigquery": ["current_timestamp", "date_trunc", "timestamp_trunc", "date_diff", "timestamp_diff", "format_date", "parse_date", "safe_cast", "ifnull", "if", "string_agg", "array_agg", "unnest", "struct", "approx_count_distinct", "countif", "json_extract_scalar", "regexp_contains", "generate_date_array"],
+  "athena": ["now", "date_trunc", "date_diff", "date_add", "date_format", "date_parse", "from_iso8601_timestamp", "to_unixtime", "from_unixtime", "approx_distinct", "approx_percentile", "array_agg", "map_agg", "element_at", "cardinality", "split", "regexp_like", "json_extract_scalar", "try_cast", "if"],
+  "trino": ["now", "date_trunc", "date_diff", "date_add", "date_format", "date_parse", "from_iso8601_timestamp", "to_unixtime", "from_unixtime", "approx_distinct", "approx_percentile", "array_agg", "map_agg", "element_at", "cardinality", "split", "regexp_like", "json_extract_scalar", "try_cast", "if"],
+  "databricks": ["now", "current_timestamp", "date_trunc", "datediff", "date_add", "date_format", "to_date", "to_timestamp", "collect_list", "collect_set", "explode", "array_contains", "approx_count_distinct", "percentile_approx", "nvl", "ifnull", "if", "get_json_object", "from_json", "concat_ws"],
+  "oracle": ["sysdate", "systimestamp", "to_char", "to_date", "to_number", "nvl", "nvl2", "decode", "trunc", "add_months", "months_between", "listagg", "instr", "substr", "regexp_like", "rownum"],
+  "kore": []
+}
+# Types that reuse another dialect's function list.
+AC_DIALECT_ALIAS = {"s3": "duckdb", "iceberg": "duckdb", "odbc": "postgres"}
+
+fn ac_dialect_fns(dialect) {
+  d = AC_DIALECT_ALIAS[dialect] == null ? dialect : AC_DIALECT_ALIAS[dialect]
+  extra = AC_FN_DIALECT[d]
+  out = []
+  seen = {}
+  for f in concat(extra == null ? [] : extra, AC_FN_COMMON) {
+    if !seen[lower(f)] {
+      seen[lower(f)] = true
+      push(out, f)
+    }
+  }
+  return out
+}
+
+fn ac_word_ch(c) {
+  if c == null || c == "" { return false }
+  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c == "_" || c == "$" || c > "~"
+}
+
+fn ac_ws(c) { return c == " " || c == "\n" || c == "\t" || c == "\r" }
+
+# Tokens {"k": ws|c|s|q|w|p, "v": text, "p": start}. q = quoted identifier ("x", `x`, [x]); "n" on w/q = bare name.
+# Works on a char array: indexing a JS string from `killer js` rescans it each time (see killer_js_bugs.md).
+fn ac_tokens(text) {
+  s = split(text, "")
+  out = []
+  n = len(s)
+  i = 0
+  while i < n {
+    c = s[i]
+    nx = i + 1 < n ? s[i + 1] : ""
+    j = i + 1
+    k = "p"
+    if ac_ws(c) {
+      while j < n && ac_ws(s[j]) { j += 1 }
+      k = "ws"
+    } else if c == "-" && nx == "-" {
+      while j < n && s[j] != "\n" { j += 1 }
+      k = "c"
+    } else if c == "/" && nx == "*" {
+      j = i + 2
+      while j < n && !(s[j] == "*" && j + 1 < n && s[j + 1] == "/") { j += 1 }
+      j = j + 2 > n ? n : j + 2
+      k = "c"
+    } else if c == "'" || c == "\"" || c == "`" || c == "[" {
+      close = c == "[" ? "]" : c
+      while j < n {
+        if s[j] == close {
+          if close != "]" && j + 1 < n && s[j + 1] == close {
+            j += 2
+            continue
+          }
+          j += 1
+          break
+        }
+        j += 1
+      }
+      k = c == "'" ? "s" : "q"
+    } else if ac_word_ch(c) {
+      while j < n && ac_word_ch(s[j]) { j += 1 }
+      k = "w"
+    }
+    t = {"k": k, "v": join(slice(s, i, j), ""), "p": i}
+    if k == "w" { t["n"] = t["v"] }
+    if k == "q" {
+      inner = join(slice(s, i + 1, j), "")
+      if len(inner) > 0 && inner[len(inner) - 1] == (c == "[" ? "]" : c) { inner = slice(inner, 0, len(inner) - 1) }
+      t["n"] = inner
+    }
+    push(out, t)
+    i = j
+  }
+  return out
+}
+
+fn ac_is_name(t) { return t != null && (t["k"] == "w" || t["k"] == "q") }
+
+fn ac_lw(t) { return t != null && t["k"] == "w" ? lower(t["v"]) : "" }
+
+fn ac_is_kw(t) { return t != null && t["k"] == "w" && contains(AC_ALL_KW, lower(t["v"])) }
+
+fn ac_tkey(schema, name) { return lower((schema ? schema + "." : "") + name) }
+
+# Significant tokens (no whitespace/comments) of the statement around pos (statements split by ';').
+fn ac_statement(toks, pos) {
+  cur = []
+  for t in toks {
+    if t["k"] == "ws" || t["k"] == "c" { continue }
+    if t["v"] == ";" {
+      if t["p"] >= pos { return cur }
+      cur = []
+      continue
+    }
+    push(cur, t)
+  }
+  return cur
+}
+
+# Table references in a statement: [{"schema", "name", "alias", "p"}] plus CTE names.
+fn ac_scope(st) {
+  refs = []
+  ctes = []
+  n = len(st)
+  in_from = false
+  i = 0
+  while i < n {
+    t = st[i]
+    lw = ac_lw(t)
+    if lw == "with" || (t["v"] == "," && !in_from && len(ctes) > 0) {
+      if i + 2 < n && ac_is_name(st[i + 1]) && ac_lw(st[i + 2]) == "as" { push(ctes, st[i + 1]["n"]) }
+      if lw == "with" && i + 1 < n && ac_lw(st[i + 1]) == "recursive" && i + 3 < n && ac_is_name(st[i + 2]) && ac_lw(st[i + 3]) == "as" { push(ctes, st[i + 2]["n"]) }
+    }
+    if lw == "from" || lw == "join" || lw == "update" || lw == "into" { in_from = lw == "from" || lw == "join" }
+    else if contains(AC_CLAUSE_END, lw) || lw == "on" || t["v"] == ")" { in_from = false }
+    if lw == "from" || lw == "join" || lw == "update" || lw == "into" || (t["v"] == "," && in_from) {
+      j = i + 1
+      if j < n && ac_is_name(st[j]) && !ac_is_kw(st[j]) {
+        parts = [st[j]["n"]]
+        last = j
+        while last + 2 < n && st[last + 1]["v"] == "." && ac_is_name(st[last + 2]) {
+          push(parts, st[last + 2]["n"])
+          last += 2
+        }
+        name = parts[len(parts) - 1]
+        schema = len(parts) > 1 ? parts[len(parts) - 2] : ""
+        a = last + 1 < n ? st[last + 1] : null
+        if a != null && ac_lw(a) == "as" { a = last + 2 < n ? st[last + 2] : null }
+        alias = ""
+        if a != null && ac_is_name(a) && !ac_is_kw(a) { alias = a["n"] }
+        push(refs, {"schema": schema, "name": name, "alias": alias, "p": st[j]["p"]})
+      }
+    }
+    i += 1
+  }
+  return {"refs": refs, "ctes": ctes}
+}
+
+# Finds the schema table for a reference (schema optional; case-insensitive).
+fn ac_find_table(tables, schema, name) {
+  ln = lower(name)
+  ls = lower(str(schema == null ? "" : schema))
+  hit = null
+  for t in tables {
+    if lower(str(t["name"])) != ln { continue }
+    if ls != "" && lower(str(t["schema"] == null ? "" : t["schema"])) != ls { continue }
+    if hit == null { hit = t }
+  }
+  return hit
+}
+
+fn ac_ref_label(r) { return r["alias"] != "" ? r["alias"] : r["name"] }
+
+fn ac_ref_key(r) { return lower(ac_ref_label(r)) }
+
+# Resolved scope: [{"ref", "table" (schema row or null), "key" (cols cache key)}].
+fn ac_resolve(scope, sc) {
+  out = []
+  for r in scope["refs"] {
+    t = ac_find_table(sc["tables"], r["schema"], r["name"])
+    key = t == null ? ac_tkey(r["schema"], r["name"]) : ac_tkey(t["schema"], t["name"])
+    push(out, {"ref": r, "table": t, "key": key})
+  }
+  return out
+}
+
+fn ac_cols_of(sc, e) {
+  c = sc["cols"][e["key"]]
+  return c
+}
+
+fn ac_needs_quote(name, dialect) {
+  if !regex_match(name, "^[A-Za-z_][A-Za-z0-9_$]*$") { return true }
+  if contains(AC_ALL_KW, lower(name)) { return true }
+  if (dialect == "postgres" || dialect == "odbc") && lower(name) != name { return true }
+  return false
+}
+
+fn ac_quote(name, dialect) {
+  if !ac_needs_quote(name, dialect) { return name }
+  if dialect == "mysql" || dialect == "bigquery" || dialect == "databricks" || dialect == "clickhouse" { return "`" + replace(name, "`", "``") + "`" }
+  if dialect == "sqlserver" { return "[" + replace(name, "]", "]]") + "]" }
+  return "\"" + replace(name, "\"", "\"\"") + "\""
+}
+
+AC_DEFAULT_SCHEMAS = ["", "public", "main", "dbo"]
+
+# Whether table names should be inserted schema-qualified: ambiguous name or non-default schema
+# when the target shows more than one schema.
+fn ac_table_ins(t, sc, counts, multi) {
+  nm = ac_quote(t["name"], sc["dialect"])
+  s = str(t["schema"] == null ? "" : t["schema"])
+  if s == "" { return nm }
+  if counts[lower(t["name"])] > 1 || (multi && !contains(AC_DEFAULT_SCHEMAS, lower(s))) { return ac_quote(s, sc["dialect"]) + "." + nm }
+  return nm
+}
+
+fn ac_table_counts(tables) {
+  counts = {}
+  schemas = {}
+  for t in tables {
+    k = lower(str(t["name"]))
+    counts[k] = counts[k] == null ? 1 : counts[k] + 1
+    schemas[lower(str(t["schema"] == null ? "" : t["schema"]))] = true
+  }
+  return {"counts": counts, "multi": len(keys(schemas)) > 1}
+}
+
+# Short alias for a table: initials of its underscore parts (order_items -> oi), unique among used.
+fn ac_alias_for(name, used) {
+  a = ""
+  for p in split(lower(name), "_") { if p != "" && ac_word_ch(p[0]) && p[0] >= "a" && p[0] <= "z" { a = a + p[0] } }
+  if a == "" { a = "t" }
+  if contains(AC_ALL_KW, a) { a = a + "1" }
+  base = a
+  i = 2
+  while used[a] {
+    a = base + str(i)
+    i += 1
+  }
+  return a
+}
+
+fn ac_same_table(fk_schema, fk_table, e) {
+  if e["table"] == null { return lower(fk_table) == lower(e["ref"]["name"]) }
+  if lower(fk_table) != lower(str(e["table"]["name"])) { return false }
+  s = str(fk_schema == null ? "" : fk_schema)
+  return s == "" || lower(s) == lower(str(e["table"]["schema"] == null ? "" : e["table"]["schema"]))
+}
+
+fn ac_cond(a, acols, b, bcols, dialect) {
+  parts = []
+  i = 0
+  while i < len(acols) && i < len(bcols) {
+    push(parts, a + "." + ac_quote(acols[i], dialect) + " = " + b + "." + ac_quote(bcols[i], dialect))
+    i += 1
+  }
+  return join(parts, " AND ")
+}
+
+# JOIN conditions between `joined` and each other scope entry, from foreign keys (both directions).
+fn ac_fk_conditions(joined, others, sc) {
+  out = []
+  fks = sc["fks"] == null ? [] : sc["fks"]
+  d = sc["dialect"]
+  ja = ac_quote(ac_ref_label(joined["ref"]), d)
+  for o in others {
+    oa = ac_quote(ac_ref_label(o["ref"]), d)
+    for fk in fks {
+      if len(fk["ref_columns"]) == 0 { continue }
+      if ac_same_table(fk["schema"], fk["table"], joined) && ac_same_table(fk["ref_schema"], fk["ref_table"], o) {
+        push(out, ac_cond(ja, fk["columns"], oa, fk["ref_columns"], d))
+      } else if ac_same_table(fk["schema"], fk["table"], o) && ac_same_table(fk["ref_schema"], fk["ref_table"], joined) {
+        push(out, ac_cond(ja, fk["ref_columns"], oa, fk["columns"], d))
+      }
+    }
+  }
+  return out
+}
+
+fn ac_singular(name) {
+  l = lower(name)
+  if ends_with(l, "ies") && len(l) > 3 { return slice(l, 0, len(l) - 3) + "y" }
+  if ends_with(l, "ses") && len(l) > 3 { return slice(l, 0, len(l) - 2) }
+  if ends_with(l, "s") && len(l) > 1 { return slice(l, 0, len(l) - 1) }
+  return l
+}
+
+fn ac_has_col(cols, c) {
+  for x in cols { if lower(x) == c { return x } }
+  return null
+}
+
+# Name-based guesses when the target has no foreign keys (warehouses): a.<b>_id = b.id, shared *_id columns.
+fn ac_guess_conditions(joined, others, sc) {
+  out = []
+  d = sc["dialect"]
+  jc = ac_cols_of(sc, joined)
+  if jc == null { return out }
+  ja = ac_quote(ac_ref_label(joined["ref"]), d)
+  for o in others {
+    oc = ac_cols_of(sc, o)
+    if oc == null { continue }
+    oa = ac_quote(ac_ref_label(o["ref"]), d)
+    oid = ac_has_col(oc, "id")
+    jid = ac_has_col(jc, "id")
+    x = ac_has_col(jc, ac_singular(o["ref"]["name"]) + "_id")
+    if x != null && oid != null { push(out, ja + "." + ac_quote(x, d) + " = " + oa + "." + ac_quote(oid, d)) }
+    y = ac_has_col(oc, ac_singular(joined["ref"]["name"]) + "_id")
+    if y != null && jid != null { push(out, ja + "." + ac_quote(jid, d) + " = " + oa + "." + ac_quote(y, d)) }
+    for c in jc {
+      lc = lower(c)
+      if lc == "id" || !ends_with(lc, "_id") || lc == lower(str(x)) { continue }
+      z = ac_has_col(oc, lc)
+      if z != null { push(out, ja + "." + ac_quote(c, d) + " = " + oa + "." + ac_quote(z, d)) }
+    }
+  }
+  return out
+}
+
+# Tables linked by a foreign key to any scope entry: [{"table", "fk", "to" (scope entry), "dir"}].
+fn ac_related_tables(res, sc) {
+  out = []
+  fks = sc["fks"] == null ? [] : sc["fks"]
+  for e in res {
+    for fk in fks {
+      if ac_same_table(fk["schema"], fk["table"], e) {
+        t = ac_find_table(sc["tables"], fk["ref_schema"], fk["ref_table"])
+        if t != null { push(out, {"table": t, "to": e, "cols": fk["ref_columns"], "ocols": fk["columns"]}) }
+      }
+      if ac_same_table(fk["ref_schema"], fk["ref_table"], e) {
+        t2 = ac_find_table(sc["tables"], fk["schema"], fk["table"])
+        if t2 != null { push(out, {"table": t2, "to": e, "cols": fk["columns"], "ocols": fk["ref_columns"]}) }
+      }
+    }
+  }
+  return out
+}
+
+# Match score of candidate text against the typed word (0 = no match).
+fn ac_score(text, word) {
+  if word == "" { return 1 }
+  l = lower(text)
+  if starts_with(l, word) { return 100 }
+  # Prefix of an underscore / dot part: "cid" does not, "id" matches "customer_id" here.
+  for p in split(replace(l, ".", "_"), "_") { if p != "" && starts_with(p, word) { return 70 } }
+  if len(word) >= 2 && contains(l, word) { return 50 }
+  if len(word) >= 2 {
+    i = 0
+    for ch in split(l, "") {
+      if i < len(word) && ch == word[i] { i += 1 }
+    }
+    if i == len(word) { return 20 }
+  }
+  return 0
+}
+
+fn ac_kw_case(kw, typed) {
+  if typed != "" && lower(typed) == typed { return lower(kw) }
+  return kw
+}
+
+# Works out where the caret is: the word being typed, an optional qualifier before a dot, and the mode.
+fn ac_context(s, pos) {
+  b = pos
+  while b > 0 && ac_word_ch(s[b - 1]) { b -= 1 }
+  word = slice(s, b, pos)
+  toks = ac_tokens(s)
+  # Inside a string or comment: no completion.
+  for t in toks {
+    if (t["k"] == "s" || t["k"] == "c") && t["p"] < pos && t["p"] + len(t["v"]) > pos { return {"mode": "none", "from": b, "to": pos, "word": word} }
+    if t["k"] == "c" && t["p"] < pos && t["p"] + len(t["v"]) == pos && starts_with(t["v"], "--") { return {"mode": "none", "from": b, "to": pos, "word": word} }
+    if t["k"] == "s" && t["p"] < pos && t["p"] + len(t["v"]) == pos && (len(t["v"]) == 1 || t["v"][len(t["v"]) - 1] != "'") { return {"mode": "none", "from": b, "to": pos, "word": word} }
+  }
+  st = ac_statement(toks, pos)
+  before = filter(st, fn(t) { return t["p"] < b })
+  qual = []
+  if b > 0 && s[b - 1] == "." {
+    k = len(before) - 1
+    while k >= 1 && before[k]["v"] == "." && ac_is_name(before[k - 1]) {
+      qual = concat([before[k - 1]["n"]], qual)
+      k -= 2
+    }
+    before = slice(before, 0, k + 1)
+  }
+  prev = len(before) > 0 ? before[len(before) - 1] : null
+  plw = ac_lw(prev)
+  prev2 = len(before) > 1 ? before[len(before) - 2] : null
+  # Nearest clause keyword before the word at the same paren depth.
+  clause = ""
+  depth = 0
+  i = len(before) - 1
+  while i >= 0 {
+    t = before[i]
+    if t["v"] == ")" { depth += 1 }
+    else if t["v"] == "(" {
+      if depth == 0 { break }
+      depth -= 1
+    } else if depth == 0 {
+      lw = ac_lw(t)
+      if contains(["select", "from", "join", "where", "on", "group", "order", "having", "limit", "offset", "set", "update", "into", "values", "using", "with", "qualify", "returning", "window"], lw) {
+        clause = lw
+        break
+      }
+    }
+    i -= 1
+  }
+  mode = "expr"
+  if len(qual) > 0 { mode = "dot" }
+  else if prev == null { mode = "start" }
+  else if prev["v"] == "(" && len(before) == 1 { mode = "start" }
+  else if contains(AC_TABLE_KW, plw) { mode = "table" }
+  else if prev["v"] == "," && (clause == "from") { mode = "table" }
+  else if plw == "on" { mode = "on" }
+  else if (clause == "from" || clause == "join" || clause == "update" || clause == "into") && ac_is_name(prev) && !ac_is_kw(prev) { mode = clause == "join" ? "after_join" : "after_table" }
+  else if (clause == "from" || clause == "join") && plw == "as" { mode = "alias" }
+  else if clause == "limit" || clause == "offset" { mode = "none" }
+  else if prev["v"] == "(" && prev2 != null && ac_lw(prev2) == "as" && clause == "with" { mode = "start" }
+  # Keyword case follows what is typed, else the last keyword already in the statement.
+  hint = word
+  if hint == "" {
+    for t in before { if ac_is_kw(t) { hint = t["v"] } }
+  }
+  return {"mode": mode, "from": b, "to": pos, "word": word, "qual": qual, "st": st, "clause": clause, "hint": hint}
+}
+
+fn ac_add(items, text, ins, kind, detail, pri) {
+  push(items, {"text": text, "ins": ins, "kind": kind, "detail": detail == null ? "" : detail, "pri": pri})
+}
+
+fn ac_add_tables(items, sc, pri) {
+  tc = ac_table_counts(sc["tables"])
+  i = 0
+  for t in sc["tables"] {
+    i += 1
+    if i > 5000 { break }
+    sch = str(t["schema"] == null ? "" : t["schema"])
+    ac_add(items, t["name"], ac_table_ins(t, sc, tc["counts"], tc["multi"]), t["kind"] == null ? "table" : str(t["kind"]), sch, pri)
+  }
+}
+
+fn ac_add_columns(items, res, sc, need, pri) {
+  counts = {}
+  for e in res {
+    cols = ac_cols_of(sc, e)
+    if cols == null { continue }
+    for c in cols { counts[lower(c)] = counts[lower(c)] == null ? 1 : counts[lower(c)] + 1 }
+  }
+  d = sc["dialect"]
+  for e in res {
+    cols = ac_cols_of(sc, e)
+    if cols == null {
+      if e["table"] != null { push(need, e["table"]) }
+      continue
+    }
+    lbl = ac_ref_label(e["ref"])
+    for c in cols {
+      ins = ac_quote(c, d)
+      if counts[lower(c)] > 1 { ins = ac_quote(lbl, d) + "." + ins }
+      ac_add(items, c, ins, "column", lbl == e["ref"]["name"] ? lbl : lbl + " (" + e["ref"]["name"] + ")", pri)
+    }
+  }
+}
+
+fn ac_add_kws(items, kws, word, pri) {
+  for k in kws { ac_add(items, k, ac_kw_case(k, word), "keyword", "", pri) }
+}
+
+fn ac_add_fns(items, sc, pri) {
+  for f in ac_dialect_fns(sc["dialect"]) { ac_add(items, f, f + "(", "function", "", pri) }
+}
+
+fn ac_add_conditions(items, conds, kind, pri, prefix) {
+  seen = {}
+  for c in conds {
+    if seen[c] { continue }
+    seen[c] = true
+    ac_add(items, prefix + c, prefix + c, kind, "", pri)
+  }
+}
+
+fn ac_complete(s, pos, sc) {
+  ctx = ac_context(s, pos)
+  out = {"from": ctx["from"], "to": ctx["to"], "mode": ctx["mode"], "items": [], "need": []}
+  if ctx["mode"] == "none" || ctx["mode"] == "alias" { return out }
+  word = lower(ctx["word"])
+  scope = ac_scope(ctx["st"])
+  res = ac_resolve(scope, sc)
+  items = []
+  need = []
+  mode = ctx["mode"]
+  d = sc["dialect"]
+  if mode == "dot" {
+    q = ctx["qual"]
+    ql = lower(q[len(q) - 1])
+    hit = null
+    for e in res { if ac_ref_key(e["ref"]) == ql && hit == null { hit = e } }
+    if hit == null {
+      t = ac_find_table(sc["tables"], len(q) > 1 ? q[len(q) - 2] : "", q[len(q) - 1])
+      if t != null { hit = {"ref": {"schema": t["schema"], "name": t["name"], "alias": ""}, "table": t, "key": ac_tkey(t["schema"], t["name"])} }
+    }
+    if hit != null {
+      cols = ac_cols_of(sc, hit)
+      if cols == null { if hit["table"] != null { push(need, hit["table"]) } }
+      else { for c in cols { ac_add(items, c, ac_quote(c, d), "column", hit["ref"]["name"], 0) } }
+    }
+    for t in sc["tables"] {
+      if lower(str(t["schema"] == null ? "" : t["schema"])) == ql { ac_add(items, t["name"], ac_quote(t["name"], d), t["kind"] == null ? "table" : str(t["kind"]), ql, 1) }
+    }
+  } else if mode == "start" {
+    ac_add_kws(items, AC_STMT_KW, ctx["hint"], 0)
+  } else if mode == "table" {
+    prevjoin = false
+    st = ctx["st"]
+    for t in st { if t["p"] < ctx["from"] { prevjoin = ac_lw(t) == "join" } }
+    if prevjoin && len(res) > 0 {
+      # Tables linked by a foreign key come first, with the whole "table alias ON ..." clause.
+      earlier = filter(res, fn(e) { return e["ref"]["p"] < ctx["from"] })
+      used = {}
+      for e in res { used[ac_ref_key(e["ref"])] = true }
+      for rt in ac_related_tables(earlier, sc) {
+        tname = rt["table"]["name"]
+        al = ac_alias_for(tname, used)
+        tc = ac_table_counts(sc["tables"])
+        tins = ac_table_ins(rt["table"], sc, tc["counts"], tc["multi"])
+        oa = ac_quote(ac_ref_label(rt["to"]["ref"]), d)
+        cond = ac_cond(al, rt["cols"], oa, rt["ocols"], d)
+        onkw = " " + ac_kw_case("ON", ctx["hint"]) + " "
+        if cond != "" { ac_add(items, tname + " " + al + onkw + cond, tins + " " + al + onkw + cond, "join", "foreign key", 0) }
+      }
+    }
+    for c in scope["ctes"] { ac_add(items, c, ac_quote(c, d), "cte", "", 1) }
+    ac_add_tables(items, sc, 2)
+  } else if mode == "after_table" {
+    ac_add_kws(items, AC_AFTER_TABLE_KW, ctx["hint"], 0)
+  } else if mode == "after_join" || mode == "on" {
+    joined = null
+    others = []
+    for e in res {
+      if e["ref"]["p"] < ctx["from"] {
+        if joined != null { push(others, joined) }
+        joined = e
+      }
+    }
+    if joined != null && len(others) > 0 {
+      conds = ac_fk_conditions(joined, others, sc)
+      kind = "fk join"
+      if len(conds) == 0 {
+        for e in concat([joined], others) { if ac_cols_of(sc, e) == null && e["table"] != null { push(need, e["table"]) } }
+        conds = ac_guess_conditions(joined, others, sc)
+        kind = "join guess"
+      }
+      ac_add_conditions(items, conds, kind, 0, mode == "on" ? "" : ac_kw_case("ON", ctx["hint"]) + " ")
+    }
+    if mode == "on" { ac_add_columns(items, res, sc, need, 1) }
+    else { ac_add_kws(items, AC_AFTER_TABLE_KW, ctx["hint"], 1) }
+  } else {
+    ac_add_columns(items, res, sc, need, 0)
+    for e in res { if e["ref"]["alias"] != "" { ac_add(items, e["ref"]["alias"], ac_quote(e["ref"]["alias"], d), "alias", e["ref"]["name"], 1) } }
+    ac_add_fns(items, sc, 2)
+    ac_add_kws(items, AC_EXPR_KW, ctx["hint"], 3)
+    if len(res) == 0 { ac_add_tables(items, sc, 4) }
+  }
+  out["need"] = need
+  out["items"] = ac_rank(items, word, len(word) == 0 && mode == "expr")
+  return out
+}
+
+fn ac_rank(items, word, loose) {
+  seen = {}
+  scored = []
+  for it in items {
+    l = lower(it["text"])
+    key = l + "|" + it["ins"]
+    if seen[key] || (word != "" && l == word) { continue }
+    sc = ac_score(it["text"], word)
+    if sc == 0 { continue }
+    seen[key] = true
+    it["score"] = sc
+    push(scored, it)
+  }
+  ranked = sorted(scored, fn(x) { return (100 - x["score"]) * 100000 + x["pri"] * 10000 + min(len(x["text"]), 9999) })
+  return slice(ranked, 0, AC_MAX_ITEMS)
+}

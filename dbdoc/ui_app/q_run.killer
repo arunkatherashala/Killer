@@ -76,6 +76,7 @@ async fn q_run() {
         q_refresh_tunnels()
     } catch (e) {
         app_status("err", str(e))
+        ai_on_query_error(q_current_sql(), str(e))
     }
     app_loading(by_id("results"), false)
     app_busy(btn, false, null)

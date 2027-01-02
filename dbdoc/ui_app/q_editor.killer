@@ -1,5 +1,8 @@
 # Query area: per-target query tabs, SQL formatter and autocomplete.
 
+import "ac_sql.killer"
+import "ac_ui.killer"
+
 # ---- query tabs (per target, kept in this browser) ----
 fn q_tabs_key(name) { return "dbdoc.tabs." + name }
 
@@ -260,65 +263,9 @@ fn q_format_editor() {
 }
 
 # ---- autocomplete ----
-q_ac = {"items": [], "sel": 0, "from": 0, "to": 0, "open": false, "pending": {}}
-
-fn q_tok_name(t) {
-    if t == null { return null }
-    if t["k"] == "w" { return t["v"] }
-    if t["k"] == "s" { return t["v"].slice(1, -1) }
-    return null
-}
-
-fn q_query_aliases(text) {
-    toks = filter(q_sql_tokens(text), fn(t) { return t["k"] != "ws" && t["k"] != "c" })
-    m = {}
-    n = len(toks)
-    i = 0
-    while i < n {
-        lw = lower(toks[i]["v"])
-        if lw == "from" || lw == "join" || toks[i]["v"] == "," {
-            j = i + 1
-            schema = ""
-            name = j < n ? q_tok_name(toks[j]) : null
-            if name != null {
-                if j + 2 < n && toks[j + 1]["v"] == "." {
-                    schema = name
-                    name = toks[j + 2]["k"] == "s" ? toks[j + 2]["v"].slice(1, -1) : toks[j + 2]["v"]
-                    j += 2
-                }
-                t = q_find_table_s(schema == "" ? null : schema, name)
-                if t != null {
-                    m[lower(t["name"])] = t
-                    a = j + 1 < n ? toks[j + 1] : null
-                    if a != null && lower(a["v"]) == "as" { a = j + 2 < n ? toks[j + 2] : null }
-                    if a != null && a["k"] == "w" && !contains(Q_SQL_KW, lower(a["v"])) { m[lower(a["v"])] = t }
-                }
-            }
-        }
-        i += 1
-    }
-    return m
-}
-
-async fn q_ensure_cols(t) {
-    key = q_tkey(t["schema"], t["name"])
-    if q_st["colcache"][key] != null || q_ac["pending"][key] { return null }
-    q_ac["pending"][key] = true
-    try {
-        r = await app_api("GET", "/api/columns" + app_qs({"target": q_st["target"]["name"], "schema": t["schema"], "table": t["name"]}), null)
-        q_st["colcache"][key] = map(r["columns"] == null ? [] : r["columns"], fn(c) { return c["name"] })
-        if q_ac["open"] { q_ac_update(false) }
-    } catch (e) {
-        q_st["colcache"][key] = []
-    }
-    delete(q_ac["pending"], key)
-}
-
-# Starts loading columns without waiting (an indirect call is not awaited).
-fn q_ensure_cols_bg(t) {
-    f = q_ensure_cols
-    f(t)
-}
+# The SQL logic (context, scope, aliases, FK joins, ranking) is in ac_sql.killer; the schema cache
+# per target and the popup styles are in ac_ui.killer. This part wires it to the textarea.
+q_ac = {"items": [], "sel": 0, "from": 0, "to": 0, "open": false, "force": false, "word": "", "retry": false}
 
 Q_CARET_PROPS = ["fontFamily", "fontSize", "lineHeight", "letterSpacing", "paddingTop", "paddingLeft", "paddingRight", "paddingBottom", "borderTopWidth", "borderLeftWidth", "borderRightWidth", "boxSizing", "tabSize"]
 
@@ -343,75 +290,85 @@ fn q_caret_xy(ta, pos) {
     return r
 }
 
-fn q_ac_add_cols(add, t, kind) {
-    cols = q_st["colcache"][q_tkey(t["schema"], t["name"])]
-    if cols != null {
-        for c in cols { add(c, kind == null ? "column" : kind) }
-    } else {
-        q_ensure_cols_bg(t)
+# Whether the popup opens by itself (typing) for this result; Ctrl+Space always opens it.
+fn q_ac_auto_open(r, word) {
+    m = r["mode"]
+    if m == "dot" { return true }
+    if word == "" {
+        if m == "table" || m == "on" { return true }
+        return m == "after_join" && len(r["items"]) > 0 && r["items"][0]["kind"] != "keyword"
     }
+    if m == "table" { return true }
+    return len(word) >= 2
 }
 
 fn q_ac_update(force) {
     ta = by_id("sql")
-    s = ta.value
-    e = ta.selectionStart
     tg = q_st["target"]
-    if tg == null || (tg["lang"] != "sql" && tg["lang"] != "partiql") || ta.selectionEnd != e { return q_ac_close() }
-    b = e
-    while b > 0 && q_word_ch(s.charAt(b - 1)) { b -= 1 }
-    word = lower(s.slice(b, e))
-    dotted = b > 0 && s.charAt(b - 1) == "."
-    if !force && !dotted && len(word) < 2 { return q_ac_close() }
-    cand = []
-    add = fn(text, kind) { push(cand, {"text": str(text), "kind": str(kind)}) }
-    if dotted {
-        q = b - 1
-        while q > 0 && q_word_ch(s.charAt(q - 1)) { q -= 1 }
-        qual = lower(s.slice(q, b - 1))
-        t = q_query_aliases(s)[qual]
-        if t == null { t = q_find_table_s(null, qual) }
-        if t != null { q_ac_add_cols(add, t, null) }
-        for x in q_st["tables"] {
-            if lower(str(x["schema"] == null ? "" : x["schema"])) == qual { add(x["name"], x["kind"]) }
-        }
-    } else {
-        used = q_query_aliases(s)
-        for k in keys(used) { q_ac_add_cols(add, used[k], used[k]["name"]) }
-        for x in slice(q_st["tables"], 0, 5000) { add(x["name"], x["schema"] ? x["schema"] : x["kind"]) }
-        for k in Q_SQL_KW { add(upper(k), "keyword") }
-        for f in Q_SQL_FN { add(f, "function") }
+    if ta == null || tg == null || (tg["lang"] != "sql" && tg["lang"] != "partiql") || ta.selectionEnd != ta.selectionStart { return q_ac_close() }
+    e = ta.selectionStart
+    s = ta.value
+    # Big editors: complete within a window around the caret. Astral chars (emoji) become "??" so
+    # Killer's code-point indexes stay equal to the textarea's UTF-16 positions.
+    off = 0
+    if s.length > 20000 {
+        off = max(0, e - 12000)
+        s = s.slice(off, min(s.length, e + 8000))
     }
-    seen = {}
-    starts = []
-    has = []
-    for c in cand {
-        l = lower(c["text"])
-        if seen[l] || l == word { continue }
-        if word == "" || starts_with(l, word) {
-            push(starts, c)
-            seen[l] = true
-        } else if len(word) >= 3 && contains(l, word) {
-            push(has, c)
-            seen[l] = true
-        }
+    s = regex_replace(s, "[\\u{10000}-\\u{10FFFF}]", "??")
+    cache = ac_ui_cache(tg["name"])
+    ac_ui_load_fks_bg(tg)
+    r = ac_complete(s, e - off, {"dialect": str(tg["type"]), "tables": q_st["tables"], "cols": cache["cols"], "fks": cache["fks"]})
+    r["from"] = r["from"] + off
+    r["to"] = r["to"] + off
+    s = ta.value
+    for t in r["need"] { ac_ui_load_cols_bg(tg, t) }
+    word = s.slice(r["from"], r["to"])
+    if len(r["items"]) == 0 || (!force && !q_ac_auto_open(r, word)) {
+        q_ac_close()
+        # Columns / foreign keys still loading: try again when they arrive.
+        q_ac["retry"] = len(r["need"]) > 0 || cache["fks_pending"]
+        q_ac["force"] = force
+        return null
     }
-    q_ac["items"] = slice(concat(starts, has), 0, 60)
-    if len(q_ac["items"]) == 0 { return q_ac_close() }
-    q_ac["from"] = b
-    q_ac["to"] = e
-    q_ac["sel"] = 0
+    q_ac["items"] = r["items"]
+    q_ac["from"] = r["from"]
+    q_ac["to"] = r["to"]
+    q_ac["word"] = word
+    q_ac["force"] = force
+    if !q_ac["open"] || q_ac["sel"] >= len(r["items"]) { q_ac["sel"] = 0 }
     q_ac["open"] = true
+    ac_ui_style()
     box = by_id("ac")
-    xy = q_caret_xy(ta, b)
-    box.style.left = str(min(ta.offsetLeft + xy["x"], ta.offsetLeft + ta.offsetWidth - 250)) + "px"
+    xy = q_caret_xy(ta, r["from"])
+    w = min(460, ta.offsetWidth)
+    box.style.left = str(max(ta.offsetLeft, min(ta.offsetLeft + xy["x"], ta.offsetLeft + ta.offsetWidth - w))) + "px"
     box.style.top = str(ta.offsetTop + min(xy["y"], ta.offsetHeight) + 2) + "px"
     box.style.display = "block"
     q_ac_render()
 }
 
+# Re-runs the completion when schema data (columns, foreign keys) arrives while the popup is open.
+fn q_ac_refresh() {
+    ta = by_id("sql")
+    if q_ac["open"] || (q_ac["retry"] && ta != null && document.activeElement == ta) { q_ac_update(q_ac["force"]) }
+}
+
 fn q_ac_item(it, n) {
-    d = el("div", {"class": n == q_ac["sel"] ? "on" : ""}, [el("span", {"text": it["text"]}), el("span", {"class": "k", "text": it["kind"]})])
+    word = q_ac["word"]
+    txt = it["text"]
+    head = ""
+    if word != "" && starts_with(lower(txt), lower(word)) {
+        head = slice(txt, 0, len(word))
+        txt = slice(txt, len(word), len(txt))
+    }
+    kind = it["kind"]
+    d = el("div", {"class": "ac-row" + (n == q_ac["sel"] ? " on" : ""), "title": it["ins"]}, [
+        el("span", {"class": "ac-ic ac-" + ac_ui_kind_class(kind), "text": ac_ui_kind_icon(kind)}),
+        el("span", {"class": "ac-t"}, [head == "" ? null : el("b", {"text": head}), txt]),
+        it["detail"] == "" ? null : el("span", {"class": "ac-d", "text": it["detail"]}),
+        el("span", {"class": "k", "text": kind})
+    ])
     d.addEventListener("mousedown", fn(ev) {
         ev.preventDefault()
         q_ac["sel"] = n
@@ -428,6 +385,7 @@ fn q_ac_render() {
         push(kids, q_ac_item(it, n))
         n += 1
     }
+    push(kids, el("div", {"class": "ac-foot", "text": "Tab/Enter accept · ↑↓ move · Esc close · Ctrl+Space open"}))
     q_fill(box, kids)
     on = box.children[q_ac["sel"]]
     if on != null { on.scrollIntoView({"block": "nearest"}) }
@@ -438,15 +396,22 @@ fn q_ac_accept() {
     if q_ac["sel"] >= len(items) { return q_ac_close() }
     it = items[q_ac["sel"]]
     ta = by_id("sql")
-    text = it["text"]
-    if !regex_match(text, "^[A-Za-z_][A-Za-z0-9_$]*$") && it["kind"] != "keyword" { text = "\"" + replace(text, "\"", "\"\"") + "\"" }
-    ta.setRangeText(text + (it["kind"] == "function" ? "(" : ""), q_ac["from"], q_ac["to"], "end")
+    kind = it["kind"]
+    text = it["ins"]
+    nxt = ta.value.charAt(q_ac["to"])
+    chain = kind == "keyword" || kind == "join" || kind == "fk join" || kind == "join guess"
+    if chain && nxt != " " && nxt != APP_NL { text = text + " " }
+    ta.setRangeText(text, q_ac["from"], q_ac["to"], "end")
     q_ac_close()
     ta.focus()
+    if q_st["tabs"] != null { q_render_qtabs() }
+    # After a keyword like FROM / JOIN / ON, show what comes next right away.
+    if chain { q_ac_update(false) }
 }
 
 fn q_ac_close() {
     q_ac["open"] = false
+    q_ac["retry"] = false
     box = by_id("ac")
     if box != null { box.style.display = "none" }
     return null

@@ -1,0 +1,176 @@
+# AI assistant in the query view (owner: ai). The AI button and menu in the query bar, a Ctrl+I
+# button in the editor corner, the setup hint when no provider is configured, palette commands,
+# and the styles. The flows live in ai_flows.killer, the diff and review card in ai_diff.killer.
+
+import "ai_diff.killer"
+import "ai_flows.killer"
+
+AI = {"status": null, "fix": null, "pop": null, "result": null}
+
+fn ai_spark() { return el("span", {"class": "ai-spark", "text": "✦"}) }
+
+async fn ai_status(force) {
+    if AI["status"] != null && !force { return AI["status"] }
+    st = null
+    try {
+        st = await app_api("GET", "/api/ai/status", null)
+    } catch (e) {
+        st = {"configured": false, "error": str(e)}
+    }
+    AI["status"] = st
+    ai_sync_badge()
+    return st
+}
+
+# Shown instead of an answer when no provider is set up. Nothing breaks; it says exactly what to add.
+fn ai_setup_hint(st, on_retry) {
+    local = json_stringify({"ai": {"provider": "ollama", "model": "llama3.1"}}, 2)
+    hosted = json_stringify({"ai": {"provider": "openai", "model": "gpt-4o-mini", "api_key": {"type": "env", "var": "OPENAI_API_KEY"}}}, 2)
+    where = st["config_path"] ? str(st["config_path"]) : "your dbdoc config file"
+    kids = [el("div", {"class": "ai-hint-h"}, [ai_spark(), "The AI assistant is not set up yet"])]
+    if st["error"] { push(kids, q_msg("err", str(st["error"]))) }
+    push(kids, el("div", {"text": "Add an \"ai\" section to " + where + ". A local model (Ollama) keeps everything on this machine:"}))
+    push(kids, el("pre", {"class": "ai-code", "text": local}))
+    push(kids, el("div", {"text": "Or a hosted, OpenAI-compatible model. The key is read from an environment variable and never stored in the file:"}))
+    push(kids, el("pre", {"class": "ai-code", "text": hosted}))
+    push(kids, q_muted("Providers: ollama, openai (also any OpenAI-compatible url), azure, anthropic. Only table and column names, types and keys are sent - never row data (Summarize asks first)."))
+    btn = el("button", {"class": "primary", "text": "Check again", "onclick": fn(e) {
+        AI["status"] = null
+        on_retry()
+    }})
+    push(kids, el("div", {"class": "bar"}, [btn, el("button", {"text": "Copy local example", "onclick": fn(e) { q_copy_text(local) }})]))
+    return el("div", {"class": "ai-hint"}, kids)
+}
+
+# ---- the AI menu in the query bar ----
+fn ai_menu_close() {
+    m = by_id("aiMenu")
+    if m != null { m.classList.remove("open") }
+}
+
+fn ai_menu_item(text, keys, title, f) {
+    kids = [text]
+    if keys != null { push(kids, el("span", {"class": "ai-kbd", "text": keys})) }
+    return el("button", {"title": title, "onclick": fn(e) {
+        ai_menu_close()
+        f()
+    }}, kids)
+}
+
+# Called by q_view.killer when it builds the query bar.
+fn ai_bar_button() {
+    list = el("div", {"class": "menu-list ai-list"}, [
+        ai_menu_item("Write or change SQL here", "Ctrl+I", "Describe what you want in plain English; the SQL appears in the editor after you accept the diff", fn() { ai_inline_open() }),
+        ai_menu_item("Explain this query", null, "What the query in the editor does, in plain language", fn() { ai_explain_query("describe") }),
+        ai_menu_item("Why is it slow?", null, "The AI reads the query plan and suggests an index or a rewrite", fn() { ai_explain_query("plan") }),
+        ai_menu_item("Fix the last error", null, "Propose a corrected query for the last failed run", fn() { ai_fix_last() }),
+        ai_menu_item("Summarize the result", null, "A short summary of the rows on screen", fn() { ai_summarize(false) }),
+        el("div", {"class": "menu-sep"}),
+        ai_menu_item("Ask a question...", null, "Open the Ask AI panel", fn() { q_open_ai() })
+    ])
+    list.addEventListener("click", fn(e) { e.stopPropagation() })
+    return el("div", {"class": "menu ai-menu", "id": "aiMenu"}, [
+        el("button", {"id": "btnAi", "class": "ai-btn ai-main", "title": "AI assistant: it sees only this target's schema, and every table and column it uses is checked", "onclick": fn(e) {
+            e.stopPropagation()
+            q_more_close()
+            by_id("aiMenu").classList.toggle("open")
+            ai_status(false)
+        }}, [ai_spark(), "AI", el("span", {"class": "ai-badge", "id": "aiBadge"}), " ▾"]),
+        list
+    ])
+}
+
+fn ai_sync_badge() {
+    b = by_id("aiBadge")
+    st = AI["status"]
+    if b == null || st == null { return null }
+    b.textContent = st["configured"] ? "" : " (set up)"
+}
+
+fn ai_fix_last() {
+    if AI["fix"] == null || by_id("aiFixOut") == null { return app_toast("warn", "No failed query to fix - run a query first") }
+    ai_fix_run()
+}
+
+# The Ctrl+I chip in the editor's top-right corner, added once the editor exists.
+fn ai_editor_chip() {
+    ta = by_id("sql")
+    if ta == null || by_id("aiChip") != null { return null }
+    chip = el("button", {"id": "aiChip", "class": "ai-chip", "title": "Ask AI to write or change the SQL (Ctrl+I)", "onclick": fn(e) {
+        e.preventDefault()
+        ai_inline_open()
+    }}, [ai_spark(), "Ask AI", el("span", {"class": "ai-kbd", "text": "Ctrl+I"})])
+    ta.parentNode.appendChild(chip)
+}
+
+fn ai_keys(e) {
+    if (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key == "i" || e.key == "I") && app_state["view"] == "query" {
+        e.preventDefault()
+        ai_inline_open()
+    }
+}
+
+fn ai_style() {
+    add_style(css({
+        ".ai-spark": {"color": "var(--accent)", "margin-right": "5px", "font-size": "1.05em"},
+        ".ai-btn": {"display": "inline-flex", "align-items": "center", "gap": "2px", "border-color": "var(--accent)", "background": "var(--accent-soft)", "color": "var(--accent)", "font-weight": "600"},
+        ".ai-btn:hover": {"filter": "brightness(1.05)"},
+        ".ai-btn .ai-spark": {"color": "inherit"},
+        ".ai-badge": {"font-weight": "400", "font-size": "11px", "opacity": ".85"},
+        ".ai-menu .menu-list": {"left": "0", "right": "auto", "min-width": "270px"},
+        ".ai-list button": {"display": "flex", "align-items": "center", "gap": "10px", "justify-content": "space-between"},
+        ".ai-kbd": {"font-family": "var(--mono)", "font-size": "10.5px", "padding": "1px 5px", "border": "1px solid var(--line)", "border-radius": "4px", "color": "var(--muted)", "margin-left": "6px"},
+        ".ai-chip": {"position": "absolute", "top": "6px", "right": "8px", "z-index": "5", "display": "inline-flex", "align-items": "center", "padding": "2px 8px", "font-size": "12px", "border-radius": "14px", "background": "var(--panel)", "border": "1px solid var(--line)", "color": "var(--muted)", "opacity": ".85"},
+        ".ai-chip:hover": {"opacity": "1", "border-color": "var(--accent)", "color": "var(--accent)"},
+        ".ai-pop": {"border": "1px solid var(--accent)", "border-radius": "8px", "background": "var(--panel)", "box-shadow": "0 8px 24px rgba(0,0,0,.16)", "padding": "8px 10px", "margin-bottom": "6px", "display": "flex", "flex-direction": "column", "gap": "6px"},
+        ".ai-poprow": {"display": "flex", "gap": "6px", "align-items": "center", "flex-wrap": "wrap"},
+        ".ai-in": {"flex": "1 1 220px", "min-width": "0", "padding": "7px 10px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--bg)"},
+        ".ai-poprow select": {"padding": "6px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--panel)", "max-width": "100%"},
+        ".ai-x": {"border": "none", "background": "transparent", "color": "var(--muted)"},
+        ".ai-pophint": {"font-size": "12px"},
+        ".ai-fixbar": {"display": "flex", "gap": "10px", "align-items": "center", "flex-wrap": "wrap", "margin-top": "6px"},
+        ".ai-card": {"margin-top": "8px", "border": "1px solid var(--line)", "border-radius": "8px", "padding": "10px", "background": "var(--panel)"},
+        ".ai-review": {"display": "flex", "flex-direction": "column", "gap": "8px"},
+        ".ai-expl": {"padding": "8px 12px", "border-left": "3px solid var(--accent)", "background": "var(--accent-soft)", "border-radius": "4px", "white-space": "pre-wrap"},
+        ".ai-meta": {"font-size": "12px"},
+        ".ai-diff": {"display": "grid", "grid-template-columns": "1fr 1fr", "gap": "8px"},
+        ".ai-diff.one": {"grid-template-columns": "1fr"},
+        ".ai-pane": {"min-width": "0", "border": "1px solid var(--line)", "border-radius": "6px", "overflow": "hidden"},
+        ".ai-ph": {"font-size": "11px", "text-transform": "uppercase", "letter-spacing": ".6px", "color": "var(--muted)", "padding": "3px 8px", "background": "var(--bg)", "border-bottom": "1px solid var(--line)"},
+        ".ai-code": {"margin": "0", "padding": "8px", "font-family": "var(--mono)", "font-size": "12.5px", "white-space": "pre-wrap", "word-break": "break-word", "max-height": "260px", "overflow": "auto", "background": "var(--panel)"},
+        ".ai-del": {"background": "var(--bad-soft)", "color": "var(--bad)", "text-decoration": "line-through"},
+        ".ai-ins": {"background": "var(--ok-soft)", "color": "var(--ok)", "text-decoration": "none", "font-weight": "600"},
+        ".ai-stats": {"display": "flex", "gap": "10px", "font-size": "12px", "align-items": "center"},
+        ".ai-plus": {"color": "var(--ok)", "font-weight": "700"},
+        ".ai-minus": {"color": "var(--bad)", "font-weight": "700"},
+        ".ai-hint": {"border": "1px dashed var(--accent)", "border-radius": "8px", "padding": "10px 12px", "display": "flex", "flex-direction": "column", "gap": "8px", "background": "var(--panel)"},
+        ".ai-hint .ai-code": {"border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--bg)"},
+        ".ai-hint-h": {"font-weight": "700"},
+        ".ai-thinking": {"display": "flex", "align-items": "center", "gap": "8px", "color": "var(--muted)", "padding": "6px 0"},
+        ".ai-dots": {"width": "14px", "height": "14px", "border-radius": "50%", "border": "2px solid var(--accent-soft)", "border-top-color": "var(--accent)", "animation": "aiSpin .8s linear infinite"},
+        "@media (max-width: 700px)": {
+            ".ai-diff": {"grid-template-columns": "1fr"},
+            ".ai-chip .ai-kbd": {"display": "none"},
+            ".ai-poprow select, .ai-poprow button.primary": {"flex": "1 1 auto", "min-height": "40px"}
+        },
+        "@media (prefers-reduced-motion: reduce)": {".ai-dots": {"animation": "none"}}
+    }), "ai")
+    add_style("@keyframes aiSpin { to { transform: rotate(360deg) } }", "ai-kf")
+}
+
+fn ai_init() {
+    ai_style()
+    app_on("result", fn(d) { ai_on_result(d) })
+    app_on("target", fn(t) {
+        AI["fix"] = null
+        set_timeout(fn() { ai_editor_chip() }, 0)
+    })
+    app_on("view", fn(v) { if v == "query" { set_timeout(fn() { ai_editor_chip() }, 0) } })
+    app_command("ai.inline", "AI: write or change SQL in the editor", "AI", fn() { ai_inline_open() }, "Ctrl+I")
+    app_command("ai.describe", "AI: explain this query", "AI", fn() { ai_explain_query("describe") }, null)
+    app_command("ai.plan", "AI: why is this query slow?", "AI", fn() { ai_explain_query("plan") }, null)
+    app_command("ai.fix", "AI: fix the last failed query", "AI", fn() { ai_fix_last() }, null)
+    app_command("ai.summarize", "AI: summarize the result", "AI", fn() { ai_summarize(false) }, null)
+    document.addEventListener("keydown", fn(e) { ai_keys(e) })
+    document.addEventListener("click", fn(e) { ai_menu_close() })
+}

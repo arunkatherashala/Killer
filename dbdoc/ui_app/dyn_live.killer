@@ -179,7 +179,7 @@ fn dyn_live_paint(x) {
         busy = ops_mon["busy"]
         ev = by_id("mEvery")
         every = ev != null ? Number(ev.value) : 10000
-        cd = on ? "· " + dyn_live_secs(every) : ""
+        cd = on ? "every " + dyn_live_secs(every) : ""
         tip = on ? "Live health is sampling every " + dyn_live_secs(every) + " - click to pause" : "Live health is paused - click to resume"
     } else {
         hidden = document.hidden || app_state["view"] != x["view"]

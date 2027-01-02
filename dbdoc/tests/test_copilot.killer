@@ -203,8 +203,8 @@ test "describe, edit and summarize prompts; only summarize carries result rows, 
   assert(index_of(t, "(50 of 1000 rows shown)") >= 0)
   assert_eq(len(split(t, "\n")), 52)
   wide = cop_result_text(["doc"], [[repeat("a", 500)]], null)
-  assert(index_of(wide, repeat("a", 78)) >= 0)
-  assert(index_of(wide, repeat("a", 81)) < 0)
+  assert(index_of(wide, repeat("a", 77) + "...") >= 0)
+  assert(index_of(wide, repeat("a", 78)) < 0)
   assert(index_of(cop_result_text(["a"], [{"a": 7}], null), "a\n7") >= 0)
 }
 

@@ -1,0 +1,110 @@
+# Autocomplete support for the Query editor: schema cache per target (columns, foreign keys) and
+# the popup styles. The completion logic itself is in ac_sql.killer.
+
+AC_UI_FK_TYPES = ["postgres", "mysql", "sqlite", "duckdb"]
+
+# target name -> {"cols": {q_tkey: [names]}, "fks": [..] or null, "fks_pending", "pending": {}}
+ac_ui = {"cache": {}, "styled": false}
+
+fn ac_ui_cache(name) {
+    c = ac_ui["cache"][name]
+    if c == null {
+        c = {"cols": {}, "fks": null, "fks_pending": false, "pending": {}}
+        ac_ui["cache"][name] = c
+    }
+    return c
+}
+
+# Each target keeps its own column cache: the sidebar and inspector fill q_st["colcache"], so point it
+# at the selected target's cache (same table names in two targets no longer mix).
+app_on("target", fn(t) {
+    q_st["colcache"] = ac_ui_cache(t["name"])["cols"]
+    q_ac_close()
+})
+
+async fn ac_ui_load_cols(tg, t) {
+    c = ac_ui_cache(tg["name"])
+    key = ac_tkey(t["schema"], t["name"])
+    if c["cols"][key] != null || c["pending"][key] { return null }
+    c["pending"][key] = true
+    try {
+        r = await app_api("GET", "/api/columns" + app_qs({"target": tg["name"], "schema": t["schema"], "table": t["name"]}), null)
+        c["cols"][key] = map(r["columns"] == null ? [] : r["columns"], fn(x) { return x["name"] })
+    } catch (e) {
+        c["cols"][key] = []
+    }
+    delete(c["pending"], key)
+    q_ac_refresh()
+}
+
+# Starts loading without waiting (an indirect call is not awaited).
+fn ac_ui_load_cols_bg(tg, t) {
+    f = ac_ui_load_cols
+    f(tg, t)
+}
+
+async fn ac_ui_load_fks(tg) {
+    c = ac_ui_cache(tg["name"])
+    if c["fks"] != null || c["fks_pending"] { return null }
+    if !contains(AC_UI_FK_TYPES, str(tg["type"])) {
+        c["fks"] = []
+        return null
+    }
+    c["fks_pending"] = true
+    try {
+        r = await app_api("GET", "/api/complete/fks" + app_qs({"target": tg["name"]}), null)
+        c["fks"] = r["fks"] == null ? [] : r["fks"]
+    } catch (e) {
+        c["fks"] = []
+    }
+    c["fks_pending"] = false
+    q_ac_refresh()
+}
+
+fn ac_ui_load_fks_bg(tg) {
+    c = ac_ui_cache(tg["name"])
+    if c["fks"] != null || c["fks_pending"] { return null }
+    f = ac_ui_load_fks
+    f(tg)
+}
+
+fn ac_ui_kind_class(kind) {
+    if kind == "column" { return "col" }
+    if kind == "keyword" { return "kw" }
+    if kind == "function" { return "fn" }
+    if kind == "join" || kind == "fk join" || kind == "join guess" { return "join" }
+    if kind == "alias" || kind == "cte" { return "alias" }
+    return "tbl"
+}
+
+fn ac_ui_kind_icon(kind) {
+    k = ac_ui_kind_class(kind)
+    if k == "col" { return "c" }
+    if k == "kw" { return "k" }
+    if k == "fn" { return "ƒ" }
+    if k == "join" { return "⋈" }
+    if k == "alias" { return "a" }
+    return "T"
+}
+
+fn ac_ui_style() {
+    if ac_ui["styled"] { return null }
+    ac_ui["styled"] = true
+    add_style(css({
+        ".ac": {"max-width": "min(560px, calc(100vw - 24px))", "max-height": "280px", "overflow-x": "hidden"},
+        ".ac div.ac-row": {"display": "flex", "align-items": "center", "gap": "8px", "padding": "3px 9px"},
+        ".ac .ac-ic": {"flex": "none", "width": "16px", "height": "16px", "line-height": "16px", "text-align": "center", "border-radius": "4px", "font-size": "10.5px", "font-weight": "700", "color": "#fff", "background": "var(--muted)"},
+        ".ac .ac-col": {"background": "#2f80ed"},
+        ".ac .ac-tbl": {"background": "#1a7f45"},
+        ".ac .ac-kw": {"background": "#8a63d2"},
+        ".ac .ac-fn": {"background": "#c77700"},
+        ".ac .ac-join": {"background": "#d0457a"},
+        ".ac .ac-alias": {"background": "#5a6b80"},
+        ".ac .ac-t": {"flex": "1 1 auto", "min-width": "0", "overflow": "hidden", "text-overflow": "ellipsis"},
+        ".ac .k": {"flex": "none"},
+        ".ac .ac-t b": {"color": "var(--accent)"},
+        ".ac .ac-d": {"color": "var(--muted)", "font-size": "11px", "flex": "0 1 auto", "min-width": "0", "overflow": "hidden", "text-overflow": "ellipsis", "max-width": "160px"},
+        ".ac div.ac-foot": {"position": "sticky", "bottom": "0", "cursor": "default", "padding": "3px 9px", "white-space": "normal", "font-family": "system-ui, sans-serif", "font-size": "10.5px", "color": "var(--muted)", "background": "var(--panel)", "border-top": "1px solid var(--line)"},
+        "@media (pointer: coarse)": {".ac div.ac-row": {"min-height": "40px"}}
+    }))
+}

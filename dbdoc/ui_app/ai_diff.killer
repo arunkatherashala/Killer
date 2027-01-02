@@ -1,0 +1,156 @@
+# Word-level before/after diff for AI suggestions, and the review card (explanation, warnings,
+# diff, Apply) every AI flow uses. Nothing changes in the editor until the user clicks Apply.
+
+AI_DIFF_MAX = 1500
+
+# Tokens for the diff: SQL tokens from the editor's tokenizer; whitespace compares equal to any whitespace.
+fn ai_diff_tokens(s) {
+    return map(q_sql_tokens(str(s == null ? "" : s)), fn(t) { return {"k": t["k"] == "ws" ? "ws" : "t", "v": t["v"]} })
+}
+
+fn ai_tok_key(t) { return t["k"] == "ws" ? " " : t["v"] }
+
+# Lines as tokens: the fallback for very long texts, where the token LCS table would be too big.
+fn ai_line_tokens(s) {
+    out = []
+    lines = split(str(s == null ? "" : s), APP_NL)
+    i = 0
+    for l in lines {
+        push(out, {"k": "t", "v": l})
+        if i < len(lines) - 1 { push(out, {"k": "ws", "v": APP_NL}) }
+        i += 1
+    }
+    return out
+}
+
+# [{"op": "eq"|"del"|"ins", "v": text}] turning a into b (longest common subsequence of tokens).
+fn ai_diff(a, b) {
+    ta = ai_diff_tokens(a)
+    tb = ai_diff_tokens(b)
+    if len(ta) > AI_DIFF_MAX || len(tb) > AI_DIFF_MAX {
+        ta = ai_line_tokens(a)
+        tb = ai_line_tokens(b)
+    }
+    n = len(ta)
+    m = len(tb)
+    w = m + 1
+    dp = new Int32Array((n + 1) * w)
+    i = n - 1
+    while i >= 0 {
+        j = m - 1
+        while j >= 0 {
+            if ai_tok_key(ta[i]) == ai_tok_key(tb[j]) {
+                dp[i * w + j] = dp[(i + 1) * w + j + 1] + 1
+            } else {
+                x = dp[(i + 1) * w + j]
+                y = dp[i * w + j + 1]
+                dp[i * w + j] = x > y ? x : y
+            }
+            j -= 1
+        }
+        i -= 1
+    }
+    ops = []
+    i = 0
+    j = 0
+    while i < n || j < m {
+        if i < n && j < m && ai_tok_key(ta[i]) == ai_tok_key(tb[j]) {
+            ai_diff_push(ops, "eq", tb[j]["v"], ta[i]["v"])
+            i += 1
+            j += 1
+        } else if j < m && (i >= n || dp[i * w + j + 1] >= dp[(i + 1) * w + j]) {
+            ai_diff_push(ops, "ins", tb[j]["v"], null)
+            j += 1
+        } else {
+            ai_diff_push(ops, "del", ta[i]["v"], null)
+            i += 1
+        }
+    }
+    return ops
+}
+
+# Merges runs of the same op. "a" keeps the before-side text of equal tokens (its own whitespace).
+fn ai_diff_push(ops, op, v, before) {
+    bv = before == null ? v : before
+    if len(ops) > 0 && ops[len(ops) - 1]["op"] == op {
+        last = ops[len(ops) - 1]
+        last["v"] = last["v"] + v
+        last["a"] = last["a"] + bv
+    } else {
+        push(ops, {"op": op, "v": v, "a": bv})
+    }
+}
+
+fn ai_diff_counts(ops) {
+    c = {"ins": 0, "del": 0}
+    for o in ops {
+        if o["op"] != "eq" && trim(o["v"]) != "" { c[o["op"]] = c[o["op"]] + 1 }
+    }
+    return c
+}
+
+# Two panes: Before (removed parts marked) and After (added parts marked).
+fn ai_diff_view(before, after) {
+    ops = ai_diff(before, after)
+    left = el("pre", {"class": "ai-code"})
+    right = el("pre", {"class": "ai-code"})
+    for o in ops {
+        if o["op"] == "eq" {
+            append(left, [el("span", {"text": o["a"]})])
+            append(right, [el("span", {"text": o["v"]})])
+        } else if o["op"] == "del" {
+            append(left, [el("del", {"class": "ai-del", "text": o["v"]})])
+        } else {
+            append(right, [el("ins", {"class": "ai-ins", "text": o["v"]})])
+        }
+    }
+    c = ai_diff_counts(ops)
+    has_before = trim(str(before == null ? "" : before)) != ""
+    stats = el("div", {"class": "ai-stats"}, [
+        el("span", {"class": "ai-plus", "text": "+" + str(c["ins"])}),
+        el("span", {"class": "ai-minus", "text": "-" + str(c["del"])}),
+        el("span", {"class": "muted", "text": c["ins"] + c["del"] == 0 ? "no change" : "changed parts are highlighted"})
+    ])
+    if !has_before {
+        return el("div", {"class": "ai-diff one"}, [el("div", {"class": "ai-pane"}, [el("div", {"class": "ai-ph", "text": "New SQL"}), right])])
+    }
+    return el("div", {"class": "ai-diffwrap"}, [stats, el("div", {"class": "ai-diff"}, [
+        el("div", {"class": "ai-pane"}, [el("div", {"class": "ai-ph", "text": "Before"}), left]),
+        el("div", {"class": "ai-pane"}, [el("div", {"class": "ai-ph", "text": "After"}), right])
+    ])])
+}
+
+# The answer card. opts: {"before": text or "", "apply_label": text, "on_apply": fn(sql, run),
+# "on_dismiss": fn or null, "no_run": bool}. Returns {"node", "apply"} (apply: the Apply button).
+fn ai_review(r, opts) {
+    kids = []
+    ex = r["explanation"] == null ? "" : trim(str(r["explanation"]))
+    if ex != "" { push(kids, el("div", {"class": "ai-expl", "text": ex})) }
+    for w in (r["warnings"] == null ? [] : r["warnings"]) { push(kids, q_msg("warn", "check: " + str(w))) }
+    apply = null
+    if r["sql"] != null && trim(str(r["sql"])) != "" {
+        sql = str(r["sql"])
+        push(kids, ai_diff_view(opts["before"], sql))
+        on_apply = opts["on_apply"]
+        apply = el("button", {"class": "primary", "text": opts["apply_label"] == null ? "Apply" : opts["apply_label"], "title": "Put this SQL in the editor (Ctrl+Z undoes it)", "onclick": fn(e) { on_apply(sql, false) }})
+        btns = [apply]
+        if !opts["no_run"] {
+            push(btns, el("button", {"text": "Apply and run", "title": "Apply, then run it (still read-only unless write mode is on)", "onclick": fn(e) { on_apply(sql, true) }}))
+        }
+        push(btns, el("button", {"text": "Copy", "onclick": fn(e) { q_copy_text(sql) }}))
+        if opts["on_dismiss"] != null {
+            dm = opts["on_dismiss"]
+            push(btns, el("button", {"text": "Dismiss", "onclick": fn(e) { dm() }}))
+        }
+        push(kids, el("div", {"class": "bar"}, btns))
+    } else if opts["on_dismiss"] != null {
+        dm2 = opts["on_dismiss"]
+        push(kids, el("div", {"class": "bar"}, [el("button", {"text": "Close", "onclick": fn(e) { dm2() }})]))
+    }
+    gt = r["grounded_tables"] == null ? [] : r["grounded_tables"]
+    meta = []
+    if len(gt) > 0 { push(meta, "grounded on: " + join(gt, ", ")) }
+    if r["model"] { push(meta, "model: " + str(r["model"])) }
+    if len(meta) > 0 { push(kids, el("div", {"class": "muted ai-meta", "text": join(meta, "  -  ")})) }
+    return {"node": el("div", {"class": "ai-review"}, kids), "apply": apply}
+}

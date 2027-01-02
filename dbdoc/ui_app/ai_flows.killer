@@ -1,0 +1,315 @@
+# AI flows in the query view: Fix with AI on a failed query, the inline prompt (Ctrl+I),
+# Explain this query and Summarize results. All of them go through /api/ai/*: the server grounds the
+# model on this target's real tables and columns and checks every name in the answer.
+
+fn ai_target_name() { return q_st["target"] == null ? null : q_st["target"]["name"] }
+
+fn ai_prod_ok() {
+    p = by_id("prodOk")
+    return p != null && p.checked
+}
+
+fn ai_req(extra) {
+    b = {"target": ai_target_name(), "confirm_prod": ai_prod_ok(), "write": q_writing()}
+    for k in keys(extra) { b[k] = extra[k] }
+    return b
+}
+
+# Replaces text[start, end) in the editor through the browser's edit command so Ctrl+Z undoes it.
+fn ai_editor_replace(start, end, text) {
+    ta = by_id("sql")
+    if ta == null { return null }
+    ta.focus()
+    ta.setSelectionRange(start, end)
+    done = false
+    try { done = document.execCommand("insertText", false, text) } catch (e) { done = false }
+    if !done || ta.value.slice(start, start + len(text)) != text { ta.setRangeText(text, start, end, "end") }
+    ta.setSelectionRange(start, start + len(text))
+    set_timeout(fn() { q_ac_close() }, 0)
+    if q_st["tabs"] != null { q_render_qtabs() }
+}
+
+# Puts sql where `before` was. Falls back to the whole editor when `before` is no longer in it.
+fn ai_apply_sql(before, start, end, sql, run) {
+    ta = by_id("sql")
+    v = ta.value
+    if before == null || before == "" {
+        ai_editor_replace(start, end, sql)
+    } else if start != null && end != null && v.slice(start, end) == before {
+        ai_editor_replace(start, end, sql)
+    } else {
+        i = v.indexOf(before)
+        if i >= 0 { ai_editor_replace(i, i + len(before), sql) } else { ai_editor_replace(0, len(v), sql) }
+    }
+    app_toast("ok", "AI suggestion applied - Ctrl+Z undoes it")
+    if run { set_timeout(fn() { q_run() }, 0) }
+}
+
+fn ai_thinking(text) {
+    return el("div", {"class": "ai-thinking"}, [el("span", {"class": "ai-dots"}), text == null ? "Thinking..." : text])
+}
+
+# ---- Fix with AI: offered automatically under a query error ----
+fn ai_on_query_error(sql, err) {
+    s = by_id("status")
+    ta = by_id("sql")
+    if s == null || ta == null || q_st["target"] == null { return null }
+    st = ta.selectionStart
+    en = ta.selectionEnd
+    if ta.value.slice(st, en) != sql {
+        st = null
+        en = null
+    }
+    AI["fix"] = {"sql": sql, "err": err, "start": st, "end": en}
+    out = el("div", {"id": "aiFixOut", "class": "ai-card", "style": "display:none"})
+    btn = el("button", {"class": "ai-btn", "id": "aiFixBtn", "title": "The AI reads the error and this target's schema and proposes a corrected query. You review the diff before anything changes.", "onclick": fn(e) { ai_fix_run() }}, [ai_spark(), "Fix with AI"])
+    append(s, [el("div", {"class": "ai-fixbar"}, [btn, el("span", {"class": "muted", "text": "suggests a corrected query with a before/after diff"})]), out])
+}
+
+async fn ai_fix_run() {
+    ctx = AI["fix"]
+    if ctx == null { return app_toast("warn", "No failed query to fix - run a query first") }
+    out = by_id("aiFixOut")
+    if out == null { return null }
+    out.style.display = ""
+    btn = by_id("aiFixBtn")
+    st = await ai_status(false)
+    if !st["configured"] {
+        q_fill(out, [ai_setup_hint(st, fn() { ai_fix_run() })])
+        return null
+    }
+    app_busy(btn, true, "Fixing...")
+    q_fill(out, [ai_thinking("Reading the error and the schema...")])
+    try {
+        r = await app_api("POST", "/api/ai/fix", ai_req({"sql": ctx["sql"], "error": ctx["err"]}))
+        rv = ai_review(r, {"before": ctx["sql"], "apply_label": "Apply fix", "on_apply": fn(sql, run) {
+            ai_apply_sql(ctx["sql"], ctx["start"], ctx["end"], sql, run)
+            out.style.display = "none"
+        }, "on_dismiss": fn() { out.style.display = "none" }})
+        if r["sql"] == null { push_front_msg(rv["node"], "The assistant did not propose a corrected query.") }
+        q_fill(out, [rv["node"]])
+        if rv["apply"] != null { rv["apply"].focus() }
+    } catch (e) {
+        q_fill(out, [q_msg("err", "AI: " + str(e))])
+    }
+    app_busy(btn, false, null)
+}
+
+fn push_front_msg(node, text) { node.insertBefore(q_msg("warn", text), node.firstChild) }
+
+# ---- inline prompt in the editor (Ctrl+I) ----
+fn ai_inline_close() {
+    p = by_id("aiPop")
+    if p != null { p.remove() }
+    AI["pop"] = null
+}
+
+fn ai_inline_open() {
+    if q_st["target"] == null {
+        app_toast("warn", "Choose a target first")
+        return null
+    }
+    if app_state["view"] != "query" { app_show_view("query") }
+    ta = by_id("sql")
+    if ta == null { return null }
+    old = by_id("aiPop")
+    if old != null {
+        inp = by_id("aiPopIn")
+        if inp != null { inp.focus() }
+        return null
+    }
+    sel = ta.value.slice(ta.selectionStart, ta.selectionEnd)
+    ctx = {"start": ta.selectionStart, "end": ta.selectionEnd, "sel": sel}
+    AI["pop"] = ctx
+    mode = el("select", {"id": "aiPopMode", "title": "What the AI should do with the editor"}, [
+        el("option", {"value": "sel", "text": "Change the selection"}),
+        el("option", {"value": "all", "text": "Change the whole query"}),
+        el("option", {"value": "new", "text": "Write new SQL at the cursor"})
+    ])
+    if trim(sel) != "" { mode.value = "sel" } else if trim(ta.value) != "" { mode.value = "all" } else { mode.value = "new" }
+    if trim(sel) == "" { mode.options[0].disabled = true }
+    if trim(ta.value) == "" { mode.options[1].disabled = true }
+    inp = el("input", {"id": "aiPopIn", "class": "ai-in", "autocomplete": "off", "placeholder": ai_inline_placeholder(mode.value)})
+    mode.addEventListener("change", fn(e) {
+        inp.placeholder = ai_inline_placeholder(mode.value)
+        inp.focus()
+    })
+    go = el("button", {"class": "primary", "id": "aiPopGo", "text": "Generate", "onclick": fn(e) { ai_inline_go() }})
+    out = el("div", {"id": "aiPopOut"})
+    tn = q_st["target"]["name"]
+    pop = el("div", {"class": "ai-pop", "id": "aiPop"}, [
+        el("div", {"class": "ai-poprow"}, [ai_spark(), inp, mode, go,
+            el("button", {"class": "ai-x", "text": "x", "title": "Close (Esc)", "onclick": fn(e) {
+                ai_inline_close()
+                by_id("sql").focus()
+            }})]),
+        el("div", {"class": "muted ai-pophint", "text": "Describe it in plain English - Enter generates, Esc closes. Uses the real tables and columns of " + tn + "."}),
+        out
+    ])
+    pop.addEventListener("keydown", fn(e) {
+        if e.key == "Escape" {
+            e.preventDefault()
+            e.stopPropagation()
+            ai_inline_close()
+            by_id("sql").focus()
+        }
+    })
+    inp.addEventListener("keydown", fn(e) {
+        if e.key == "Enter" && !e.shiftKey {
+            e.preventDefault()
+            ai_inline_go()
+        }
+    })
+    ed = ta.parentNode
+    ed.insertBefore(pop, ta)
+    inp.focus()
+}
+
+fn ai_inline_placeholder(m) {
+    if m == "new" { return "e.g. top 10 customers by number of orders" }
+    if m == "sel" { return "e.g. only rows from the last 30 days" }
+    return "e.g. also group by city and sort by total"
+}
+
+async fn ai_inline_go() {
+    ctx = AI["pop"]
+    inp = by_id("aiPopIn")
+    out = by_id("aiPopOut")
+    if ctx == null || inp == null { return null }
+    text = trim(inp.value)
+    if text == "" {
+        inp.focus()
+        return null
+    }
+    st = await ai_status(false)
+    if !st["configured"] {
+        q_fill(out, [ai_setup_hint(st, fn() { ai_inline_go() })])
+        return null
+    }
+    m = by_id("aiPopMode").value
+    ta = by_id("sql")
+    before = ""
+    start = ctx["start"]
+    end = ctx["end"]
+    if m == "sel" { before = ctx["sel"] }
+    if m == "all" {
+        before = ta.value
+        start = 0
+        end = len(ta.value)
+    }
+    go = by_id("aiPopGo")
+    app_busy(go, true, "Thinking...")
+    q_fill(out, [ai_thinking(null)])
+    try {
+        r = await app_api("POST", "/api/ai/edit", ai_req({"sql": before, "instruction": text}))
+        rv = ai_review(r, {"before": before, "apply_label": m == "new" ? "Insert" : "Accept", "on_apply": fn(sql, run) {
+            ins = sql
+            if m == "new" && start > 0 && ta.value.slice(start - 1, start) != APP_NL && ta.value.slice(start - 1, start) != "" { ins = APP_NL + sql }
+            ai_inline_close()
+            ai_apply_sql(before, start, end, ins, run)
+        }, "on_dismiss": fn() { q_fill(out, []) }})
+        if r["sql"] == null { push_front_msg(rv["node"], "No SQL came back - try saying it differently.") }
+        q_fill(out, [rv["node"]])
+        if rv["apply"] != null { rv["apply"].focus() }
+    } catch (e) {
+        q_fill(out, [q_msg("err", "AI: " + str(e))])
+    }
+    app_busy(go, false, null)
+}
+
+# ---- Explain this query (plain language) and Why is it slow (reads the plan) ----
+async fn ai_explain_query(kind) {
+    if q_need_target() { return null }
+    sql = q_current_sql()
+    if trim(sql) == "" {
+        app_toast("warn", "Put a query in the editor first")
+        return null
+    }
+    slow = kind == "plan"
+    b = app_drawer(slow ? "AI - why is this query slow?" : "AI - explain this query", {"wide": true})
+    st = await ai_status(false)
+    if !st["configured"] {
+        q_fill(b, [ai_setup_hint(st, fn() { ai_explain_query(kind) })])
+        return null
+    }
+    ta = by_id("sql")
+    start = ta.selectionStart
+    end = ta.selectionEnd
+    if ta.value.slice(start, end) != sql {
+        start = null
+        end = null
+    }
+    q_fill(b, [q_pre(sql), ai_thinking(slow ? "Reading the plan..." : "Reading the query...")])
+    try {
+        r = await app_api("POST", slow ? "/api/ai/explain" : "/api/ai/describe", ai_req({"sql": sql, "analyze": false}))
+        rv = ai_review(r, {"before": sql, "apply_label": "Use the suggested query", "on_apply": fn(s2, run) {
+            app_drawer_close()
+            ai_apply_sql(sql, start, end, s2, run)
+        }, "on_dismiss": null})
+        other = el("button", {"text": slow ? "Explain what it does" : "Why is it slow? (reads the plan)", "onclick": fn(e) { ai_explain_query(slow ? "describe" : "plan") }})
+        q_fill(b, [q_pre(sql), rv["node"], el("div", {"class": "bar"}, [other])])
+    } catch (e) {
+        q_fill(b, [q_pre(sql), q_msg("err", "AI: " + str(e))])
+    }
+}
+
+# ---- Summarize results: sends the rows on screen (capped), so it asks once ----
+AI_SUM_ROWS = 50
+
+fn ai_on_result(d) {
+    r = d == null ? null : d["result"]
+    AI["result"] = r
+    set_timeout(fn() { ai_result_button() }, 0)
+}
+
+fn ai_result_button() {
+    ra = by_id("resultActions")
+    if ra == null { return null }
+    old = by_id("aiSumBtn")
+    if old != null { old.remove() }
+    r = AI["result"]
+    if r == null || r["columns"] == null || len(r["columns"]) == 0 { return null }
+    append(ra, [el("button", {"id": "aiSumBtn", "class": "ai-btn", "title": "Ask the AI to summarize the rows on screen", "onclick": fn(e) { ai_summarize(false) }}, [ai_spark(), "Summarize"])])
+}
+
+async fn ai_summarize(confirmed) {
+    r = q_st["result"]
+    if r == null || r["columns"] == null { return app_toast("warn", "Run a query first, then summarize its result") }
+    b = app_drawer("AI - summarize the result", {"wide": true})
+    st = await ai_status(false)
+    if !st["configured"] {
+        q_fill(b, [ai_setup_hint(st, fn() { ai_summarize(confirmed) })])
+        return null
+    }
+    shown = q_st["shown"] == null ? [] : q_st["shown"]
+    rows = map(slice(shown, 0, AI_SUM_ROWS), fn(p) { return p[1] })
+    where = ai_is_local(st) ? "your local model (" + str(st["model"]) + ")" : str(st["provider"]) + " / " + str(st["model"])
+    note = "This sends the column names and the first " + str(len(rows)) + " of the " + str(len(shown)) + " rows on screen to " + where + "."
+    if !confirmed && local_get("dbdoc.ai.sumok", false) != true {
+        keep = el("input", {"type": "checkbox"})
+        q_fill(b, [
+            q_msg("warn", note + " Other AI actions send only the schema, never rows."),
+            el("label", {"class": "muted"}, [keep, " don't ask again in this browser"]),
+            el("div", {"class": "bar"}, [el("button", {"class": "primary", "text": "Send and summarize", "onclick": fn(e) {
+                if keep.checked { local_set("dbdoc.ai.sumok", true) }
+                ai_summarize(true)
+            }})])
+        ])
+        return null
+    }
+    q_fill(b, [q_muted(note), ai_thinking("Reading the rows...")])
+    try {
+        res = await app_api("POST", "/api/ai/summarize", ai_req({"sql": r["sql"], "columns": r["columns"], "rows": rows, "total": len(shown)}))
+        rv = ai_review(res, {"before": "", "apply_label": "Put the follow-up query in a new tab", "no_run": true, "on_apply": fn(sql, run) {
+            app_drawer_close()
+            q_new_tab(sql)
+        }, "on_dismiss": null})
+        q_fill(b, [q_muted(note), rv["node"]])
+    } catch (e) {
+        q_fill(b, [q_muted(note), q_msg("err", "AI: " + str(e))])
+    }
+}
+
+fn ai_is_local(st) {
+    return st["provider"] == "ollama" || contains(str(st["url"]), "localhost") || contains(str(st["url"]), "127.0.0.1")
+}

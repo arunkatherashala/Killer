@@ -1,0 +1,149 @@
+# Responsive layout (owner: responsive): phone / tablet / desktop auto layout. Every name starts
+# with resp_. On screens up to RESP_SMALL the header view tabs and the sidebar (targets, tables)
+# move into one slide-out panel opened by the hamburger button; on wider screens they move back.
+# Panels stack, tables scroll inside their own box and touch targets are at least 40px.
+
+RESP_SMALL = "(max-width: 1024px)"
+RESP = {"small": false}
+
+fn resp_init() {
+    resp_style()
+    header = document.querySelector("header")
+    logo = header.querySelector(".logo")
+    burger = el("button", {"class": "resp-burger", "id": "respBurger", "title": "Menu", "aria-label": "Menu",
+                           "aria-expanded": "false", "aria-controls": "respNav",
+                           "onclick": fn(e) { e.stopPropagation(); resp_toggle() }},
+                [el("i", {}), el("i", {}), el("i", {})])
+    header.insertBefore(burger, logo)
+    header.insertBefore(el("div", {"class": "resp-title", "id": "respTitle"}), logo.nextSibling)
+    nav = el("div", {"class": "resp-nav", "id": "respNav", "aria-label": "Navigation"}, [
+        el("div", {"class": "resp-nh"}, [
+            el("div", {"class": "logo"}, ["db", el("span", {"text": "doc"})]),
+            el("button", {"class": "resp-x", "title": "Close menu", "aria-label": "Close menu", "text": "×",
+                          "onclick": fn(e) { resp_close() }})
+        ]),
+        el("div", {"id": "respSlot"})
+    ])
+    append(document.body, [nav, el("div", {"class": "resp-scrim", "id": "respScrim", "onclick": fn(e) { resp_close() }})])
+    mq = window.matchMedia(RESP_SMALL)
+    resp_apply(mq.matches)
+    mq.addEventListener("change", fn(e) { resp_apply(e.matches) })
+    app_on("view", fn(id) { resp_on_view(id) })
+    app_on("open_sql", fn(d) { resp_close() })
+    document.addEventListener("keydown", fn(e) { if e.key == "Escape" { resp_close() } })
+    # a table picked in the slide-out opens in the main area: get out of the way
+    by_id("tables").addEventListener("click", fn(e) {
+        if RESP["small"] && e.target.closest(".tbl") != null { set_timeout(fn() { resp_close() }, 150) }
+    })
+    return null
+}
+
+# Moves the view tabs and the sidebar between the header/layout (wide) and the slide-out (small).
+fn resp_apply(small) {
+    RESP["small"] = small
+    tabs = by_id("hdrViews")
+    aside = by_id("aside")
+    slot = by_id("respSlot")
+    if small {
+        slot.appendChild(tabs)
+        slot.appendChild(aside)
+    } else {
+        resp_close()
+        header = document.querySelector("header")
+        header.insertBefore(tabs, by_id("cfg"))
+        layout = document.querySelector(".layout")
+        layout.insertBefore(aside, layout.firstChild)
+    }
+    if small { document.body.classList.add("resp-small") } else { document.body.classList.remove("resp-small") }
+}
+
+fn resp_toggle() {
+    if document.body.classList.contains("resp-open") { resp_close() } else { resp_open() }
+}
+
+fn resp_open() {
+    document.body.classList.add("resp-open")
+    by_id("respBurger").setAttribute("aria-expanded", "true")
+    shell_close_tools()
+}
+
+fn resp_close() {
+    if !document.body.classList.contains("resp-open") { return null }
+    document.body.classList.remove("resp-open")
+    by_id("respBurger").setAttribute("aria-expanded", "false")
+}
+
+fn resp_on_view(id) {
+    v = app_target_view(id)
+    t = by_id("respTitle")
+    if t != null && v != null { set_text(t, v["label"]) }
+    resp_close()
+}
+
+fn resp_style() {
+    touch = "header button, .resp-nav button, .bar button, .sect button, .drawer .dh button, .menu-list button, .thead button, .wbanner button, .bar select, .sect select, .sect input[type=text], .bar input"
+    small = {
+        ".resp-burger": {"display": "inline-flex"},
+        ".resp-title": {"display": "block"},
+        "header": {"padding": "6px 10px", "gap": "8px", "flex-wrap": "nowrap"},
+        "header .cfg": {"min-width": "0"},
+        ".hdr-right": {"flex": "none", "gap": "6px", "min-width": "0"},
+        ".splitter": {"display": "none"},
+        ".layout": {"min-width": "0"},
+        "main": {"padding": "10px", "min-width": "0", "width": "100%"},
+        ".resp-nav .tabs": {"flex-direction": "column", "gap": "2px", "padding": "6px 8px", "border-bottom": "1px solid var(--line)"},
+        ".resp-nav .tabs button": {"text-align": "left", "width": "100%", "padding": "8px 12px"},
+        ".resp-nav .tabs button.on::after": {"display": "none"},
+        ".resp-nav aside": {"width": "auto !important", "min-width": "0", "border-right": "none", "flex": "1 0 auto", "background": "transparent"},
+        ".resp-nav .target": {"min-height": "40px"},
+        ".resp-nav .tbl": {"padding": "9px 8px"},
+        ".drawer, .drawer.wide": {"width": "100%", "border-radius": "0"},
+        ".drawer .dh": {"padding": "8px 12px", "flex-wrap": "wrap"},
+        ".drawer .db": {"padding": "10px 12px", "flex": "1", "min-height": "0"},
+        ".view, .view > *": {"min-width": "0"},
+        ".results, .box, .erd, pre.code": {"max-width": "100%"},
+        "table.grid th, table.grid td": {"max-width": "260px"},
+        ".qfilter": {"width": "140px"},
+        ".toasts": {"left": "10px", "right": "10px", "bottom": "10px"},
+        ".toast": {"max-width": "none"}
+    }
+    small[touch] = {"min-height": "40px"}
+    phone = {
+        "header .cfg, header > .logo": {"display": "none"},
+        ".wow-kbtn-t, .wow-kbtn kbd": {"display": "none"},
+        ".wow-kbtn": {"min-width": "40px", "justify-content": "center", "padding": "0 10px"},
+        ".tunbtn": {"font-size": "0", "padding": "0 10px", "display": "inline-flex", "align-items": "center", "gap": "4px"},
+        ".tunbtn::before": {"content": "'⇄'", "font-size": "16px"},
+        ".tunbtn .badge": {"font-size": "10px"},
+        ".hdr-right": {"gap": "4px"},
+        ".wow-hbtn": {"padding": "0 8px"},
+        ".resp-title": {"flex": "1"},
+        "main": {"padding": "8px"},
+        ".thead h2": {"font-size": "16px"},
+        ".panels": {"grid-template-columns": "repeat(2, minmax(0, 1fr))"},
+        ".facts": {"grid-template-columns": "1fr"},
+        ".pbarw": {"width": "70px"},
+        ".menu-list": {"position": "fixed", "left": "8px", "right": "8px", "top": "54px", "min-width": "0", "max-height": "calc(100vh - 70px)", "overflow": "auto"}
+    }
+    add_style(css({
+        ".resp-burger": {"display": "none", "flex-direction": "column", "justify-content": "center", "gap": "4px", "width": "40px", "height": "40px", "padding": "0 10px", "flex": "none"},
+        ".resp-burger i": {"display": "block", "height": "2px", "background": "currentColor", "border-radius": "2px"},
+        ".resp-title": {"display": "none", "font-weight": "600", "min-width": "0", "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap"},
+        ".resp-nav": {"position": "fixed", "top": "0", "left": "0", "bottom": "0", "width": "min(320px, 86vw)", "background": "var(--panel)", "border-right": "1px solid var(--line)", "box-shadow": "8px 0 28px rgba(0,0,0,.25)", "z-index": "70", "display": "flex", "flex-direction": "column", "overflow-y": "auto", "overscroll-behavior": "contain", "transform": "translateX(-105%)", "visibility": "hidden", "transition": "transform .22s ease, visibility .22s"},
+        "body.resp-open .resp-nav": {"transform": "none", "visibility": "visible"},
+        ".resp-nh": {"display": "flex", "align-items": "center", "justify-content": "space-between", "padding": "8px 10px 8px 16px", "border-bottom": "1px solid var(--line)"},
+        ".resp-nh .logo": {"font-weight": "700", "font-size": "17px"},
+        ".resp-nh .logo span": {"color": "var(--accent)"},
+        ".resp-x": {"width": "40px", "height": "40px", "font-size": "22px", "line-height": "1", "padding": "0"},
+        ".resp-scrim": {"display": "none", "position": "fixed", "inset": "0", "background": "rgba(0,0,0,.4)", "z-index": "65"},
+        "body.resp-open .resp-scrim": {"display": "block"},
+        "header .tabs": {"min-width": "0", "overflow-x": "auto", "scrollbar-width": "none"},
+        "header .tabs button": {"flex": "none"},
+        ".charts": {"grid-template-columns": "repeat(auto-fit, minmax(min(380px, 100%), 1fr))"},
+        ".panels": {"grid-template-columns": "repeat(auto-fill, minmax(min(220px, 100%), 1fr))"},
+        "@media (max-width: 1024px)": small,
+        "@media (max-width: 600px)": phone,
+        "@media (prefers-reduced-motion: reduce)": {".resp-nav": {"transition": "none"}},
+        ":root[data-motion=reduce] .resp-nav": {"transition": "none"}
+    }), "resp")
+}

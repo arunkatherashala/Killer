@@ -98,7 +98,7 @@ fn q_build_dom() {
         el("button", {"id": "btnExplain", "text": "Explain", "title": "Show the query plan (EXPLAIN)", "onclick": fn(e) { q_explain() }}),
         q_check("exAnalyze", "analyze", "EXPLAIN ANALYZE really runs the query (still read-only) to show real times and row counts", null),
         q_btn("btnFormat", "Format", "Format the SQL (Ctrl+Shift+F)", fn() { q_format_editor() }),
-        q_btn("btnAi", "Ask AI", "Ask the AI assistant: it sees only this target's schema, and every table and column it uses is checked", fn() { q_open_ai() }),
+        ai_bar_button(),
         q_more_menu(),
         el("span", {"id": "qChips", "class": "qchips"}),
         el("span", {"class": "muted", "style": "margin-left:8px", "text": "max rows"}), max_rows,

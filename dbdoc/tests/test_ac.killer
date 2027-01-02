@@ -1,0 +1,131 @@
+import "../ui_app/ac_sql.killer"
+import "../lib/complete.killer"
+
+fn ac_sc(dialect, fks) {
+  return {
+    "dialect": dialect,
+    "tables": [
+      {"schema": "main", "name": "customers", "kind": "table"},
+      {"schema": "main", "name": "orders", "kind": "table"},
+      {"schema": "main", "name": "order_items", "kind": "table"}
+    ],
+    "cols": {
+      "main.customers": ["id", "name", "city"],
+      "main.orders": ["id", "customer_id", "total", "created_at"],
+      "main.order_items": ["id", "order_id", "sku"]
+    },
+    "fks": fks
+  }
+}
+
+FX_FKS = [
+  {"schema": "main", "table": "orders", "columns": ["customer_id"], "ref_schema": "main", "ref_table": "customers", "ref_columns": ["id"]},
+  {"schema": "main", "table": "order_items", "columns": ["order_id"], "ref_schema": "main", "ref_table": "orders", "ref_columns": ["id"]}
+]
+
+fn texts(r) { return map(r["items"], fn(x) { return x["text"] }) }
+
+fn ins_of(r, text) {
+  for x in r["items"] { if x["text"] == text { return x["ins"] } }
+  return null
+}
+
+fn at_end(s, sc) { return ac_complete(s, len(s), sc) }
+
+test "tables after FROM and JOIN, keywords at the start" {
+  sc = ac_sc("sqlite", FX_FKS)
+  r = at_end("select * from ord", sc)
+  assert_eq(r["mode"], "table")
+  assert_eq(texts(r)[0], "orders")
+  assert_eq(contains(texts(r), "order_items"), true)
+  assert_eq(contains(texts(r), "count"), false)
+  assert_eq(r["from"], 14)
+  s = at_end("sel", sc)
+  assert_eq(s["mode"], "start")
+  assert_eq(texts(s)[0], "SELECT")
+  assert_eq(s["items"][0]["ins"], "select")
+}
+
+test "alias-aware columns after a dot, even before FROM is typed later" {
+  sc = ac_sc("sqlite", FX_FKS)
+  s = "select o. from orders o join customers c on c.id = o.customer_id"
+  r = ac_complete(s, 9, sc)
+  assert_eq(r["mode"], "dot")
+  assert_eq(texts(r)[0], "id")
+  assert_eq(contains(texts(r), "customer_id"), true)
+  assert_eq(contains(texts(r), "name"), false)
+  r2 = ac_complete("select c.na from customers c", 11, sc)
+  assert_eq(texts(r2)[0], "name")
+  assert_eq(r2["from"], 9)
+}
+
+test "expression columns are qualified when ambiguous and missing columns are requested" {
+  sc = ac_sc("postgres", FX_FKS)
+  r = at_end("select * from orders o join customers c on o.customer_id = c.id where na", sc)
+  assert_eq(texts(r)[0], "name")
+  r2 = at_end("select * from orders o join customers c on o.customer_id = c.id where i", sc)
+  assert_eq(ins_of(r2, "id") == "o.id" || ins_of(r2, "id") == "c.id", true)
+  sc2 = ac_sc("postgres", FX_FKS)
+  sc2["cols"] = {}
+  r3 = at_end("select * from orders where tot", sc2)
+  assert_eq(len(r3["need"]), 1)
+  assert_eq(r3["need"][0]["name"], "orders")
+}
+
+test "JOIN suggests FK-linked tables with the whole ON clause, keyword case follows the statement" {
+  sc = ac_sc("sqlite", FX_FKS)
+  r = at_end("SELECT * FROM orders o JOIN ", sc)
+  assert_eq(r["mode"], "table")
+  assert_eq(contains(texts(r), "customers c ON c.id = o.customer_id"), true)
+  assert_eq(contains(texts(r), "order_items oi ON oi.order_id = o.id"), true)
+  assert_eq(r["items"][0]["kind"], "join")
+}
+
+test "ON after a join offers FK conditions, with a name-based guess when there are no FKs" {
+  sc = ac_sc("sqlite", FX_FKS)
+  r = at_end("select * from orders o join customers c on ", sc)
+  assert_eq(r["mode"], "on")
+  assert_eq(texts(r)[0], "c.id = o.customer_id")
+  r2 = at_end("select * from orders o join customers c ", sc)
+  assert_eq(texts(r2)[0], "on c.id = o.customer_id")
+  nofk = ac_sc("snowflake", null)
+  r3 = at_end("select * from order_items i join orders o on ", nofk)
+  assert_eq(texts(r3)[0], "o.id = i.order_id")
+}
+
+test "dialect functions, no completion inside strings and quoting of odd names" {
+  sc = ac_sc("duckdb", FX_FKS)
+  r = at_end("select read_par", sc)
+  assert_eq(texts(r)[0], "read_parquet")
+  assert_eq(r["items"][0]["ins"], "read_parquet(")
+  pg = at_end("select date_tr", ac_sc("postgres", FX_FKS))
+  assert_eq(texts(pg)[0], "date_trunc")
+  lite = at_end("select read_par", ac_sc("sqlite", FX_FKS))
+  assert_eq(contains(texts(lite), "read_parquet"), false)
+  assert_eq(at_end("select 'fro", sc)["mode"], "none")
+  assert_eq(ac_quote("Order Items", "postgres"), "\"Order Items\"")
+  assert_eq(ac_quote("Orders", "mysql"), "Orders")
+  assert_eq(ac_quote("my col", "mysql"), "`my col`")
+  assert_eq(ac_quote("my col", "sqlserver"), "[my col]")
+}
+
+test "complete_fks lists every SQLite foreign key" {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  p = pathJoin(base, "dbdoc-test-ac-" + str(time_ms()) + ".db")
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table customers (id integer primary key, name text)")
+  conn_exec(c, "create table orders (id integer primary key, customer_id integer references customers, total real)")
+  conn_exec(c, "create table order_items (id integer primary key, order_id integer references orders(id), sku text)")
+  conn_close(c)
+  r = complete_fks({}, "fx", {"type": "sqlite", "path": p})
+  assert_eq(r["supported"], true)
+  assert_eq(len(r["fks"]), 2)
+  by = {}
+  for fk in r["fks"] { by[fk["table"]] = fk }
+  assert_eq(by["orders"]["ref_table"], "customers")
+  assert_eq(by["orders"]["ref_columns"], ["id"])
+  assert_eq(by["order_items"]["columns"], ["order_id"])
+  assert_eq(complete_fks({}, "x", {"type": "snowflake"})["supported"], false)
+  deleteFile(p)
+}

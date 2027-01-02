@@ -71,14 +71,9 @@ async fn q_open_ai() {
     if q_need_target() { return null }
     tname = q_st["target"]["name"]
     b = app_drawer("Ask AI - " + tname, {"wide": true})
-    st = null
-    try {
-        st = await app_api("GET", "/api/ai/status", null)
-    } catch (e) {
-        st = {"configured": false, "error": str(e)}
-    }
+    st = await ai_status(true)
     if !st["configured"] {
-        append(b, [q_msg("warn", st["error"] ? str(st["error"]) : "The AI assistant is off. Add an ai section to the config, for example a local model: ai: provider ollama, model llama3.1. Nothing is sent anywhere until you do.")])
+        append(b, [ai_setup_hint(st, fn() { q_open_ai() })])
         return null
     }
     last_err = q_last_err()
@@ -118,20 +113,13 @@ async fn q_ai_ask(m, question, write, last_err, go, out) {
     app_busy(go, true, "Thinking...")
     try {
         r = await app_api("POST", "/api/ai/" + m, req)
-        kids = []
-        if r["explanation"] { push(kids, q_msg("ok", str(r["explanation"]))) }
-        for w in (r["warnings"] == null ? [] : r["warnings"]) { push(kids, q_msg("warn", "check: " + str(w))) }
-        if r["sql"] {
-            sql = str(r["sql"])
-            push(kids, el("pre", {"class": "disc-json", "text": sql}))
-            push(kids, el("button", {"class": "primary", "text": "Put in a new query tab", "onclick": fn(e) {
-                app_drawer_close()
-                app_show_view("query")
-                q_new_tab(sql)
-            }}))
-        }
-        push(kids, q_muted("grounded on: " + join(r["grounded_tables"] == null ? [] : r["grounded_tables"], ", ")))
-        q_fill(out, kids)
+        before = m == "ask" ? "" : req["sql"]
+        rv = ai_review(r, {"before": before, "apply_label": m == "ask" ? "Put in a new query tab" : "Apply to the editor", "no_run": m == "ask", "on_apply": fn(sql, run) {
+            app_drawer_close()
+            app_show_view("query")
+            if m == "ask" { q_new_tab(sql) } else { ai_apply_sql(before, null, null, sql, run) }
+        }, "on_dismiss": null})
+        q_fill(out, [rv["node"]])
     } catch (e) {
         q_fill(out, [q_msg("err", str(e))])
     }
